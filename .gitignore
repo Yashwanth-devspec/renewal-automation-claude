@@ -1,0 +1,15 @@
+# IDE & OS
+.DS_Store
+__pycache__/
+
+# Data & PII (Do not upload real customer data!)
+renewals.csv
+sent_log.json
+downloads/
+
+# Chrome Temp Profiles (Huge files)
+temp_chrome_profile/
+temp_chrome_profile_wa/
+
+# Debug scripts
+debug_card.py
