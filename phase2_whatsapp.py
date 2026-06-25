@@ -123,7 +123,7 @@ try:
 except ImportError:
     REMINDER_MESSAGE = (
         "Dear {name}, this is a reminder that your Star Health policy "
-        "(No: {policy_no}) expired on {expiry_date} and is still pending renewal. "
+        "(No: {policy_no}, Product: {product_type}) expired on {expiry_date} and is still pending renewal. "
         "Please renew at the earliest to stay covered. "
         "Reply here if you'd like help completing the payment."
     )
@@ -340,6 +340,7 @@ def _run_sender_session(chrome_proc, df: pd.DataFrame, pending: pd.DataFrame):
                 mobile      = row["mobile"].strip()
                 pdf_path    = row.get("pdf_path", "").strip()
                 premium     = row.get("premium", "").strip()
+                product_type= row.get("product_type", "").strip()
 
                 log(f"\n→ {name} ({mobile}) — Policy {policy_no}")
 
@@ -363,6 +364,7 @@ def _run_sender_session(chrome_proc, df: pd.DataFrame, pending: pd.DataFrame):
                         policy_no=policy_no,
                         expiry_date=expiry_date,
                         premium=premium,
+                        product_type=product_type,
                     )
                     success = _send_whatsapp_message(
                         page,
@@ -382,6 +384,7 @@ def _run_sender_session(chrome_proc, df: pd.DataFrame, pending: pd.DataFrame):
                         policy_no=policy_no,
                         expiry_date=expiry_date,
                         premium=premium,
+                        product_type=product_type,
                     )
                     success = _send_whatsapp_message(
                         page,

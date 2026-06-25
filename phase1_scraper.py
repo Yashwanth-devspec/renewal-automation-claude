@@ -67,7 +67,7 @@ def log(msg: str):
 
 COLUMNS = [
     "name", "policy_no", "expiry_date", "premium", "mobile",
-    "pdf_path", "notice_sent", "reminder_sent", "scraped_at"
+    "pdf_path", "notice_sent", "reminder_sent", "scraped_at", "product_type"
 ]
 
 # Backward-compat: old CSVs used "whatsapp_sent" instead of "notice_sent"
@@ -421,7 +421,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                 log(f"  ⚠️  Could not parse card for {policy_no}")
                 continue
 
-            log(f"  Name: {card_data['name']}  |  Expiry: {card_data['expiry_date']}  |  Premium: {card_data.get('premium','')}")
+            log(f"  Name: {card_data['name']}  |  Product: {card_data.get('product_type', '')}  |  Expiry: {card_data['expiry_date']}  |  Premium: {card_data.get('premium','')}")
 
             # ── Get mobile number ─────────────────────────────
             try:
@@ -574,13 +574,15 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
         // The name is the first meaningful text before the policy data.
         // Walk siblings of the policy element's ancestor to find the name element.
         let name = '';
+        let productType = '';
         // Strategy: get text lines from the card, skip known non-name lines
         const lines = cardText.split('\\n').map(l => l.trim()).filter(Boolean);
         const skipWords = new Set(['policy number', 'expiry date', 'sum insured',
             'upsell sum insured', 'total premium', 'send link', 'expiring today',
             'expiring soon', 'full payment', 'payment pending', 'non contactable',
             'contactable', 'renewals', 'r4+', 'r0', 'r1', 'r2', 'r3', 'r4']);
-        for (const line of lines.slice(0, 10)) {{
+        for (let i = 0; i < Math.min(lines.length, 10); i++) {{
+            const line = lines[i];
             const ll = line.toLowerCase();
             if (skipWords.has(ll)) continue;
             if (/^[\\d\\s₹,\\.%-]+$/.test(line)) continue;  // pure numbers
@@ -591,6 +593,19 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
                 // Skip 2-letter initials (avatar circle text like "GC")
                 if (line.length > 2 || line.length === 2 && !/^[A-Z]{{2}}$/.test(line)) {{
                     name = line;
+                    // The next valid line is usually the product type
+                    for (let j = i + 1; j < Math.min(lines.length, 12); j++) {{
+                        const nextLine = lines[j];
+                        const nll = nextLine.toLowerCase();
+                        if (skipWords.has(nll)) continue;
+                        if (/^[\\d\\s₹,\\.%-]+$/.test(nextLine)) continue;
+                        if (/^[\\u20b9₹\\d]/.test(nextLine)) continue;
+                        if (/^(Policy|Expiry|Sum|Total|Upsell|Full|Payment|Contactable|R[0-9])/i.test(nextLine)) continue;
+                        if (/^[A-Za-z]/.test(nextLine) && nextLine.length >= 3) {{
+                            productType = nextLine;
+                            break;
+                        }}
+                    }}
                     break;
                 }}
             }}
@@ -604,7 +619,7 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
         const premMatch = cardText.match(/Total Premium\\s*\\n?\\s*(₹[\\d,]+)/);
         const premium = premMatch ? premMatch[1] : '';
 
-        return {{ name, policy_no: policyNo, expiry_date: expiry, premium }};
+        return {{ name, policy_no: policyNo, expiry_date: expiry, premium, product_type: productType }};
     }}
     """)
 

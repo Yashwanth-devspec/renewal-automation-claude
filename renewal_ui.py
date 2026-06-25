@@ -218,6 +218,8 @@ class App(tk.Tk):
         self.configure(bg=SB_BG)
 
         self._running      = False
+        self._stop_requested = False
+        self._current_proc = None
         self._log_q        = queue.Queue()
         self._active_page  = None
         self._scroll_tgt   = None   # Canvas that owns the current mousewheel
@@ -461,9 +463,16 @@ class App(tk.Tk):
                  font=(F, 10), fg=TM, bg=CARD, anchor="w").pack(fill="x", pady=(8, 0))
 
         # ── Run Workflow ──────────────────────────────────────────────────────
-        tk.Label(body, text="RUN WORKFLOW",
+        rw_hdr = tk.Frame(body, bg=CB)
+        rw_hdr.pack(fill="x", pady=(28, 10), **P)
+        tk.Label(rw_hdr, text="RUN WORKFLOW",
                  font=(F, 11, "bold"), fg=TM, bg=CB, anchor="w"
-                 ).pack(fill="x", pady=(28, 10), **P)
+                 ).pack(side="left")
+        
+        self.btn_stop = _Btn(rw_hdr, text="🛑 Stop Execution", command=self._stop_run,
+                             bg="#dc2626", hov="#b91c1c", fsize=10, ypad=6)
+        self.btn_stop.pack(side="right")
+        self.btn_stop.disable()
 
         wr = tk.Frame(body, bg=CB)
         wr.pack(fill="x", **P)
@@ -654,8 +663,10 @@ class App(tk.Tk):
 
     def _start_run(self, mode, fd, td):
         self._running = True
+        self._stop_requested = False
         self.btn_notice.disable()
         self.btn_reminder.disable()
+        self.btn_stop.enable()
 
         env = os.environ.copy()
         env.update({"RENEWAL_MODE": mode, "RENEWAL_FROM": fd, "RENEWAL_TO": td})
@@ -666,6 +677,11 @@ class App(tk.Tk):
         def worker():
             self._log_q.put(("▶ Phase 1: Scraping Star Health portal…", "dim"))
             p1_ok = self._run_script(PHASE1_SCRIPT, env)
+
+            if self._stop_requested:
+                self._log_q.put(("🛑 Automation stopped by user.", "err"))
+                self._log_q.put(("__DONE__", "sys"))
+                return
 
             csv_has_rows = False
             if os.path.exists(CSV_PATH):
@@ -684,10 +700,22 @@ class App(tk.Tk):
                 self._log_q.put(("⚠  Phase 1 had errors — attempting Phase 2 anyway.", "warn"))
 
             import time as _t
-            _t.sleep(4)
+            for _ in range(8):
+                if self._stop_requested: break
+                _t.sleep(0.5)
+
+            if self._stop_requested:
+                self._log_q.put(("🛑 Automation stopped by user.", "err"))
+                self._log_q.put(("__DONE__", "sys"))
+                return
 
             self._log_q.put(("▶ Phase 2: Sending WhatsApp messages…", "dim"))
             p2_ok = self._run_script(PHASE2_SCRIPT, env)
+
+            if self._stop_requested:
+                self._log_q.put(("🛑 Automation stopped by user.", "err"))
+                self._log_q.put(("__DONE__", "sys"))
+                return
 
             tag = "ok" if p2_ok else "err"
             msg = f"✅ {label} — all done." if p2_ok else f"❌ {label} — Phase 2 stopped early."
@@ -701,25 +729,42 @@ class App(tk.Tk):
             self._log_q.put((f"Cannot find {os.path.basename(path)}", "err"))
             return False
         try:
-            proc = subprocess.Popen(
+            self._current_proc = subprocess.Popen(
                 [sys.executable, path],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, bufsize=1, env=env, cwd=BASE_DIR,
             )
-            for line in proc.stdout:
+            for line in self._current_proc.stdout:
                 line = line.rstrip()
                 if line:
                     self._log_q.put((line, self._tag_for(line)))
-            proc.wait()
-            return proc.returncode == 0
+            self._current_proc.wait()
+            ret = self._current_proc.returncode
+            self._current_proc = None
+            return ret == 0
         except Exception as ex:
-            self._log_q.put((f"Error: {ex}", "err"))
+            self._current_proc = None
+            if not self._stop_requested:
+                self._log_q.put((f"Error: {ex}", "err"))
             return False
+
+    def _stop_run(self):
+        if not self._running: return
+        self._stop_requested = True
+        self.btn_stop.disable()
+        self._log_q.put(("Stopping automation, please wait...", "warn"))
+        if self._current_proc:
+            try:
+                self._current_proc.terminate()
+            except Exception:
+                pass
 
     def _on_done(self):
         self._running = False
+        self._current_proc = None
         self.btn_notice.enable()
         self.btn_reminder.enable()
+        self.btn_stop.disable()
         self._refresh_stats()
         self._load_csv_table()
 
