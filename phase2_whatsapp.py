@@ -455,20 +455,19 @@ def _attach_pdf(page, pdf_path: str) -> bool:
 
         # Step 2.5: MUST sleep to allow Mac native OS file picker to animate in.
         # Playwright cannot detect OS-level native dialogs.
-        time.sleep(1.5)
+        time.sleep(2.5)
 
         # Step 3: Native file picker is now open
         # Use CMD+SHIFT+G to open "Go to folder" dialog in Mac Finder
         pyperclip.copy(abs_path)
         pyautogui.hotkey("command", "shift", "g")
-        time.sleep(0.3)
+        time.sleep(0.5)
         pyautogui.hotkey("command", "v")
-        time.sleep(0.3)
+        time.sleep(0.5)
         pyautogui.press("return")
-        time.sleep(0.3)
+        time.sleep(0.5)
         pyautogui.press("return")
-        time.sleep(1.5)
-        time.sleep(1.5)
+        time.sleep(2.5)
 
         # Step 5: Send the PDF preview
         sent = False
