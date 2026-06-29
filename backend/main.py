@@ -2,12 +2,14 @@ import os
 import sys
 import csv
 import re
+import glob
 import queue
 import threading
 import subprocess
 import asyncio
 from datetime import datetime
 from pydantic import BaseModel
+from typing import List
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -178,10 +180,13 @@ def start_run(req: RunRequest):
             return
             
         csv_has_rows = False
+        csv_row_count = 0
         if os.path.exists(CSV_PATH):
             try:
                 with open(CSV_PATH, newline="", encoding="utf-8") as f:
-                    csv_has_rows = sum(1 for _ in csv.DictReader(f)) > 0
+                    rows = list(csv.DictReader(f))
+                    csv_row_count = len(rows)
+                    csv_has_rows  = csv_row_count > 0
             except Exception: pass
             
         if not csv_has_rows:
@@ -190,29 +195,13 @@ def start_run(req: RunRequest):
             return
             
         if not p1_ok:
-            _log_append("⚠  Phase 1 had errors — attempting Phase 2 anyway.", "warn")
-            
-        import time
-        for _ in range(8):
-            if state.stop_requested: break
-            time.sleep(0.5)
-            
-        if state.stop_requested:
-            _log_append("🛑 Automation stopped by user.", "err")
-            _on_done()
-            return
-            
-        _log_append("▶ Phase 2: Sending WhatsApp messages…", "dim")
-        p2_ok = _run_script(PHASE2_SCRIPT, env)
-        
-        if state.stop_requested:
-            _log_append("🛑 Automation stopped by user.", "err")
-            _on_done()
-            return
-            
-        tag = "ok" if p2_ok else "err"
-        msg = f"✅ {label} — all done." if p2_ok else f"❌ {label} — Phase 2 stopped early."
-        _log_append(msg, tag)
+            _log_append("⚠  Phase 1 had errors — review data before sending.", "warn")
+
+        # ── Emit SCRAPE_DONE so the frontend can show the Review modal ──────────
+        # Phase 2 is now only triggered via the frontend confirm flow.
+        _log_append(f"SCRAPE_DONE:{csv_row_count}", "scrape_done")
+        _log_append(f"✅ Scraping complete — {csv_row_count} customer(s) found. "
+                    f"Please review and confirm sending in the UI.", "ok")
         _on_done()
 
     threading.Thread(target=worker, daemon=True).start()
@@ -245,6 +234,114 @@ def _run_script(path, env):
 def _on_done():
     state.running = False
     state.current_proc = None
+
+
+# ── New: store the last-run env so Phase 2 can reuse it ────────────────────────────────
+_last_run_env: dict = {}
+
+
+class ConfirmSendRequest(BaseModel):
+    excluded: List[str] = []
+
+
+@app.patch("/api/renewals/confirm-send")
+def confirm_send(req: ConfirmSendRequest):
+    """
+    Update send_whatsapp column in renewals.csv:
+    - "No"  for every policy_no in req.excluded
+    - "Yes" for all others (resets any previous review)
+    Returns { confirmed: N, excluded: N }
+    """
+    if not os.path.exists(CSV_PATH):
+        return {"error": "renewals.csv not found"}
+
+    try:
+        rows = []
+        with open(CSV_PATH, newline="", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            fieldnames = reader.fieldnames or []
+            # Ensure send_whatsapp column exists in fieldnames
+            if "send_whatsapp" not in fieldnames:
+                fieldnames = list(fieldnames) + ["send_whatsapp"]
+            for row in reader:
+                rows.append(row)
+
+        excluded_set = set(req.excluded)
+        confirmed_count = 0
+        excluded_count  = 0
+
+        for row in rows:
+            if row.get("policy_no", "") in excluded_set:
+                row["send_whatsapp"] = "No"
+                excluded_count += 1
+            else:
+                row["send_whatsapp"] = "Yes"
+                confirmed_count += 1
+
+        with open(CSV_PATH, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+
+        return {"confirmed": confirmed_count, "excluded": excluded_count}
+
+    except Exception as e:
+        return {"error": str(e)}
+
+
+class Phase2Request(BaseModel):
+    mode: str
+    from_date: str
+    to_date: str
+
+
+@app.post("/api/run-phase2")
+def start_phase2(req: Phase2Request):
+    """Trigger Phase 2 (WhatsApp sender) as a background task."""
+    if state.running:
+        return {"status": "error", "message": "Already running"}
+
+    state.running = True
+    state.stop_requested = False
+
+    env = os.environ.copy()
+    env.update({"RENEWAL_MODE": req.mode, "RENEWAL_FROM": req.from_date, "RENEWAL_TO": req.to_date})
+
+    _log_append("▶ Phase 2: Sending WhatsApp messages…", "dim")
+
+    def worker():
+        p2_ok = _run_script(PHASE2_SCRIPT, env)
+        if state.stop_requested:
+            _log_append("🛑 Sending stopped by user.", "err")
+        else:
+            tag = "ok" if p2_ok else "err"
+            msg = "✅ WhatsApp sending complete." if p2_ok else "❌ WhatsApp sending stopped early."
+            _log_append(msg, tag)
+            if p2_ok:
+                _log_append("SEND_DONE", "send_done")
+        _on_done()
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"status": "started"}
+
+
+@app.get("/api/latest-log")
+def get_latest_log():
+    """Return the most recent renewal_log_*.csv as a JSON array of row dicts."""
+    pattern = os.path.join(BASE_DIR, "renewal_log_*.csv")
+    log_files = sorted(glob.glob(pattern))
+    if not log_files:
+        return {"rows": [], "filename": None}
+
+    latest = log_files[-1]  # sorted alphabetically = chronologically
+    rows = []
+    try:
+        with open(latest, newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+    except Exception as e:
+        return {"rows": [], "error": str(e), "filename": os.path.basename(latest)}
+
+    return {"rows": rows, "filename": os.path.basename(latest)}
 
 @app.post("/api/stop")
 def stop_run():

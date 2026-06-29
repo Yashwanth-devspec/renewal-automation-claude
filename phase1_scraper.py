@@ -67,7 +67,8 @@ def log(msg: str):
 
 COLUMNS = [
     "name", "policy_no", "expiry_date", "premium", "mobile",
-    "pdf_path", "notice_sent", "reminder_sent", "scraped_at", "product_type"
+    "pdf_path", "notice_sent", "reminder_sent", "scraped_at", "product_type",
+    "send_whatsapp",
 ]
 
 # Backward-compat: old CSVs used "whatsapp_sent" instead of "notice_sent"
@@ -204,6 +205,26 @@ def run_scraper() -> bool:
     #   • No paid customers lingering in the file
     #   • Stats cards always reflect THIS run only
     # Note: PDFs on disk are reused if they exist (no unnecessary re-download).
+    #
+    # ── Bug 5 fix: backup the old CSV before wiping ───────────────
+    # If the scraper crashes mid-run, the backup preserves whatever was
+    # already scraped so you can recover it instead of losing everything.
+    if os.path.exists(CSV_PATH) and os.path.getsize(CSV_PATH) > 100:
+        ts  = datetime.now().strftime("%Y%m%d_%H%M%S")
+        bak = CSV_PATH.replace(".csv", f"_backup_{ts}.csv")
+        shutil.copy2(CSV_PATH, bak)
+        log(f"📁 Previous data backed up → {os.path.basename(bak)}")
+
+        # H-3 fix: keep only the 5 most recent backups so files don't accumulate forever.
+        import glob as _glob
+        all_backups = sorted(_glob.glob(CSV_PATH.replace(".csv", "_backup_*.csv")))
+        for old_bak in all_backups[:-5]:
+            try:
+                os.remove(old_bak)
+                log(f"   🗑️  Removed old backup: {os.path.basename(old_bak)}")
+            except Exception:
+                pass
+
     df = pd.DataFrame(columns=COLUMNS)
     df.to_csv(CSV_PATH, index=False)  # write headers-only file immediately
     log(f"🗑️  renewals.csv cleared — starting fresh scrape")
@@ -247,7 +268,9 @@ def run_scraper() -> bool:
         stderr=subprocess.DEVNULL,
     )
     log(f"  Chrome PID: {chrome_proc.pid}")
-    time.sleep(3)  # give Chrome time to start up
+    # M-4 fix: 6s startup sleep (was 3s) — Chrome needs more time to initialise
+    # its CDP endpoint, especially on first launch with a freshly copied profile.
+    time.sleep(6)
 
     success = False
     try:
@@ -390,6 +413,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
     total_processed = 0
     no_new_streak   = 0
     MAX_TEST_CARDS  = 9999
+    failed_pdfs     = []   # Bug 4 fix: collect failed PDFs instead of crashing
 
     while True:
         # Get all currently visible policy numbers on the page
@@ -442,12 +466,26 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                     card_data["pdf_path"] = pdf_path
                     log(f"  📄 PDF: {pdf_path}")
                 except Exception as e:
-                    log(f"  ❌  Could not download PDF or failed %PDF check: {e}")
-                    raise RuntimeError(f"Stopping scraper due to PDF failure on {policy_no}: {e}")
+                    # ── Bug 4 fix: log the failure and CONTINUE to the next customer ──
+                    # Previously this raised RuntimeError and crashed the entire scrape.
+                    # Now we record the failure, mark this customer as PDFFailed so
+                    # Phase 2 can skip them cleanly, and move on to the next card.
+                    customer_label = f"{card_data.get('name', '?')} ({policy_no})"
+                    log(f"  ❌  PDF download failed for {customer_label}: {e}")
+                    log(f"      → Skipping PDF, continuing to next customer.")
+                    failed_pdfs.append(customer_label)
+                    card_data["pdf_path"] = ""
+                    card_data["notice_sent"] = "PDFFailed"
 
             # Fresh run — always default sent-flags to empty/No
-            card_data["notice_sent"]  = "No"
+            # (only if not already set to PDFFailed above)
+            if card_data.get("notice_sent") != "PDFFailed":
+                card_data["notice_sent"]  = "No"
             card_data["reminder_sent"] = ""
+
+            # Default send_whatsapp = "Yes" for every newly scraped row.
+            # The frontend review step may later set it to "No" for excluded customers.
+            card_data["send_whatsapp"] = "Yes"
 
             card_data["scraped_at"] = datetime.now().isoformat(timespec="seconds")
             df = upsert_row(df, card_data)
@@ -461,23 +499,60 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
 
         if added_this_round == 0:
             no_new_streak += 1
-            if no_new_streak >= 3:
-                log("  No new cards after 3 scrolls — done.")
+            # Bug 1 fix: raise threshold from 3 → 8 to handle virtual-scroll lazy loading.
+            # The portal sometimes pauses mid-list for 2-3 scroll rounds before rendering more.
+            if no_new_streak >= 8:
+                log(f"  No new cards after 8 scrolls — reached end of list. Done.")
                 break
+            log(f"  No new cards this round (streak {no_new_streak}/8) — scrolling more...")
         else:
             no_new_streak = 0
 
-        # Scroll down to load more cards
+        # ── Bug 1 fix: JS-based direct scroll on the list container ──────────
+        # Mouse-wheel scroll is fragile — after card interactions (menus, modals,
+        # PDF downloads) the DOM mutates and hover targets the wrong element.
+        # Direct JS scroll on the actual scrollable container is always reliable.
         try:
-            # Hover over the last card so mouse wheel events target the correct scroll container
-            page.locator("text='Policy Number'").last.hover()
-            page.mouse.wheel(delta_x=0, delta_y=1500)
-            time.sleep(1)
-            page.mouse.wheel(delta_x=0, delta_y=1500)
-        except Exception as e:
-            log(f"  [DEBUG] Scroll failed: {e}")
+            scrolled = page.evaluate("""
+            () => {
+                // Try known list container selectors first
+                const candidates = [
+                    document.querySelector('[class*="renewal"][class*="list"]'),
+                    document.querySelector('[class*="card-list"]'),
+                    document.querySelector('[class*="list-container"]'),
+                    // Fall back: find deepest element with overflow:auto/scroll
+                    ...Array.from(document.querySelectorAll('div')).filter(el => {
+                        const s = getComputedStyle(el);
+                        return (s.overflow === 'auto' || s.overflow === 'scroll' ||
+                                s.overflowY === 'auto' || s.overflowY === 'scroll') &&
+                               el.scrollHeight > el.clientHeight + 100;
+                    })
+                ].filter(Boolean);
 
-        time.sleep(2.5)
+                if (candidates.length > 0) {
+                    // Scroll the deepest / most specific scrollable container
+                    const target = candidates[candidates.length - 1];
+                    const before = target.scrollTop;
+                    target.scrollTop += 2500;
+                    return `scrolled container: ${target.className.slice(0,60)} by ${target.scrollTop - before}px`;
+                }
+
+                // Absolute fallback: scroll the document
+                window.scrollBy(0, 2500);
+                return 'scrolled window';
+            }
+            """)
+            log(f"  [scroll] {scrolled}")
+        except Exception as e:
+            log(f"  [scroll] JS scroll failed ({e}), falling back to mouse wheel")
+            try:
+                page.locator("text='Policy Number'").last.hover()
+                page.mouse.wheel(delta_x=0, delta_y=2000)
+            except Exception:
+                pass
+
+        # Bug 1 fix: 4s settle time (was 2.5s) — virtual list needs more time to render
+        time.sleep(4.0)
 
     # In reminder mode: mark anyone who DROPPED OFF the list as paid.
     # Star Health removes customers from the renewal list once they've paid.
@@ -497,7 +572,17 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
             df.loc[dropped_off.index, "reminder_sent"] = "Paid"
             save_csv(df)
 
-    log(f"\n\u2705 Processed {total_processed} customer(s) total.")
+    log(f"\n✅ Processed {total_processed} customer(s) total.")
+
+    # Bug 4 fix: print summary of any PDF failures at the end
+    if failed_pdfs:
+        log(f"")
+        log(f"⚠️  {len(failed_pdfs)} customer(s) had PDF download failures — they were saved")
+        log(f"    with notice_sent=PDFFailed and will be SKIPPED in Phase 2:")
+        for label in failed_pdfs:
+            log(f"    • {label}")
+        log(f"    To send these customers their notices, re-run after fixing any portal issues.")
+
     return df
 
 
@@ -707,16 +792,32 @@ def _navigate_to_renewals(page):
             env_from = None # trigger fallback
 
     if not (env_from and env_to):
-        # Click the current date filter button to open the drawer
         try:
-            date_btn = page.locator("button:has-text('Next 7 days'), button:has-text('Next 30 days')").first
-            date_btn.click(timeout=5000)
+            # Click the 'Expiry In' chip directly to open the drawer on the correct tab
+            page.locator("text='Expiry In'").first.click(timeout=5000)
+            time.sleep(1.5)
+            
+            # Ensure the Expiry In tab is active inside the drawer (in case it opened on Sort)
+            try:
+                page.locator("text='Expiry In'").last.click(timeout=2000)
+            except:
+                pass
             time.sleep(1)
+            
             # Select Next 30 days
             page.locator("text='Next 30 days'").first.click(timeout=5000)
             time.sleep(1)
-            # Click Apply
-            page.locator("button:has-text('Apply')").first.click(timeout=5000)
+            
+            # Click Apply using robust JS evaluation
+            page.evaluate("""
+                () => {
+                    for (const btn of document.querySelectorAll('button')) {
+                        if ((btn.innerText || '').trim().toLowerCase() === 'apply') {
+                            btn.click();
+                        }
+                    }
+                }
+            """)
             time.sleep(4)
             log("  ✅ Selected 'Next 30 days' filter to reveal all upcoming customers")
         except Exception as e:
@@ -734,21 +835,21 @@ def _apply_date_filter(page, start_date: str, end_date: str):
     date format: DD-MM-YYYY (e.g. 01-07-2026)
     """
 
-    # ── Step 1: Click "Next 7 days" to open the Filter drawer ──
+    # ── Step 1: Open the Filter drawer by clicking "Expiry In" ──
     try:
-        date_btn = page.locator(
-            "button:has-text('Next 7 days'), "
-            "button:has-text('Next 30 days'), "
-            "button:has-text('Next 3 days'), "
-            "button:has-text('Next 15 days'), "
-            "button:has-text('Today'), "
-            "button:has-text('Custom Date')"
-        ).first
-        date_btn.click(timeout=5_000)
+        # Click the "Expiry In" chip on the main page
+        page.locator("text='Expiry In'").first.click(timeout=5_000)
         time.sleep(1.5)
+        
+        # Click "Expiry In" again to make sure it's the active tab in the drawer
+        try:
+            page.locator("text='Expiry In'").last.click(timeout=2_000)
+        except:
+            pass
+        time.sleep(1)
         log("  Opened Expiry In filter drawer")
     except Exception as e:
-        log(f"  ⚠️  Could not open date filter: {e}")
+        log(f"  ⚠️  Could not open Expiry In filter drawer: {e}")
         return
 
 

@@ -683,11 +683,15 @@ class App(tk.Tk):
                 self._log_q.put(("__DONE__", "sys"))
                 return
 
-            csv_has_rows = False
+            # Count scraped rows for the confirmation dialog
+            csv_row_count = 0
+            csv_has_rows  = False
             if os.path.exists(CSV_PATH):
                 try:
                     with open(CSV_PATH, newline="", encoding="utf-8") as f:
-                        csv_has_rows = sum(1 for _ in csv.DictReader(f)) > 0
+                        rows = list(csv.DictReader(f))
+                        csv_row_count = len(rows)
+                        csv_has_rows  = csv_row_count > 0
                 except Exception:
                     pass
 
@@ -697,17 +701,63 @@ class App(tk.Tk):
                 return
 
             if not p1_ok:
-                self._log_q.put(("⚠  Phase 1 had errors — attempting Phase 2 anyway.", "warn"))
+                self._log_q.put(("⚠  Phase 1 had errors — review data before sending.", "warn"))
 
-            import time as _t
-            for _ in range(8):
-                if self._stop_requested: break
-                _t.sleep(0.5)
+            # ── Bug 3 fix: confirmation gate ──────────────────────────────
+            # tkinter is NOT thread-safe — we CANNOT open a messagebox from the
+            # background worker thread directly (causes random freezes on macOS).
+            # Solution:
+            #   1. self.after(0, ...) schedules the dialog on the MAIN UI thread.
+            #   2. threading.Event blocks the worker until the user responds.
+            # The UI stays fully responsive while the worker waits.
+            confirm_event  = threading.Event()
+            confirm_result = [False]
 
-            if self._stop_requested:
-                self._log_q.put(("🛑 Automation stopped by user.", "err"))
+            def ask_user():
+                # Auto-switch to Renewal Notices tab so user sees the scraped data
+                self._show_page("Renewal Notices")
+
+                # Count any PDF-failed customers to warn the user
+                pdf_failed = 0
+                try:
+                    with open(CSV_PATH, newline="", encoding="utf-8") as f:
+                        for r in csv.DictReader(f):
+                            if str(r.get("notice_sent", "")).strip() == "PDFFailed":
+                                pdf_failed += 1
+                except Exception:
+                    pass
+
+                pdf_note = (
+                    f"\n\n⚠️  {pdf_failed} customer(s) had PDF failures and will be skipped."
+                    if pdf_failed else ""
+                )
+
+                result = messagebox.askyesno(
+                    "✅ Scraping Complete — Review & Confirm",
+                    f"Phase 1 complete: {csv_row_count} customer(s) found.\n"
+                    f"Date range: {fd}  →  {td}{pdf_note}\n\n"
+                    f"The 'Renewal Notices' tab is now showing — please review the data.\n\n"
+                    f"Click YES to send WhatsApp messages now.\n"
+                    f"Click NO to save data and send later.",
+                    icon="question",
+                )
+                confirm_result[0] = result
+                confirm_event.set()   # unblock the worker thread
+
+            # Schedule on main UI thread, then wait for user response (up to 10 min)
+            self.after(0, ask_user)
+            confirm_event.wait(timeout=600)
+
+            if not confirm_result[0] or self._stop_requested:
+                self._log_q.put((
+                    "🚫 Sending cancelled — data saved in renewals.csv. "
+                    "Click 'Send Renewal Notices' again when ready to send.",
+                    "warn"
+                ))
                 self._log_q.put(("__DONE__", "sys"))
                 return
+
+            self._log_q.put(("✅ Confirmed — proceeding to send WhatsApp messages…", "ok"))
 
             self._log_q.put(("▶ Phase 2: Sending WhatsApp messages…", "dim"))
             p2_ok = self._run_script(PHASE2_SCRIPT, env)
