@@ -103,5 +103,5 @@ DRY_RUN_WHATSAPP = False  # True = go through motions but don't actually send
 # ⚠️  Before going live with real customers, you MUST set this back to False.
 # The UI's log will print a loud warning on every run while this is True,
 # so you don't forget to turn it off.
-SAFE_TEST_MODE = False
+SAFE_TEST_MODE = True
 TEST_NUMBER    = "9876543210"

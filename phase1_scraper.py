@@ -237,6 +237,9 @@ def run_scraper() -> bool:
     log(f"🗑️  renewals.csv cleared — starting fresh scrape")
 
     log(f"Mode: {RENEWAL_MODE}  (skip_download={SKIP_DOWNLOAD})")
+    renewal_from = os.environ.get("RENEWAL_FROM")
+    renewal_to = os.environ.get("RENEWAL_TO")
+    log(f"📅 Date range: {renewal_from} → {renewal_to}")
 
     # ── 1. Build temp Chrome profile ──────────────────────────
     try:
@@ -436,6 +439,14 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                 log(f"  Skipping {policy_no} (already fully scraped)")
                 seen_ids.add(policy_no)
                 continue
+
+            # ── Stop check: honours /api/stop from the backend ─────────────
+            stop_flag_path = os.path.join(BASE_DIR, ".stop_requested")
+            if os.path.exists(stop_flag_path):
+                os.remove(stop_flag_path)
+                log(f"\n⛔ Stop requested — halting scraper after {total_processed} customer(s)")
+                return df
+
             seen_ids.add(policy_no)
             added_this_round += 1
             total_processed += 1
@@ -446,11 +457,28 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
 
             log(f"\n  Processing card #{total_processed}: policy {policy_no}")
 
+
             # ── Extract card data ───────────────────────────
             card_data = _extract_single_card(page, policy_no)
             if not card_data:
                 log(f"  ⚠️  Could not parse card for {policy_no}")
                 continue
+
+            # ── Programmatic Date Filter ─────────────────────
+            # Even if the portal's 'Apply' button fails to filter the cards properly,
+            # this ensures we ONLY process cards within the requested date range.
+            env_from = os.environ.get("RENEWAL_FROM")
+            env_to   = os.environ.get("RENEWAL_TO")
+            if env_from and env_to:
+                try:
+                    exp_date = datetime.strptime(card_data['expiry_date'].strip(), "%d/%m/%Y")
+                    from_d   = datetime.strptime(env_from, "%Y-%m-%d")
+                    to_d     = datetime.strptime(env_to, "%Y-%m-%d")
+                    if not (from_d <= exp_date <= to_d):
+                        log(f"  ⏭  Skipping {policy_no} (expiry {card_data['expiry_date']} is outside {env_from} to {env_to})")
+                        continue
+                except Exception as e:
+                    log(f"  ⚠️ Could not parse expiry date for filter: {e}")
 
             log(f"  Name: {card_data['name']}  |  Product: {card_data.get('product_type', '')}  |  Expiry: {card_data['expiry_date']}  |  Premium: {card_data.get('premium','')}")
 

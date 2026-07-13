@@ -14,6 +14,10 @@ export default function Dashboard() {
   const [showSendLog, setShowSendLog] = useState(false)
   const [sendingPhase2, setSendingPhase2] = useState(false)
   const [sendDone, setSendDone] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  // isRunning is set to true IMMEDIATELY when the user clicks a run button.
+  // stats.running comes from polling (5s lag) — too slow to show the Stop button instantly.
+  const [isRunning, setIsRunning] = useState(false)
   // Store the dates AND mode that triggered scraping so the modal can pass them to phase2
   const pendingDates = useRef({ from: fromDate, to: toDate })
   const pendingMode  = useRef<'notice' | 'reminder'>('notice')
@@ -44,14 +48,18 @@ export default function Dashboard() {
 
       // Detect SCRAPE_DONE signal from backend
       if (raw.includes('SCRAPE_DONE:')) {
+        setIsRunning(false)
+        setStopping(false)
         setShowReviewModal(true)
         return
       }
 
       // Detect SEND_DONE signal from backend
       if (raw.includes('SEND_DONE')) {
+        setIsRunning(false)
         setSendingPhase2(false)
         setSendDone(true)
+        setStopping(false)
         setShowSendLog(true)
         fetchStats()
         return
@@ -69,18 +77,31 @@ export default function Dashboard() {
   const handleRun = async (mode: 'notice' | 'reminder') => {
     setSendDone(false)
     setShowSendLog(false)
+    setStopping(false)
+    setIsRunning(true)   // show Stop button immediately — don't wait for polling
     pendingDates.current = { from: fromDate, to: toDate }
-    pendingMode.current  = mode   // P1 FIX: remember which mode was clicked
-    await fetch('http://localhost:8000/api/run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate })
-    })
-    fetchStats()
+    pendingMode.current  = mode
+    try {
+      await fetch('http://localhost:8000/api/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate })
+      })
+      fetchStats()
+    } catch (e) {
+      // API call failed — reset running state so UI doesn't get stuck
+      setIsRunning(false)
+      console.error('Run request failed', e)
+    }
   }
 
   const handleStop = async () => {
-    await fetch('http://localhost:8000/api/stop', { method: 'POST' })
+    setStopping(true)
+    try {
+      await fetch('http://localhost:8000/api/stop', { method: 'POST' })
+    } catch (e) {
+      console.error('Stop request failed', e)
+    }
     fetchStats()
   }
 
@@ -172,11 +193,6 @@ export default function Dashboard() {
                 <FileText size={15} /> {showSendLog ? 'Hide' : 'View'} Send Log
               </button>
             )}
-            {(stats.running || sendingPhase2) && (
-              <button className="premium-btn danger" style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 1rem', fontSize: '0.85rem' }} onClick={handleStop}>
-                <StopCircle size={16} /> Stop Execution
-              </button>
-            )}
           </div>
         </div>
 
@@ -200,7 +216,7 @@ export default function Dashboard() {
             <div style={{ color: '#5865f2', fontSize: '0.8rem', marginBottom: '1.25rem', display: 'flex', alignItems: 'center', gap: '5px' }}>
               <span style={{ background: '#5865f220', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>✋ Review gate before WhatsApp</span>
             </div>
-            <button className="outline-btn" disabled={stats.running || sendingPhase2} onClick={() => handleRun('notice')}>
+            <button className="outline-btn" disabled={isRunning || stats.running || sendingPhase2} onClick={() => handleRun('notice')}>
               <Send size={18} /> Send Renewal Notices
             </button>
           </div>
@@ -213,11 +229,41 @@ export default function Dashboard() {
             <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', marginBottom: '2rem', lineHeight: 1.5, flex: 1 }}>
               Re-checks the portal for unpaid policies and sends a text-only reminder to customers who haven't renewed.
             </p>
-            <button className="outline-btn" disabled={stats.running || sendingPhase2} onClick={() => handleRun('reminder')}>
+            <button className="outline-btn" disabled={isRunning || stats.running || sendingPhase2} onClick={() => handleRun('reminder')}>
               <Bell size={18} /> Send Reminders
             </button>
           </div>
         </div>
+
+        {/* Full-width Stop button — shown whenever automation is active */}
+        {(isRunning || stats.running || sendingPhase2) && (
+          <button
+            onClick={handleStop}
+            disabled={stopping}
+            style={{
+              width: '100%',
+              marginTop: '8px',
+              marginBottom: '1.5rem',
+              padding: '12px',
+              background: stopping ? '#6b7280' : '#dc2626',
+              color: 'white',
+              border: 'none',
+              borderRadius: '8px',
+              fontSize: '14px',
+              fontWeight: 700,
+              cursor: stopping ? 'not-allowed' : 'pointer',
+              letterSpacing: '0.5px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
+              transition: 'background 0.2s',
+            }}
+          >
+            <StopCircle size={18} />
+            {stopping ? '⏳ Stopping after current customer...' : '⛔ STOP AUTOMATION'}
+          </button>
+        )}
 
         {/* Send Log (shown after send completes) */}
         {showSendLog && <SendLog />}

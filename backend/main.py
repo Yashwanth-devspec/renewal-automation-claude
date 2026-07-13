@@ -159,6 +159,12 @@ class RunRequest(BaseModel):
 
 @app.post("/api/run")
 def start_run(req: RunRequest):
+    # Clear any stale stop flag from previous runs
+    stop_flag = os.path.join(BASE_DIR, ".stop_requested")
+    if os.path.exists(stop_flag):
+        os.remove(stop_flag)
+        print("🧹 Cleared stale stop flag from previous run")
+
     if state.running: return {"status": "error", "message": "Already running"}
     
     state.running = True
@@ -298,6 +304,12 @@ class Phase2Request(BaseModel):
 @app.post("/api/run-phase2")
 def start_phase2(req: Phase2Request):
     """Trigger Phase 2 (WhatsApp sender) as a background task."""
+    # Clear any stale stop flag from previous runs
+    stop_flag = os.path.join(BASE_DIR, ".stop_requested")
+    if os.path.exists(stop_flag):
+        os.remove(stop_flag)
+        print("🧹 Cleared stale stop flag from previous run")
+
     if state.running:
         return {"status": "error", "message": "Already running"}
 
@@ -345,14 +357,24 @@ def get_latest_log():
 
 @app.post("/api/stop")
 def stop_run():
-    if not state.running: return {"status": "ok"}
+    if not state.running: return {"status": "not_running"}
     state.stop_requested = True
-    _log_append("Stopping automation, please wait...", "warn")
+    _log_append("⛔ Stop requested — automation will halt after current customer…", "warn")
+    # Write a file flag that phase1/phase2 subprocesses can detect.
+    # Shared memory (state.stop_requested) is NOT visible to subprocesses —
+    # they run in a separate Python interpreter. The file flag is the only
+    # reliable cross-process signal.
+    import pathlib
+    pathlib.Path(os.path.join(BASE_DIR, ".stop_requested")).touch()
     if state.current_proc:
+        # For phase1: also terminate the subprocess so the scraper stops
+        # immediately if it is blocked waiting for a long Playwright operation.
+        # phase2 will see the file flag at the top of its next iteration.
         try:
             state.current_proc.terminate()
-        except Exception: pass
-    return {"status": "stopped"}
+        except Exception:
+            pass
+    return {"status": "stop_requested"}
 
 @app.post("/api/open-downloads")
 def open_downloads():

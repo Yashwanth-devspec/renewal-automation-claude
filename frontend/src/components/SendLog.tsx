@@ -15,7 +15,7 @@ interface SendLogProps {
   onClose?: () => void
 }
 
-export default function SendLog({ onClose }: SendLogProps) {
+export default function SendLog({ onClose: _onClose }: SendLogProps) {
   const [rows, setRows] = useState<LogRow[]>([])
   const [filename, setFilename] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)

@@ -452,7 +452,19 @@ def _run_sender_session(chrome_proc, df: pd.DataFrame, pending: pd.DataFrame,
         # ── Send to each pending customer ─────────────────────────
         for i, (idx, row) in enumerate(pending.iterrows()):
             current_num  = i + 1
+
+            # ── Stop check: honours /api/stop from the backend ─────────────
+            # Checked BEFORE processing each customer so we never stop mid-send.
+            stop_flag_path = os.path.join(BASE_DIR, ".stop_requested")
+            if os.path.exists(stop_flag_path):
+                os.remove(stop_flag_path)
+                completed = sent_full_count + sent_msg_count + pdf_failed_count + not_on_wa_count + failed_count + skipped_count
+                log(f"\n⛔ Stop requested — finishing after current customer")
+                log(f"   Completed {completed} of {total_to_send} customers")
+                break
+
             name         = row["name"]
+
             policy_no    = row["policy_no"]
             expiry_date  = row["expiry_date"]
             mobile       = row["mobile"].strip()
