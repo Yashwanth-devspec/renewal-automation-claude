@@ -94,8 +94,15 @@ def load_csv() -> pd.DataFrame:
     return pd.DataFrame(columns=COLUMNS)
 
 
+def save_csv_safe(df: pd.DataFrame, path: str):
+    """Write CSV atomically — prevents corruption if crash during write."""
+    tmp_path = path + ".tmp"
+    df.to_csv(tmp_path, index=False)
+    os.replace(tmp_path, path)  # atomic on all OS — either succeeds fully or not at all
+
+
 def save_csv(df: pd.DataFrame):
-    df.to_csv(CSV_PATH, index=False)
+    save_csv_safe(df, CSV_PATH)
     log(f"CSV saved → {CSV_PATH}  ({len(df)} records)")
 
 
@@ -226,7 +233,7 @@ def run_scraper() -> bool:
                 pass
 
     df = pd.DataFrame(columns=COLUMNS)
-    df.to_csv(CSV_PATH, index=False)  # write headers-only file immediately
+    save_csv_safe(df, CSV_PATH)  # write headers-only file immediately
     log(f"🗑️  renewals.csv cleared — starting fresh scrape")
 
     log(f"Mode: {RENEWAL_MODE}  (skip_download={SKIP_DOWNLOAD})")

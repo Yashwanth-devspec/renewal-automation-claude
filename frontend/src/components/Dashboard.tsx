@@ -5,6 +5,7 @@ import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
 
 export default function Dashboard() {
+  const [error, setError] = useState<string | null>(null)
   const [stats, setStats] = useState({ total: 0, notices: 0, reminders: 0, pending: 0, running: false })
   const [fromDate, setFromDate] = useState(new Date().toISOString().split('T')[0])
   const [toDate, setToDate] = useState(new Date().toISOString().split('T')[0])
@@ -13,8 +14,9 @@ export default function Dashboard() {
   const [showSendLog, setShowSendLog] = useState(false)
   const [sendingPhase2, setSendingPhase2] = useState(false)
   const [sendDone, setSendDone] = useState(false)
-  // Store the dates that triggered scraping so the modal can pass them to phase2
+  // Store the dates AND mode that triggered scraping so the modal can pass them to phase2
   const pendingDates = useRef({ from: fromDate, to: toDate })
+  const pendingMode  = useRef<'notice' | 'reminder'>('notice')
 
   const logsEndRef = useRef<HTMLDivElement>(null)
 
@@ -23,7 +25,10 @@ export default function Dashboard() {
       const res = await fetch('http://localhost:8000/api/stats')
       const data = await res.json()
       setStats(data)
-    } catch (e) {}
+      setError(null)
+    } catch (e) {
+      setError("Cannot reach backend. Make sure the Python server is running on port 8000.")
+    }
   }
 
   useEffect(() => {
@@ -65,6 +70,7 @@ export default function Dashboard() {
     setSendDone(false)
     setShowSendLog(false)
     pendingDates.current = { from: fromDate, to: toDate }
+    pendingMode.current  = mode   // P1 FIX: remember which mode was clicked
     await fetch('http://localhost:8000/api/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -96,11 +102,26 @@ export default function Dashboard() {
 
   return (
     <>
+      {error && (
+        <div style={{
+          background: "#fee2e2",
+          border: "1px solid #ef4444",
+          borderRadius: "8px",
+          padding: "12px 16px",
+          marginBottom: "16px",
+          color: "#991b1b",
+          fontWeight: 500
+        }}>
+          ⚠️ {error}
+        </div>
+      )}
+
       {/* Review Modal — shown after SCRAPE_DONE event */}
       {showReviewModal && (
         <ReviewModal
           fromDate={pendingDates.current.from}
           toDate={pendingDates.current.to}
+          mode={pendingMode.current}     // P1 FIX: pass the actual mode
           onClose={() => setShowReviewModal(false)}
           onSendStarted={handleSendStarted}
         />

@@ -15,11 +15,12 @@ interface Customer {
 interface ReviewModalProps {
   fromDate: string
   toDate: string
+  mode: 'notice' | 'reminder'   // P1 FIX: pass actual mode, not hardcoded
   onClose: () => void
   onSendStarted: () => void
 }
 
-export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }: ReviewModalProps) {
+export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendStarted }: ReviewModalProps) {
   const [customers, setCustomers] = useState<Customer[]>([])
   const [excluded, setExcluded] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(true)
@@ -66,11 +67,11 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
       const confirmData = await confirmRes.json()
       if (confirmData.error) throw new Error(confirmData.error)
 
-      // Step 2: Start Phase 2
+      // Step 2: Start Phase 2 — use the actual mode, not hardcoded 'notice'
       const phase2Res = await fetch('http://localhost:8000/api/run-phase2', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'notice', from_date: fromDate, to_date: toDate })
+        body: JSON.stringify({ mode: mode, from_date: fromDate, to_date: toDate })
       })
       const phase2Data = await phase2Res.json()
       if (phase2Data.status === 'error') throw new Error(phase2Data.message)
@@ -103,10 +104,12 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
         }}>
           <div>
             <h2 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#f2f3f5', marginBottom: '4px' }}>
-              ✅ Review &amp; Confirm Before Sending
+              {mode === 'reminder' ? '⏰' : '✅'} Review &amp; Confirm Before Sending
             </h2>
             <p style={{ color: '#b5bac1', fontSize: '0.9rem' }}>
-              Scraping complete. Uncheck any customers you want to <strong>exclude</strong>, then confirm.
+              {mode === 'reminder'
+                ? 'Reminder mode — text-only messages will be sent (no PDF attached).'
+                : 'Scraping complete. Uncheck any customers you want to exclude, then confirm.'}
             </p>
           </div>
           <button
@@ -223,7 +226,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
               {confirming ? (
                 <>Starting WhatsApp Sending…</>
               ) : (
-                <><Send size={16} /> Confirm &amp; Start WhatsApp Sending ({selectedCount})</>
+                <><Send size={16} /> Confirm &amp; Send {mode === 'reminder' ? 'Reminders' : 'Notices'} ({selectedCount})</>
               )}
             </button>
           </div>
