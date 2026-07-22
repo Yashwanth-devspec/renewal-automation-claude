@@ -213,6 +213,14 @@ def run_whatsapp_sender():
         log(f"Customers to notify: {len(pending)}  "
             f"(skipping {len(df) - len(pending)} already sent)")
 
+    # Filter out customers explicitly excluded in the UI confirmation modal
+    if "send_whatsapp" in df.columns:
+        excluded_in_ui = pending["send_whatsapp"].str.strip().str.lower() == "no"
+        num_excluded = excluded_in_ui.sum()
+        if num_excluded > 0:
+            pending = pending[~excluded_in_ui]
+            log(f"Skipping {num_excluded} customer(s) you manually excluded in the UI.")
+
     if pending.empty:
         log("✅ Nothing to send — everyone is up to date!")
         return
@@ -312,15 +320,22 @@ def _run_sender_session(chrome_proc, df: pd.DataFrame, pending: pd.DataFrame):
             log("  Please scan the QR code in the Chrome window.")
             log("=" * 60)
             log("Waiting up to 3 minutes…")
-            try:
-                page.wait_for_selector(
-                    "div[aria-label='Chat list'], "
-                    "#pane-side, "
-                    "div[data-tab='6']",
-                    timeout=180_000
-                )
+            
+            login_success = False
+            for _ in range(60):
+                try:
+                    if (page.is_visible("div[aria-label='Chat list']") or 
+                        page.is_visible("#pane-side") or 
+                        page.is_visible("div[data-tab='6']")):
+                        login_success = True
+                        break
+                except Exception:
+                    pass  # Ignore "Execution context was destroyed" during reload
+                time.sleep(3)
+                
+            if login_success:
                 log("✅ WhatsApp logged in!")
-            except PWTimeout:
+            else:
                 log("❌ Timed out. Please scan QR and re-run.")
                 return
 
@@ -525,8 +540,16 @@ def _send_whatsapp_message(page, mobile: str, message: str, pdf_path: Optional[s
             return True
 
         # Click new chat / search button
-        page.locator("[data-testid='chat-list-search'],button[aria-label='New chat']").first.click()
-        time.sleep(1)
+        try:
+            page.locator(
+                "[data-testid='chat-list-search'],"
+                "button[aria-label='New chat'],"
+                "button[aria-label='Search'],"
+                "div[contenteditable='true'][data-tab='3']"
+            ).first.click(timeout=10000)
+            time.sleep(1)
+        except Exception as e:
+            log(f"  ⚠️  Search box not found via click: {e}")
 
         # Type number
         page.keyboard.type(phone)

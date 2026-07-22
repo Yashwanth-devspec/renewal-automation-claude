@@ -18,7 +18,7 @@ import os
 
 HOME = os.path.expanduser("~")
 CHROME_USER_DATA_DIR = f"{HOME}/Library/Application Support/Google/Chrome"
-PROFILE_DIR = "Profile 1"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed"   # ← CHANGE THIS if needed
+PROFILE_DIR = "Profile 1"
 
 # ─────────────────────────────────────────────
 # PORTAL SETTINGS
@@ -104,4 +104,4 @@ DRY_RUN_WHATSAPP = False  # True = go through motions but don't actually send
 # The UI's log will print a loud warning on every run while this is True,
 # so you don't forget to turn it off.
 SAFE_TEST_MODE = True
-TEST_NUMBER    = "9876543210"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces"   # ← your own WhatsApp number, with country code, no +/spaces
+TEST_NUMBER    = "9876543210"

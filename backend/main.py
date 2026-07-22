@@ -205,7 +205,7 @@ def start_run(req: RunRequest):
 
         # ── Emit SCRAPE_DONE so the frontend can show the Review modal ──────────
         # Phase 2 is now only triggered via the frontend confirm flow.
-        _log_append(f"SCRAPE_DONE:{csv_row_count}", "scrape_done")
+        _log_append(f"SCRAPE_DONE:{csv_row_count}:{req.mode}", "scrape_done")
         _log_append(f"✅ Scraping complete — {csv_row_count} customer(s) found. "
                     f"Please review and confirm sending in the UI.", "ok")
         _on_done()

@@ -674,6 +674,11 @@ class App(tk.Tk):
         label = "Send Renewal Notices" if mode == "notice" else "Send Reminders"
         self._log_q.put((f"=== {label}: {fd} → {td} ===", "dim"))
 
+        # Event used to hand control back to the worker after the dialog closes
+        self._confirm_event   = threading.Event()
+        self._confirm_proceed = False          # True = user clicked Proceed
+        self._selected_policies = []          # policy_nos the user kept ticked
+
         def worker():
             self._log_q.put(("▶ Phase 1: Scraping Star Health portal…", "dim"))
             p1_ok = self._run_script(PHASE1_SCRIPT, env)
@@ -683,34 +688,45 @@ class App(tk.Tk):
                 self._log_q.put(("__DONE__", "sys"))
                 return
 
-            csv_has_rows = False
+            # Read scraped rows
+            rows = []
             if os.path.exists(CSV_PATH):
                 try:
                     with open(CSV_PATH, newline="", encoding="utf-8") as f:
-                        csv_has_rows = sum(1 for _ in csv.DictReader(f)) > 0
+                        rows = list(csv.DictReader(f))
                 except Exception:
                     pass
 
-            if not csv_has_rows:
+            if not rows:
                 self._log_q.put(("❌ No customer data scraped — nothing to send.", "err"))
                 self._log_q.put(("__DONE__", "sys"))
                 return
 
             if not p1_ok:
-                self._log_q.put(("⚠  Phase 1 had errors — attempting Phase 2 anyway.", "warn"))
+                self._log_q.put(("⚠  Phase 1 had errors — proceeding to confirmation.", "warn"))
 
-            import time as _t
-            for _ in range(8):
-                if self._stop_requested: break
-                _t.sleep(0.5)
+            # Ask UI thread to show the confirmation dialog, then wait
+            self._log_q.put((f"✅ Scraping done — {len(rows)} customer(s) found. Opening confirmation…", "ok"))
+            self._confirm_event.clear()
+            self._confirm_rows = rows
+            self.after(0, self._show_confirm_dialog)   # run on main thread
+            self._confirm_event.wait()                 # block worker until user responds
 
-            if self._stop_requested:
-                self._log_q.put(("🛑 Automation stopped by user.", "err"))
+            if self._stop_requested or not self._confirm_proceed:
+                self._log_q.put(("🚫 Send cancelled — no messages sent.", "warn"))
                 self._log_q.put(("__DONE__", "sys"))
                 return
 
-            self._log_q.put(("▶ Phase 2: Sending WhatsApp messages…", "dim"))
-            p2_ok = self._run_script(PHASE2_SCRIPT, env)
+            # Write selected policies to a temp env var for Phase 2
+            selected_env = env.copy()
+            if self._selected_policies:
+                selected_env["SELECTED_POLICIES"] = ",".join(self._selected_policies)
+                self._log_q.put(
+                    (f"▶ Phase 2: Sending to {len(self._selected_policies)} selected customer(s)…", "dim"))
+            else:
+                self._log_q.put(("▶ Phase 2: Sending WhatsApp messages…", "dim"))
+
+            p2_ok = self._run_script(PHASE2_SCRIPT, selected_env)
 
             if self._stop_requested:
                 self._log_q.put(("🛑 Automation stopped by user.", "err"))
@@ -758,6 +774,10 @@ class App(tk.Tk):
                 self._current_proc.terminate()
             except Exception:
                 pass
+        # Unblock the worker thread if it's waiting at the confirm dialog
+        if hasattr(self, "_confirm_event"):
+            self._confirm_proceed = False
+            self._confirm_event.set()
 
     def _on_done(self):
         self._running = False
@@ -767,6 +787,170 @@ class App(tk.Tk):
         self.btn_stop.disable()
         self._refresh_stats()
         self._load_csv_table()
+
+    # ── Confirmation dialog ───────────────────────────────────────────────────
+    def _show_confirm_dialog(self):
+        """Modal popup shown after Phase 1 — user selects which customers to send to."""
+        rows = getattr(self, "_confirm_rows", [])
+        if not rows:
+            self._confirm_proceed = False
+            self._confirm_event.set()
+            return
+
+        dlg = tk.Toplevel(self)
+        dlg.title("Confirm — Select Customers to Send")
+        dlg.configure(bg=CB)
+        dlg.resizable(False, False)
+        dlg.grab_set()   # make it modal
+        dlg.protocol("WM_DELETE_WINDOW", lambda: None)  # block X button
+
+        # ── Header ────────────────────────────────────────────────────────────
+        hdr = tk.Frame(dlg, bg="#161b22",
+                       highlightthickness=1, highlightbackground="#30363d")
+        hdr.pack(fill="x")
+        hi = tk.Frame(hdr, bg="#161b22")
+        hi.pack(fill="x", padx=24, pady=16)
+        tk.Label(hi, text="📋  Confirm Customers to Send",
+                 font=(F, 15, "bold"), fg=TP, bg="#161b22", anchor="w").pack(fill="x")
+        tk.Label(hi,
+                 text=(f"{len(rows)} customer(s) scraped. "
+                       "Tick the ones you want to send to, then click Proceed."),
+                 font=(F, 11), fg=TM, bg="#161b22", anchor="w").pack(fill="x", pady=(4, 0))
+
+        # ── Select-All row ────────────────────────────────────────────────────
+        sa_row = tk.Frame(dlg, bg=CB)
+        sa_row.pack(fill="x", padx=24, pady=(14, 4))
+        all_var = tk.BooleanVar(value=True)
+
+        chk_vars = []   # (BooleanVar, policy_no, row_dict)
+
+        def toggle_all():
+            v = all_var.get()
+            for cv, _, _ in chk_vars:
+                cv.set(v)
+            _update_count()
+
+        sa_chk = tk.Checkbutton(
+            sa_row, text="  Select All",
+            variable=all_var, command=toggle_all,
+            font=(F, 12, "bold"), fg=TP, bg=CB,
+            activeforeground=TP, activebackground=CB,
+            selectcolor="#1f3a5f", cursor="hand2")
+        sa_chk.pack(side="left")
+
+        count_lbl = tk.Label(sa_row, text="",
+                             font=(F, 11), fg=TM, bg=CB, anchor="e")
+        count_lbl.pack(side="right")
+
+        def _update_count():
+            n = sum(1 for cv, _, _ in chk_vars if cv.get())
+            count_lbl.config(text=f"{n} of {len(rows)} selected")
+            # Sync the Select-All checkbox state
+            if n == len(rows):
+                all_var.set(True)
+            elif n == 0:
+                all_var.set(False)
+
+        # ── Scrollable customer list ──────────────────────────────────────────
+        sep = tk.Frame(dlg, bg="#30363d", height=1)
+        sep.pack(fill="x", padx=0)
+
+        list_frame = tk.Frame(dlg, bg=CB)
+        list_frame.pack(fill="both", expand=True, padx=0)
+
+        canvas = tk.Canvas(list_frame, bg=CB, highlightthickness=0,
+                           width=640, height=min(360, len(rows) * 54 + 10))
+        vsb = tk.Scrollbar(list_frame, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        inner = tk.Frame(canvas, bg=CB)
+        cw_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>",
+                   lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>",
+                    lambda e: canvas.itemconfig(cw_id, width=e.width))
+        canvas.bind("<MouseWheel>",
+                    lambda e: canvas.yview_scroll(
+                        int(-1*(e.delta/120)) or (-1 if e.delta>0 else 1), "units"))
+
+        for i, row in enumerate(rows):
+            bg = TR_ODD if i % 2 == 0 else TR_EVN
+            cv = tk.BooleanVar(value=True)
+            chk_vars.append((cv, row.get("policy_no", ""), row))
+
+            rf = tk.Frame(inner, bg=bg)
+            rf.pack(fill="x")
+
+            # Checkbox
+            chk = tk.Checkbutton(
+                rf, variable=cv,
+                command=_update_count,
+                bg=bg, activebackground=bg,
+                selectcolor="#1f3a5f", cursor="hand2")
+            chk.pack(side="left", padx=(16, 4), pady=10)
+
+            # Info labels
+            info = tk.Frame(rf, bg=bg)
+            info.pack(side="left", fill="x", expand=True, pady=6)
+
+            name = row.get("name", "—") or "—"
+            policy = row.get("policy_no", "")
+            expiry = row.get("expiry_date", "")
+            mobile = row.get("mobile", "") or "No mobile"
+            product = row.get("product_type", "") or ""
+
+            tk.Label(info, text=name,
+                     font=(F, 12, "bold"), fg=TP, bg=bg, anchor="w").pack(fill="x")
+            tk.Label(info,
+                     text=f"{policy}  ·  Expiry: {expiry}  ·  📞 {mobile}"
+                          + (f"  ·  {product}" if product else ""),
+                     font=(F, 10), fg=TM, bg=bg, anchor="w").pack(fill="x")
+
+        _update_count()
+
+        # ── Footer buttons ────────────────────────────────────────────────────
+        sep2 = tk.Frame(dlg, bg="#30363d", height=1)
+        sep2.pack(fill="x")
+
+        btn_row = tk.Frame(dlg, bg="#161b22")
+        btn_row.pack(fill="x", padx=24, pady=16)
+
+        def on_cancel():
+            self._confirm_proceed = False
+            self._selected_policies = []
+            dlg.destroy()
+            self._confirm_event.set()
+
+        def on_proceed():
+            selected = [pno for cv, pno, _ in chk_vars if cv.get()]
+            if not selected:
+                tk.messagebox.showwarning(
+                    "No selection",
+                    "Please select at least one customer to send to.",
+                    parent=dlg)
+                return
+            self._selected_policies = selected
+            self._confirm_proceed = True
+            dlg.destroy()
+            self._confirm_event.set()
+
+        cancel_btn = _Btn(btn_row, text="✕  Cancel — Don't Send",
+                          command=on_cancel,
+                          bg="#374151", hov="#4b5563", fsize=12, ypad=10)
+        cancel_btn.pack(side="left", ipadx=10)
+
+        proceed_btn = _Btn(btn_row, text="✅  Proceed — Send Messages",
+                           command=on_proceed,
+                           bg=GREEN, hov=GREEN_H, fsize=12, ypad=10)
+        proceed_btn.pack(side="right", ipadx=10)
+
+        # Centre dialog on screen
+        dlg.update_idletasks()
+        W, H = dlg.winfo_reqwidth(), dlg.winfo_reqheight()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        dlg.geometry(f"{max(W,680)}x{max(H,400)}+{(sw-max(W,680))//2}+{(sh-max(H,400))//2}")
 
     # ─────────────────────────────────────────────────────────────────────────
     # RENEWALS CSV PAGE

@@ -48,6 +48,10 @@ export default function Dashboard() {
 
       // Detect SCRAPE_DONE signal from backend
       if (raw.includes('SCRAPE_DONE:')) {
+        const match = raw.match(/SCRAPE_DONE:\d+:(notice|reminder)/)
+        if (match && match[1]) {
+          pendingMode.current = match[1] as 'notice' | 'reminder'
+        }
         setIsRunning(false)
         setStopping(false)
         setShowReviewModal(true)
