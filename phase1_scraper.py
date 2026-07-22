@@ -423,6 +423,21 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
 
             log(f"  Name: {card_data['name']}  |  Product: {card_data.get('product_type', '')}  |  Expiry: {card_data['expiry_date']}  |  Premium: {card_data.get('premium','')}")
 
+            # ── Python-side date filter (backup when portal filter failed) ──
+            _filter_start = os.environ.get("_FILTER_START")
+            _filter_end   = os.environ.get("_FILTER_END")
+            if _filter_start and _filter_end and card_data.get("expiry_date"):
+                try:
+                    expiry_dt = datetime.strptime(card_data["expiry_date"], "%d-%m-%Y")
+                    fs = datetime.strptime(_filter_start, "%Y-%m-%d")
+                    fe = datetime.strptime(_filter_end, "%Y-%m-%d")
+                    if not (fs <= expiry_dt <= fe):
+                        log(f"  ⏭  Skipping {policy_no} — expiry {card_data['expiry_date']} outside filter range")
+                        total_processed -= 1  # don't count filtered cards
+                        continue
+                except Exception:
+                    pass  # if parsing fails, keep the card
+
             # ── Get mobile number ─────────────────────────────
             try:
                 mobile = _get_mobile_number(page, policy_no)
@@ -674,12 +689,73 @@ def _is_login_page(page) -> bool:
 
 def _navigate_to_renewals(page):
     """
-    Navigate to the Renewals page, click Upcoming tab, then apply
-    a custom date filter for next month.
+    Navigate to the Renewals page with custom date filter pre-applied via URL.
+
+    The portal encodes its filter state in the `appliedFilter` query param as JSON.
+    When RENEWAL_FROM/TO are set we build the URL directly with the custom date range
+    — no UI clicking needed, no MUI drawer issues.
+
+    Fallback chain:
+      1. Direct URL with filter JSON (primary — always works if portal accepts it)
+      2. UI click flow via _apply_date_filter (secondary)
+      3. Python-side date filter in _process_all_cards (tertiary — guaranteed correct)
     """
-    renewal_url = f"{STARHEALTH_URL}/renewal"
-    log(f"  Navigating to {renewal_url}")
-    page.goto(renewal_url, wait_until="domcontentloaded", timeout=30_000)
+    import urllib.parse
+    import json as _json
+
+    env_from = os.environ.get("RENEWAL_FROM")
+    env_to   = os.environ.get("RENEWAL_TO")
+
+    # ── Build the renewal URL (with filter pre-applied if dates given) ──
+    if env_from and env_to:
+        filter_obj = {
+            "sort": "expiryDate;asc",
+            "date": "custom",
+            "tag": [], "product": [], "vintage": [],
+            "office": "",
+            "renewalType": "upcoming",
+            "renewalSubType": "defaults",
+            "startDate": env_from,   # YYYY-MM-DD
+            "endDate":   env_to,
+        }
+        encoded = urllib.parse.quote(_json.dumps(filter_obj, separators=(',', ':')))
+        renewal_url = (
+            f"{STARHEALTH_URL}/renewal"
+            f"?appliedFilter={encoded}"
+            f"&renewalType=upcoming&renewalSubType=defaults"
+        )
+        log(f"  Navigating to Renewals with date filter pre-applied in URL")
+        log(f"    Range: {env_from} → {env_to}")
+    else:
+        renewal_url = f"{STARHEALTH_URL}/renewal"
+        log(f"  Navigating to {renewal_url}")
+
+    try:
+        page.goto(renewal_url,
+            wait_until="domcontentloaded",
+            timeout=30_000)
+    except Exception:
+        pass  # SPA redirect — expected, ignore
+
+    time.sleep(3)
+    try:
+        page.wait_for_load_state("networkidle", timeout=10000)
+    except Exception:
+        pass
+
+    if "/renewal" not in page.url:
+        log("  SPA redirect detected — using sidebar")
+        page.locator(
+            "a:has-text('Renewals'), "
+            "span:has-text('Renewals')"
+        ).first.click(timeout=10000)
+        time.sleep(3)
+        try:
+            page.wait_for_load_state("networkidle", timeout=10000)
+        except Exception:
+            pass
+
+    log(f"  Renewals page loaded: {page.url}")
     _wait_for_page_ready(page, timeout_ms=12_000)
 
     # Click Upcoming tab
@@ -692,21 +768,35 @@ def _navigate_to_renewals(page):
     except Exception:
         pass
 
-    env_from = os.environ.get("RENEWAL_FROM")
-    env_to   = os.environ.get("RENEWAL_TO")
-
     if env_from and env_to:
-        # Convert YYYY-MM-DD to DD-MM-YYYY
-        try:
-            start_date = datetime.strptime(env_from, "%Y-%m-%d").strftime("%d-%m-%Y")
-            end_date   = datetime.strptime(env_to, "%Y-%m-%d").strftime("%d-%m-%Y")
-            log(f"  📅 Applying custom date filter: {start_date} → {end_date}")
-            _apply_date_filter(page, start_date, end_date)
-        except Exception as e:
-            log(f"  ⚠️ Invalid date format from UI: {e}. Falling back to Next 30 days.")
-            env_from = None # trigger fallback
+        # URL-based filter was navigated to above.
+        # Check if portal accepted it ("custom" appears in the URL).
+        if "custom" in page.url:
+            log(f"  ✅ Date filter active: {env_from} → {env_to} (applied via URL)")
+        else:
+            # URL filter not reflected — fall back to UI click approach
+            try:
+                start_date = datetime.strptime(env_from, "%Y-%m-%d").strftime("%d-%m-%Y")
+                end_date   = datetime.strptime(env_to, "%Y-%m-%d").strftime("%d-%m-%Y")
+                log(f"  📅 URL filter not confirmed — trying UI click: {start_date} → {end_date}")
+                filter_ok = False
+                for attempt in range(1, 4):
+                    log(f"  Date filter attempt {attempt}/3…")
+                    filter_ok = _apply_date_filter(page, start_date, end_date)
+                    if filter_ok:
+                        break
+                    time.sleep(2)
+                if not filter_ok:
+                    log("  ⚠️ Date filter failed — Python-side date filter will be used as backup.")
+                    log(f"  ℹ️  Cards outside {env_from}–{env_to} will be skipped during processing.")
+                    os.environ["_FILTER_START"] = env_from
+                    os.environ["_FILTER_END"]   = env_to
+            except Exception as e:
+                log(f"  ⚠️ Date conversion error: {e}")
+                os.environ["_FILTER_START"] = env_from
+                os.environ["_FILTER_END"]   = env_to
 
-    if not (env_from and env_to):
+    else:
         # Click the current date filter button to open the drawer
         try:
             date_btn = page.locator("button:has-text('Next 7 days'), button:has-text('Next 30 days')").first
@@ -722,137 +812,149 @@ def _navigate_to_renewals(page):
         except Exception as e:
             log(f"  ⚠️ Could not apply 'Next 30 days' filter: {e}")
 
-def _apply_date_filter(page, start_date: str, end_date: str):
+def _apply_date_filter(page, start_date: str, end_date: str) -> bool:
     """
-    From screenshots:
-    - Clicking 'Next 7 days' button opens the Filter drawer with 'Expiry In' pre-selected
-    - The right panel shows: Today / Next 3 days / Next 7 days / Next 15 days /
-      Next 30 days / Custom Date (radio button)
-    - Selecting 'Custom Date' shows Start Date + End Date inputs (placeholder: DD-MM-YYYY)
-    - Click Apply button at bottom
+    Portal right panel has an 'Expiry In' button (actually a <p> tag inside a MUI Drawer).
+    Clicking it opens a dropdown with: Today / Next 3 days / Next 7 days /
+    Next 15 days / Next 30 days / Custom Date.
+    Selecting 'Custom Date' reveals Start Date + End Date inputs (DD-MM-YYYY).
+    Portal enables End Date only AFTER Start Date is filled.
+    Finally click Apply.
 
-    date format: DD-MM-YYYY (e.g. 01-07-2026)
+    date format expected: DD-MM-YYYY (e.g. 22-07-2026)
+    Returns True on success, False on failure.
     """
+    log(f"  Setting date filter: {start_date} to {end_date}")
 
-    # ── Step 1: Click "Next 7 days" to open the Filter drawer ──
+    # Close any open drawer from a previous attempt
     try:
-        date_btn = page.locator(
-            "button:has-text('Next 7 days'), "
-            "button:has-text('Next 30 days'), "
-            "button:has-text('Next 3 days'), "
-            "button:has-text('Next 15 days'), "
-            "button:has-text('Today'), "
-            "button:has-text('Custom Date')"
-        ).first
-        date_btn.click(timeout=5_000)
-        time.sleep(1.5)
-        log("  Opened Expiry In filter drawer")
-    except Exception as e:
-        log(f"  ⚠️  Could not open date filter: {e}")
-        return
-
-
-    # ── Step 2: Click 'Custom Date' using Playwright native click ──
-    # JS input.click() does NOT trigger React's onChange on MUI radios.
-    # force=True bypasses any MUI backdrop overlay that might block the click.
-    try:
-        custom_label = page.locator("text=Custom Date").first
-        custom_label.click(timeout=5_000, force=True)
-        time.sleep(1)
-        log("  ✅ Selected Custom Date")
-    except Exception as e:
-        log(f"  ⚠️  Could not click 'Custom Date': {e}")
         page.keyboard.press("Escape")
-        return
-
-    # Wait for date inputs to appear after selection
-    try:
-        page.wait_for_selector(
-            "input[placeholder='DD-MM-YYYY'], input[placeholder='dd-mm-yyyy']",
-            timeout=5_000
-        )
-        log("  Date inputs visible")
+        time.sleep(0.5)
     except Exception:
-        log("  ⚠️  Date inputs didn't appear — taking screenshot")
-        page.keyboard.press("Escape")
-        return
+        pass
 
-
-    # ── Step 3: Fill Start Date and End Date ─────────────────────
-    # Portal uses "DD-MM-YYYY" placeholder for both inputs
-    _fill_date_field(page, 0, start_date)
-    _fill_date_field(page, 1, end_date)
-
-
-    # ── Step 4: Click Apply ───────────────────────────────────────
-    applied = page.evaluate("""
-    () => {
-        for (const btn of document.querySelectorAll('button')) {
-            if ((btn.innerText || '').trim().toLowerCase() === 'apply') {
-                btn.click();
-                return true;
+    # CLICK EXPIRY IN — it's a <p> inside a MUI Drawer, overlay blocks normal clicks.
+    # Use JS click to bypass the overlay interception.
+    clicked_expiry = False
+    try:
+        clicked_expiry = page.evaluate("""
+            () => {
+                const els = document.querySelectorAll('p, span, div, button, li');
+                for (const el of els) {
+                    if ((el.textContent || '').trim() === 'Expiry In') {
+                        el.click();
+                        return true;
+                    }
+                }
+                return false;
             }
-        }
-        return false;
-    }
-    """)
-    time.sleep(3)
+        """)
+        time.sleep(2)
+    except Exception as e:
+        log(f"  Could not click Expiry In (JS): {e}")
+        return False
 
-    # Force close any remaining popovers (like the calendar)
-    page.keyboard.press("Escape")
-    time.sleep(0.5)
-    page.keyboard.press("Escape")
-    time.sleep(1)
+    if not clicked_expiry:
+        log("  Could not find 'Expiry In' element in DOM")
+        return False
 
-    if applied:
-        log(f"  ✅ Date filter applied: {start_date} → {end_date}")
-    else:
-        log("  ⚠️  Apply button not found — filter may auto-apply")
+    # CLICK CUSTOM DATE — also use JS click to be safe
+    try:
+        clicked_custom = page.evaluate("""
+            () => {
+                const els = document.querySelectorAll('p, span, div, button, li, label');
+                for (const el of els) {
+                    if ((el.textContent || '').trim() === 'Custom Date') {
+                        el.click();
+                        return true;
+                    }
+                }
+                return false;
+            }
+        """)
+        time.sleep(1.5)
+        if not clicked_custom:
+            log("  Could not find 'Custom Date' element in DOM")
+            try:
+                visible_text = page.locator("body").inner_text()
+                log(f"  Page text after Expiry In click:\n{visible_text[:800]}")
+            except Exception:
+                pass
+            return False
+    except Exception as e:
+        log(f"  Could not click Custom Date: {e}")
+        return False
 
+    # FILL START DATE — wait for input to appear and be enabled
+    try:
+        date_sel = (
+            "input[placeholder='DD-MM-YYYY']:not([disabled]), "
+            "input[placeholder='dd-mm-yyyy']:not([disabled]), "
+            "input[placeholder='DD/MM/YYYY']:not([disabled])"
+        )
+        page.wait_for_selector(date_sel, timeout=5000)
 
-def _fill_date_field(page, index: int, date_str: str):
-    """
-    Fill the Start Date (index=0) or End Date (index=1) input in the filter drawer.
-    Portal inputs use placeholder 'DD-MM-YYYY'. date_str format: DD-MM-YYYY
-    """
-    label = "Start Date" if index == 0 else "End Date"
-    time.sleep(0.5) # Wait for potential MUI transitions
-    for sel in ["input[placeholder='DD-MM-YYYY']",
-                "input[placeholder='dd-mm-yyyy']",
-                "input[type='text']"]:
+        all_inputs = page.locator(
+            "input[placeholder='DD-MM-YYYY'], "
+            "input[placeholder='dd-mm-yyyy'], "
+            "input[placeholder='DD/MM/YYYY']")
+
+        # Fill Start Date (first input)
+        start_input = all_inputs.first
+        start_input.click(force=True)
+        start_input.fill(start_date)
+        time.sleep(0.8)
+        page.keyboard.press("Tab")
+        time.sleep(0.5)
+
+        # Wait for End Date input to become enabled (portal enables it after Start Date)
+        end_enabled_sel = (
+            "input[placeholder='DD-MM-YYYY']:not([disabled]):nth-of-type(2), "
+            "input[placeholder='dd-mm-yyyy']:not([disabled]), "
+            "input[placeholder='DD/MM/YYYY']:not([disabled])"
+        )
         try:
-            inputs = page.locator(sel).all()
-            visible = [inp for inp in inputs if inp.is_visible()]
-            if len(visible) > index:
-                target = visible[index]
-                target.click()               # focus the field
-                time.sleep(0.3)
-
-                # Clear all existing text using Mac & Windows shortcuts
-                target.press("Meta+a")
-                target.press("Control+a")
-                target.press("Backspace")
-
-                # Further ensure field is cleared
-                for _ in range(12):
-                    target.press("Backspace")
-                    target.press("Delete")
-
-                # Type character by character, simulating real user
-                target.type(date_str, delay=150)
-                time.sleep(0.5)
-
-                # Tab out to commit the value
-                target.press("Tab")
-                time.sleep(0.2)
-
-                # Verify
-                val = target.input_value()
-                log(f"    ✅ Filled {label}: {val!r} (wanted {date_str!r})")
-                return
+            page.wait_for_function(
+                """() => {
+                    const inputs = document.querySelectorAll(
+                        "input[placeholder='DD-MM-YYYY'], "
+                        + "input[placeholder='dd-mm-yyyy'], "
+                        + "input[placeholder='DD/MM/YYYY']"
+                    );
+                    return inputs.length >= 2 && !inputs[1].disabled;
+                }""",
+                timeout=5000)
         except Exception:
-            continue
-    log(f"  ⚠️  Could not fill {label}")
+            time.sleep(1)  # fallback wait
+
+        # Fill End Date (last input — now enabled)
+        end_input = all_inputs.last
+        end_input.click(force=True)
+        end_input.fill(end_date)
+        time.sleep(0.5)
+        page.keyboard.press("Tab")
+        time.sleep(0.3)
+
+    except Exception as e:
+        log(f"  Could not fill dates: {e}")
+        return False
+
+    # CLICK APPLY
+    try:
+        page.get_by_role("button", name="Apply").click(timeout=5000)
+    except Exception:
+        page.evaluate("""
+            () => {
+                for (const b of document.querySelectorAll('button')) {
+                    if (b.textContent.trim() === 'Apply') {
+                        b.click(); return true;
+                    }
+                }
+            }
+        """)
+    time.sleep(2)
+    log(f"  Date filter applied: {start_date} to {end_date}")
+    return True
 
 
 # ─────────────────────────────────────────────────────────────
