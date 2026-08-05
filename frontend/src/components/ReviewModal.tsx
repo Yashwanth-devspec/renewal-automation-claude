@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { CheckSquare, Square, Send, X, Users, AlertTriangle } from 'lucide-react'
+import { apiFetch } from '../utils/api'
 
 interface Customer {
   name: string
@@ -15,20 +16,20 @@ interface Customer {
 interface ReviewModalProps {
   fromDate: string
   toDate: string
-  mode: 'notice' | 'reminder'   // P1 FIX: pass actual mode, not hardcoded
+  mode: 'notice' | 'reminder'
   onClose: () => void
   onSendStarted: () => void
 }
 
 export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendStarted }: ReviewModalProps) {
   const [customers, setCustomers] = useState<Customer[]>([])
-  const [excluded, setExcluded] = useState<Set<string>>(new Set())
-  const [loading, setLoading] = useState(true)
+  const [excluded, setExcluded]   = useState<Set<string>>(new Set())
+  const [loading, setLoading]     = useState(true)
   const [confirming, setConfirming] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError]         = useState('')
 
   useEffect(() => {
-    fetch('http://localhost:8000/api/csv')
+    apiFetch('/api/csv')
       .then(r => r.json())
       .then(d => {
         setCustomers(d.rows || [])
@@ -40,7 +41,7 @@ export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendSta
       })
   }, [])
 
-  const toggleRow = (policyNo: string) => {
+  const toggleRow    = (policyNo: string) => {
     setExcluded(prev => {
       const next = new Set(prev)
       if (next.has(policyNo)) next.delete(policyNo)
@@ -48,37 +49,32 @@ export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendSta
       return next
     })
   }
-
-  const selectAll = () => setExcluded(new Set())
+  const selectAll   = () => setExcluded(new Set())
   const deselectAll = () => setExcluded(new Set(customers.map(c => c.policy_no)))
-
   const selectedCount = customers.length - excluded.size
 
   const handleConfirm = async () => {
     setConfirming(true)
     setError('')
     try {
-      // Step 1: Update send_whatsapp flags in CSV
-      const confirmRes = await fetch('http://localhost:8000/api/renewals/confirm-send', {
+      const confirmRes  = await apiFetch('/api/renewals/confirm-send', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ excluded: Array.from(excluded) })
+        body: JSON.stringify({ excluded: Array.from(excluded) }),
       })
       const confirmData = await confirmRes.json()
       if (confirmData.error) throw new Error(confirmData.error)
 
-      // Step 2: Start Phase 2 — use the actual mode, not hardcoded 'notice'
-      const phase2Res = await fetch('http://localhost:8000/api/run-phase2', {
+      const phase2Res  = await apiFetch('/api/run-phase2', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: mode, from_date: fromDate, to_date: toDate })
+        body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate }),
       })
       const phase2Data = await phase2Res.json()
       if (phase2Data.status === 'error') throw new Error(phase2Data.message)
 
       onSendStarted()
-    } catch (e: any) {
-      setError(e.message || 'Something went wrong.')
+    } catch (e: unknown) {
+      if (e instanceof Error && e.message.includes('Session expired')) return
+      setError(e instanceof Error ? e.message : 'Something went wrong.')
       setConfirming(false)
     }
   }
@@ -182,9 +178,7 @@ export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendSta
                       }}
                     >
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035' }}>
-                        {isExcluded
-                          ? <Square size={18} color="#6b7280" />
-                          : <CheckSquare size={18} color="#23a559" />}
+                        {isExcluded ? <Square size={18} color="#6b7280" /> : <CheckSquare size={18} color="#23a559" />}
                       </td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f2f3f5', fontWeight: 500 }}>{c.name}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontFamily: 'monospace', fontSize: '0.85rem' }}>{c.policy_no}</td>

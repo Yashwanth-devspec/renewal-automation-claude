@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { Save, AlertCircle, CheckCircle2 } from 'lucide-react'
+import { apiFetch } from '../utils/api'
 
 export default function Settings() {
   const [config, setConfig] = useState({
@@ -9,51 +10,51 @@ export default function Settings() {
     PROFILE_DIR: '',
     ADVISOR_PHONE: '',
     WHATSAPP_MESSAGE: '',
-    REMINDER_MESSAGE: ''
+    REMINDER_MESSAGE: '',
   })
-  
+
   const [status, setStatus] = useState({ type: '', msg: '' })
 
   useEffect(() => {
-    fetch('http://localhost:8000/api/config')
+    apiFetch('/api/config')
       .then(r => r.json())
       .then(d => setConfig(d))
       .catch(() => {})
   }, [])
 
-  const handleChange = (k: string, v: any) => {
+  const handleChange = (k: string, v: unknown) => {
     setConfig(prev => ({ ...prev, [k]: v }))
   }
 
   const handleSave = async () => {
     setStatus({ type: '', msg: 'Saving...' })
     try {
-      const res = await fetch('http://localhost:8000/api/config', {
+      const res  = await apiFetch('/api/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(config)
+        body: JSON.stringify(config),
       })
       const data = await res.json()
       if (data.status === 'ok') {
         setStatus({ type: 'success', msg: 'Settings saved successfully' })
         setTimeout(() => setStatus({ type: '', msg: '' }), 3000)
       } else {
-        setStatus({ type: 'error', msg: data.errors.join(' | ') })
+        setStatus({ type: 'error', msg: (data.errors || []).join(' | ') })
       }
     } catch (e) {
+      if (e instanceof Error && e.message.includes('Session expired')) return
       setStatus({ type: 'error', msg: 'Failed to connect to backend' })
     }
   }
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ paddingBottom: '4rem' }}>
-      
+
       {/* Section 1 */}
       <h3 style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>🔒 Safe Testing</h3>
       <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
         While TEST MODE is on, every WhatsApp message is redirected to your test number.
       </p>
-      
+
       <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
         <div style={{ marginBottom: '1.5rem' }}>
           <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Safe Test Mode</label>
@@ -61,12 +62,12 @@ export default function Settings() {
             True = all messages go to TEST_NUMBER only.
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button 
+            <button
               className={`premium-btn ${config.SAFE_TEST_MODE ? 'success' : ''}`}
               style={{ padding: '0.5rem 1.5rem', background: config.SAFE_TEST_MODE ? 'var(--warning)' : '#21262d', boxShadow: 'none' }}
               onClick={() => handleChange('SAFE_TEST_MODE', true)}
             >True</button>
-            <button 
+            <button
               className={`premium-btn ${!config.SAFE_TEST_MODE ? 'danger' : ''}`}
               style={{ padding: '0.5rem 1.5rem', background: !config.SAFE_TEST_MODE ? 'var(--danger)' : '#21262d', boxShadow: 'none' }}
               onClick={() => handleChange('SAFE_TEST_MODE', false)}
@@ -79,8 +80,8 @@ export default function Settings() {
           <div style={{ color: 'var(--text-muted)', fontSize: '0.875rem', marginBottom: '0.75rem' }}>
             With country code, no + or spaces (e.g. 9876543210).
           </div>
-          <input 
-            className="input-field" 
+          <input
+            className="input-field"
             value={config.TEST_NUMBER}
             onChange={e => handleChange('TEST_NUMBER', e.target.value)}
           />
@@ -97,8 +98,8 @@ export default function Settings() {
         <div style={{ color: 'var(--text-muted)', fontSize: '0.875rem', marginBottom: '0.75rem' }}>
           e.g. Default, Profile 1, Profile 9
         </div>
-        <input 
-          className="input-field" 
+        <input
+          className="input-field"
           value={config.PROFILE_DIR}
           onChange={e => handleChange('PROFILE_DIR', e.target.value)}
         />
@@ -111,8 +112,8 @@ export default function Settings() {
       </p>
       <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
         <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Advisor Phone Number</label>
-        <input 
-          className="input-field" 
+        <input
+          className="input-field"
           value={config.ADVISOR_PHONE}
           onChange={e => handleChange('ADVISOR_PHONE', e.target.value)}
         />
@@ -121,7 +122,7 @@ export default function Settings() {
       {/* Message Templates */}
       <h3 style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>💬 Message Templates (Read-Only)</h3>
       <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
-        Edit config.py directly to change these templates.
+        Edit these via config.py on the server (Phase 2 will add in-app editing).
       </p>
       <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
         <div style={{ marginBottom: '1.5rem' }}>
@@ -138,7 +139,7 @@ export default function Settings() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           {status.type === 'success' && <><CheckCircle2 color="var(--success)" /> <span style={{ color: 'var(--success)' }}>{status.msg}</span></>}
-          {status.type === 'error' && <><AlertCircle color="var(--danger)" /> <span style={{ color: 'var(--danger)' }}>{status.msg}</span></>}
+          {status.type === 'error'   && <><AlertCircle color="var(--danger)" />   <span style={{ color: 'var(--danger)' }}>{status.msg}</span></>}
         </div>
         <button className="premium-btn" onClick={handleSave} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '1.1rem', padding: '0.8rem 2rem' }}>
           <Save size={20} /> Save Settings

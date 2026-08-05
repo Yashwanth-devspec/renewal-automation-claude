@@ -2,7 +2,7 @@ fastapi
 uvicorn[standard]
 pandas
 python-jose[cryptography]
-passlib[bcrypt]
+bcrypt
 sqlalchemy
 psycopg2-binary
 python-dotenv
