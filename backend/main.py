@@ -57,6 +57,15 @@ PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
 DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
 
+try:
+    if BASE_DIR not in sys.path:
+        sys.path.insert(0, BASE_DIR)
+    from config import ADVISOR_PHONE, WHATSAPP_MESSAGE, REMINDER_MESSAGE
+except Exception:
+    ADVISOR_PHONE = "9876543210"
+    WHATSAPP_MESSAGE = ""
+    REMINDER_MESSAGE = ""
+
 # ─────────────────────────────────────────────────────────────
 # Database setup
 # ─────────────────────────────────────────────────────────────
@@ -177,30 +186,34 @@ def _seed_first_agent():
     email    = os.environ.get("FIRST_AGENT_EMAIL", "redacted@example.com")
     password = os.environ.get("FIRST_AGENT_PASSWORD", "changeme123")
 
-    # Read advisor_phone from config.py (best-effort)
-    advisor_phone = "9876543210"
-    try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("_cfg", CONFIG_PATH)
-        mod  = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        advisor_phone = getattr(mod, "ADVISOR_PHONE", advisor_phone)
-    except Exception:
-        pass
-
     with SessionLocal() as db:
         existing = db.query(Agent).filter(Agent.email == email).first()
         if existing:
+            changed = False
+            if not existing.advisor_phone:
+                existing.advisor_phone = ADVISOR_PHONE
+                changed = True
+            if not existing.whatsapp_message:
+                existing.whatsapp_message = WHATSAPP_MESSAGE
+                changed = True
+            if not existing.reminder_message:
+                existing.reminder_message = REMINDER_MESSAGE
+                changed = True
+            if changed:
+                db.commit()
+                print(f"[startup] Backfilled first agent settings: {email}")
             return  # already seeded
         agent = Agent(
             email=email,
             password_hash=_hash_password(password),
             agent_code="SHIVA-001",
             advisor_name="N SHIVA",
-            advisor_phone=advisor_phone,
+            advisor_phone=ADVISOR_PHONE,
             safe_test_mode=False,
             test_number="9876543210",
             profile_dir="Profile 1",
+            whatsapp_message=WHATSAPP_MESSAGE,
+            reminder_message=REMINDER_MESSAGE,
         )
         db.add(agent)
         db.commit()
@@ -444,6 +457,8 @@ def get_me(agent: Agent = Depends(_get_current_agent)):
         "test_number": agent.test_number,
         "profile_dir": agent.profile_dir,
         "advisor_phone": agent.advisor_phone,
+        "whatsapp_message": agent.whatsapp_message,
+        "reminder_message": agent.reminder_message,
     }
 
 
@@ -521,6 +536,8 @@ class ConfigUpdate(BaseModel):
     TEST_NUMBER: str
     PROFILE_DIR: str
     ADVISOR_PHONE: str
+    WHATSAPP_MESSAGE: str = ""
+    REMINDER_MESSAGE: str = ""
 
 
 @app.post("/api/config")
@@ -534,6 +551,8 @@ def update_config(
     db_agent.test_number    = data.TEST_NUMBER
     db_agent.profile_dir    = data.PROFILE_DIR
     db_agent.advisor_phone  = data.ADVISOR_PHONE
+    db_agent.whatsapp_message = data.WHATSAPP_MESSAGE
+    db_agent.reminder_message = data.REMINDER_MESSAGE
     db.commit()
     # Also write to config.py so subprocess scripts pick it up
     _cfg_write("SAFE_TEST_MODE", "True" if data.SAFE_TEST_MODE else "False")
@@ -541,6 +560,20 @@ def update_config(
     _cfg_write("PROFILE_DIR",    f'"{data.PROFILE_DIR}"')
     _cfg_write("ADVISOR_PHONE",  f'"{data.ADVISOR_PHONE}"')
     return {"status": "ok", "errors": []}
+
+
+@app.get("/api/settings")
+def get_settings(agent: Agent = Depends(_get_current_agent)):
+    return get_config(agent)
+
+
+@app.patch("/api/settings")
+def patch_settings(
+    data: ConfigUpdate,
+    agent: Agent = Depends(_get_current_agent),
+    db: Session = Depends(get_db),
+):
+    return update_config(data, agent, db)
 
 
 # ─────────────────────────────────────────────────────────────
