@@ -382,8 +382,7 @@ app = FastAPI(title="Star Health Renewal Automation API")
 ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
-    # Production frontend — set FRONTEND_URL env var on Railway
-    os.environ.get("FRONTEND_URL", ""),
+    "https://star-health-renewal.netlify.app",
 ]
 ALLOWED_ORIGINS = [o for o in ALLOWED_ORIGINS if o]  # drop blanks
 
