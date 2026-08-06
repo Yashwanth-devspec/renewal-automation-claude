@@ -40,10 +40,13 @@ from playwright._impl._errors import TargetClosedError
 
 from config import (
     CHROME_USER_DATA_DIR, PROFILE_DIR,
-    BASE_DIR, CSV_PATH, WHATSAPP_MESSAGE,
+    BASE_DIR, CSV_PATH,
     HEADLESS, SLOW_MO_MS,
     DRY_RUN_WHATSAPP,
 )
+
+WHATSAPP_MESSAGE = os.environ.get("WHATSAPP_MESSAGE", "")
+REMINDER_MESSAGE = os.environ.get("REMINDER_MESSAGE", "")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -116,17 +119,7 @@ def _build_wa_profile() -> str:
     log("  ✅ WhatsApp Chrome profile ready — dad's session loaded.")
     return TEMP_DIR
 
-# Optional: define REMINDER_MESSAGE in config.py to customize.
-# Falls back to a sensible default if not present.
-try:
-    from config import REMINDER_MESSAGE
-except ImportError:
-    REMINDER_MESSAGE = (
-        "Dear {name}, this is a reminder that your Star Health policy "
-        "(No: {policy_no}, Product: {product_type}) expired on {expiry_date} and is still pending renewal. "
-        "Please renew at the earliest to stay covered. "
-        "Reply here if you'd like help completing the payment."
-    )
+
 
 # Optional safety switch: redirect every send to your own number for testing.
 # Defaults to OFF (False) if not defined in config.py, so existing setups

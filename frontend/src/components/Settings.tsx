@@ -120,18 +120,18 @@ export default function Settings() {
       </div>
 
       {/* Message Templates */}
-      <h3 style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>💬 Message Templates (Read-Only)</h3>
+      <h3 style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>💬 Message Templates</h3>
       <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
-        Edit these via config.py on the server (Phase 2 will add in-app editing).
+        Placeholders available: {`{name}, {policy_no}, {expiry_date}, {premium}, {product_type}`}
       </p>
       <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
         <div style={{ marginBottom: '1.5rem' }}>
           <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Renewal Notice Message</label>
-          <textarea className="input-field" rows={8} readOnly value={config.WHATSAPP_MESSAGE} style={{ fontFamily: 'monospace', opacity: 0.8 }} />
+          <textarea className="input-field" rows={8} value={config.WHATSAPP_MESSAGE} onChange={e => handleChange('WHATSAPP_MESSAGE', e.target.value)} style={{ fontFamily: 'monospace', opacity: 0.8 }} />
         </div>
         <div>
           <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Reminder Message</label>
-          <textarea className="input-field" rows={8} readOnly value={config.REMINDER_MESSAGE} style={{ fontFamily: 'monospace', opacity: 0.8 }} />
+          <textarea className="input-field" rows={8} value={config.REMINDER_MESSAGE} onChange={e => handleChange('REMINDER_MESSAGE', e.target.value)} style={{ fontFamily: 'monospace', opacity: 0.8 }} />
         </div>
       </div>
 

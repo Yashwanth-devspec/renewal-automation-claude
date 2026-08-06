@@ -197,6 +197,49 @@ def _get_current_agent(
 # Seed first agent on startup
 # ─────────────────────────────────────────────────────────────
 
+DEFAULT_WHATSAPP_MESSAGE = """Dear *{name}*,
+
+🔔 Your Star Health Insurance policy is due for renewal.
+
+📄 Policy No: {policy_no}
+🛡️ Product: *{product_type}*
+💰 Premium: *{premium}*
+📅 Due Date: *{expiry_date}*
+
+📎 Your renewal notice is attached.
+
+Kindly renew your policy on or before the due date to avoid a break in coverage and ensure uninterrupted policy benefits.
+
+📞 For any assistance, feel free to call or WhatsApp us.
+
+Regards,
+N SHIVA
+Senior Insurance Advisor
+LIC & Star Health Insurance
+📞 9876543210"""
+
+DEFAULT_REMINDER_MESSAGE = """Dear *{name}*,
+
+⏰ Renewal Reminder
+
+Your Star Health Insurance policy renewal is due on *{expiry_date}*.
+
+🔢 Policy No: {policy_no}
+🛡️ Product: *{product_type}*
+💰 Premium: *{premium}*
+
+Kindly renew your policy on or before the due date to avoid a break in coverage and ensure uninterrupted policy benefits.
+
+📞 For any assistance, feel free to call or WhatsApp us.
+
+Kindly ignore this message if already renewed or paid.
+
+Regards,
+N SHIVA
+Senior Insurance Advisor
+LIC & Star Health Insurance
+📞 9876543210"""
+
 def _seed_first_agent():
     """Create the existing advisor's account if no agents exist yet."""
     email    = os.environ.get("FIRST_AGENT_EMAIL", "redacted@example.com")
@@ -210,10 +253,10 @@ def _seed_first_agent():
                 existing.advisor_phone = ADVISOR_PHONE
                 changed = True
             if not existing.whatsapp_message:
-                existing.whatsapp_message = WHATSAPP_MESSAGE
+                existing.whatsapp_message = DEFAULT_WHATSAPP_MESSAGE
                 changed = True
             if not existing.reminder_message:
-                existing.reminder_message = REMINDER_MESSAGE
+                existing.reminder_message = DEFAULT_REMINDER_MESSAGE
                 changed = True
             if changed:
                 db.commit()
@@ -228,8 +271,8 @@ def _seed_first_agent():
             safe_test_mode=False,
             test_number="9876543210",
             profile_dir="Profile 1",
-            whatsapp_message=WHATSAPP_MESSAGE,
-            reminder_message=REMINDER_MESSAGE,
+            whatsapp_message=DEFAULT_WHATSAPP_MESSAGE,
+            reminder_message=DEFAULT_REMINDER_MESSAGE,
         )
         db.add(agent)
         db.commit()
@@ -422,6 +465,18 @@ def _create_automation_job(
     return job
 
 
+def _get_active_job(db: Session, agent_id: int) -> Optional[AutomationJob]:
+    return (
+        db.query(AutomationJob)
+        .filter(
+            AutomationJob.agent_id == agent_id,
+            AutomationJob.status.in_(["queued", "running"]),
+        )
+        .order_by(AutomationJob.created_at.asc())
+        .first()
+    )
+
+
 def _serialize_renewal(row: Renewal) -> dict:
     return {
         "name": row.name,
@@ -586,15 +641,7 @@ def get_stats(
     db: Session = Depends(get_db),
 ):
     rows = db.query(Renewal).filter(Renewal.agent_id == agent.id).all()
-    queued_or_running = (
-        db.query(AutomationJob)
-        .filter(
-            AutomationJob.agent_id == agent.id,
-            AutomationJob.status.in_(["queued", "running"]),
-        )
-        .first()
-        is not None
-    )
+    active_job = _get_active_job(db, agent.id)
     total = len(rows)
     notices   = sum(1 for r in rows if r.notice_sent.strip().lower() == "yes")
     reminders = sum(1 for r in rows if r.reminder_sent.strip().lower() == "yes")
@@ -604,7 +651,10 @@ def get_stats(
         "notices": notices,
         "reminders": reminders,
         "pending": pending,
-        "running": state.running or queued_or_running,
+        "running": state.running or active_job is not None,
+        "automation_status": active_job.status if active_job else "idle",
+        "automation_job_type": active_job.job_type if active_job else "",
+        "queue_required": _should_queue_automation(),
     }
 
 
@@ -701,18 +751,11 @@ def start_run(
     db: Session = Depends(get_db),
 ):
     if _should_queue_automation():
-        running_job = (
-            db.query(AutomationJob)
-            .filter(
-                AutomationJob.agent_id == agent.id,
-                AutomationJob.status.in_(["queued", "running"]),
-            )
-            .first()
-        )
+        running_job = _get_active_job(db, agent.id)
         if running_job:
             return {"status": "error", "message": "Already running"}
         job = _create_automation_job(db, agent, "phase1", req.mode, req.from_date, req.to_date)
-        _log_append("Queued Phase 1 scrape. Keep agent_runner.py running on the Mac.", "warn")
+        _log_append("Queued Phase 1 scrape. Waiting for the Mac agent runner.", "warn")
         return {"status": "queued", "job_id": job.id}
 
     # Clear stale stop flag
@@ -838,18 +881,11 @@ def start_phase2(
     db: Session = Depends(get_db),
 ):
     if _should_queue_automation():
-        running_job = (
-            db.query(AutomationJob)
-            .filter(
-                AutomationJob.agent_id == agent.id,
-                AutomationJob.status.in_(["queued", "running"]),
-            )
-            .first()
-        )
+        running_job = _get_active_job(db, agent.id)
         if running_job:
             return {"status": "error", "message": "Already running"}
         job = _create_automation_job(db, agent, "phase2", req.mode, req.from_date, req.to_date)
-        _log_append("Queued Phase 2 WhatsApp send. Keep agent_runner.py running on the Mac.", "warn")
+        _log_append("Queued Phase 2 WhatsApp send. Waiting for the Mac agent runner.", "warn")
         return {"status": "queued", "job_id": job.id}
 
     stop_flag = os.path.join(BASE_DIR, ".stop_requested")
@@ -1036,7 +1072,7 @@ def stop_run(
         db.query(AutomationJob)
         .filter(
             AutomationJob.agent_id == agent.id,
-            AutomationJob.status == "queued",
+            AutomationJob.status.in_(["queued", "running"]),
         )
         .all()
     )

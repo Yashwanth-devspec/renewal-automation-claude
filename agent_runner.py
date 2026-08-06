@@ -4,15 +4,18 @@ agent_runner.py
 Runs desktop automation jobs queued by the hosted FastAPI backend.
 
 Usage:
-    AGENT_EMAIL=redacted@example.com AGENT_PASSWORD=... python3.11 agent_runner.py
+    python3.11 agent_runner.py
 
 Optional:
+    AGENT_EMAIL=redacted@example.com
+    AGENT_PASSWORD=...
     AGENT_API_BASE=https://star-renewal-automation-production.up.railway.app
     AGENT_TOKEN=...        # use an existing JWT instead of email/password
     POLL_SECONDS=5
 """
 
 import csv
+import getpass
 import json
 import os
 import re
@@ -75,10 +78,13 @@ def _login() -> str:
     if token:
         return token
 
-    email = os.environ.get("AGENT_EMAIL", "").strip()
+    email = os.environ.get("AGENT_EMAIL", "redacted@example.com").strip()
     password = os.environ.get("AGENT_PASSWORD", "").strip()
+    if not password:
+        log(f"Agent email: {email}")
+        password = getpass.getpass("Agent password: ").strip()
     if not email or not password:
-        raise RuntimeError("Set AGENT_EMAIL and AGENT_PASSWORD, or set AGENT_TOKEN.")
+        raise RuntimeError("Set AGENT_PASSWORD, enter it when prompted, or set AGENT_TOKEN.")
 
     data = _request("POST", "/api/auth/login", payload={"email": email, "password": password})
     return data["access_token"]
@@ -191,6 +197,8 @@ def _run_job(token: str, job: dict):
         "RENEWAL_MODE": mode,
         "RENEWAL_FROM": job.get("from_date", ""),
         "RENEWAL_TO": job.get("to_date", ""),
+        "WHATSAPP_MESSAGE": job.get("config", {}).get("WHATSAPP_MESSAGE", ""),
+        "REMINDER_MESSAGE": job.get("config", {}).get("REMINDER_MESSAGE", ""),
     })
 
     try:
