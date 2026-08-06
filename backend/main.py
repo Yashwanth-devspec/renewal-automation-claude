@@ -23,6 +23,7 @@ import threading
 import subprocess
 import asyncio
 import uuid
+import platform
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional
@@ -118,6 +119,21 @@ class Renewal(Base):
     __table_args__ = (
         UniqueConstraint("agent_id", "policy_no", name="uq_agent_policy"),
     )
+
+
+class AutomationJob(Base):
+    __tablename__ = "automation_jobs"
+    id           = Column(String, primary_key=True)
+    agent_id     = Column(Integer, ForeignKey("agents.id"), nullable=False)
+    job_type     = Column(String, nullable=False)
+    mode         = Column(String, nullable=False)
+    from_date    = Column(String, default="")
+    to_date      = Column(String, default="")
+    status       = Column(String, default="queued")
+    error        = Column(Text, nullable=True)
+    created_at   = Column(DateTime, default=datetime.utcnow)
+    claimed_at   = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
 
 
 def get_db():
@@ -324,6 +340,104 @@ def _sync_csv_to_db(agent_id: int, scrape_run_id: str):
         print(f"[sync] Synced {len(df)} rows → DB for agent_id={agent_id}")
 
 
+RENEWAL_FIELDS = [
+    "name", "policy_no", "expiry_date", "premium", "mobile",
+    "pdf_path", "notice_sent", "reminder_sent", "scraped_at",
+    "product_type", "send_whatsapp",
+]
+
+
+def _replace_renewals_from_rows(db: Session, agent_id: int, rows: List[dict], scrape_run_id: str):
+    db.query(Renewal).filter(Renewal.agent_id == agent_id).delete()
+    for row in rows:
+        policy_no = str(row.get("policy_no", "")).strip()
+        if not policy_no:
+            continue
+        db.add(Renewal(
+            agent_id=agent_id,
+            policy_no=policy_no,
+            name=str(row.get("name", "")),
+            expiry_date=str(row.get("expiry_date", "")),
+            premium=str(row.get("premium", "")),
+            mobile=str(row.get("mobile", "")),
+            product_type=str(row.get("product_type", "")),
+            pdf_path=str(row.get("pdf_path", "")),
+            notice_sent=str(row.get("notice_sent", "No")),
+            reminder_sent=str(row.get("reminder_sent", "")),
+            send_whatsapp=str(row.get("send_whatsapp", "Yes")),
+            scraped_at=str(row.get("scraped_at", "")),
+            scrape_run_id=scrape_run_id,
+        ))
+    db.commit()
+
+
+def _update_renewals_from_rows(db: Session, agent_id: int, rows: List[dict]):
+    for row in rows:
+        policy_no = str(row.get("policy_no", "")).strip()
+        if not policy_no:
+            continue
+        renewal = (
+            db.query(Renewal)
+            .filter(Renewal.agent_id == agent_id, Renewal.policy_no == policy_no)
+            .first()
+        )
+        if not renewal:
+            continue
+        for field in RENEWAL_FIELDS:
+            if field in row:
+                setattr(renewal, field, str(row.get(field, "")))
+    db.commit()
+
+
+def _should_queue_automation() -> bool:
+    mode = os.environ.get("AUTOMATION_EXECUTION_MODE", "auto").strip().lower()
+    if mode == "queue":
+        return True
+    if mode == "local":
+        return False
+    required = [CONFIG_PATH, PHASE1_SCRIPT, PHASE2_SCRIPT]
+    has_local_files = all(os.path.exists(path) for path in required)
+    return not (platform.system() == "Darwin" and has_local_files)
+
+
+def _create_automation_job(
+    db: Session,
+    agent: Agent,
+    job_type: str,
+    mode: str,
+    from_date: str,
+    to_date: str,
+) -> AutomationJob:
+    job = AutomationJob(
+        id=str(uuid.uuid4()),
+        agent_id=agent.id,
+        job_type=job_type,
+        mode=mode,
+        from_date=from_date,
+        to_date=to_date,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def _serialize_renewal(row: Renewal) -> dict:
+    return {
+        "name": row.name,
+        "policy_no": row.policy_no,
+        "expiry_date": row.expiry_date,
+        "premium": row.premium,
+        "mobile": row.mobile,
+        "product_type": row.product_type,
+        "pdf_path": row.pdf_path,
+        "notice_sent": row.notice_sent,
+        "reminder_sent": row.reminder_sent,
+        "send_whatsapp": row.send_whatsapp,
+        "scraped_at": row.scraped_at,
+    }
+
+
 def _sync_db_to_csv(agent_id: int):
     """
     After confirm-send updates the DB, also write back to CSV
@@ -472,6 +586,15 @@ def get_stats(
     db: Session = Depends(get_db),
 ):
     rows = db.query(Renewal).filter(Renewal.agent_id == agent.id).all()
+    queued_or_running = (
+        db.query(AutomationJob)
+        .filter(
+            AutomationJob.agent_id == agent.id,
+            AutomationJob.status.in_(["queued", "running"]),
+        )
+        .first()
+        is not None
+    )
     total = len(rows)
     notices   = sum(1 for r in rows if r.notice_sent.strip().lower() == "yes")
     reminders = sum(1 for r in rows if r.reminder_sent.strip().lower() == "yes")
@@ -481,7 +604,7 @@ def get_stats(
         "notices": notices,
         "reminders": reminders,
         "pending": pending,
-        "running": state.running,
+        "running": state.running or queued_or_running,
     }
 
 
@@ -496,22 +619,7 @@ def get_csv(
 ):
     rows = db.query(Renewal).filter(Renewal.agent_id == agent.id).all()
     return {
-        "rows": [
-            {
-                "name": r.name,
-                "policy_no": r.policy_no,
-                "expiry_date": r.expiry_date,
-                "premium": r.premium,
-                "mobile": r.mobile,
-                "product_type": r.product_type,
-                "pdf_path": r.pdf_path,
-                "notice_sent": r.notice_sent,
-                "reminder_sent": r.reminder_sent,
-                "send_whatsapp": r.send_whatsapp,
-                "scraped_at": r.scraped_at,
-            }
-            for r in rows
-        ]
+        "rows": [_serialize_renewal(r) for r in rows]
     }
 
 
@@ -590,7 +698,23 @@ class RunRequest(BaseModel):
 def start_run(
     req: RunRequest,
     agent: Agent = Depends(_get_current_agent),
+    db: Session = Depends(get_db),
 ):
+    if _should_queue_automation():
+        running_job = (
+            db.query(AutomationJob)
+            .filter(
+                AutomationJob.agent_id == agent.id,
+                AutomationJob.status.in_(["queued", "running"]),
+            )
+            .first()
+        )
+        if running_job:
+            return {"status": "error", "message": "Already running"}
+        job = _create_automation_job(db, agent, "phase1", req.mode, req.from_date, req.to_date)
+        _log_append("Queued Phase 1 scrape. Keep agent_runner.py running on the Mac.", "warn")
+        return {"status": "queued", "job_id": job.id}
+
     # Clear stale stop flag
     stop_flag = os.path.join(BASE_DIR, ".stop_requested")
     if os.path.exists(stop_flag):
@@ -711,7 +835,23 @@ class Phase2Request(BaseModel):
 def start_phase2(
     req: Phase2Request,
     agent: Agent = Depends(_get_current_agent),
+    db: Session = Depends(get_db),
 ):
+    if _should_queue_automation():
+        running_job = (
+            db.query(AutomationJob)
+            .filter(
+                AutomationJob.agent_id == agent.id,
+                AutomationJob.status.in_(["queued", "running"]),
+            )
+            .first()
+        )
+        if running_job:
+            return {"status": "error", "message": "Already running"}
+        job = _create_automation_job(db, agent, "phase2", req.mode, req.from_date, req.to_date)
+        _log_append("Queued Phase 2 WhatsApp send. Keep agent_runner.py running on the Mac.", "warn")
+        return {"status": "queued", "job_id": job.id}
+
     stop_flag = os.path.join(BASE_DIR, ".stop_requested")
     if os.path.exists(stop_flag):
         os.remove(stop_flag)
@@ -750,13 +890,166 @@ def start_phase2(
 
 
 # ─────────────────────────────────────────────────────────────
+# /api/agent/jobs  (protected) — local Mac runner bridge
+# ─────────────────────────────────────────────────────────────
+
+class RunnerLogRequest(BaseModel):
+    message: str
+    tag: str = "dim"
+
+
+class RunnerRenewalsRequest(BaseModel):
+    rows: List[dict] = []
+
+
+class RunnerCompleteRequest(BaseModel):
+    status: str
+    error: str = ""
+    rows: List[dict] = []
+
+
+@app.get("/api/agent/jobs/next")
+def get_next_agent_job(
+    agent: Agent = Depends(_get_current_agent),
+    db: Session = Depends(get_db),
+):
+    job = (
+        db.query(AutomationJob)
+        .filter(AutomationJob.agent_id == agent.id, AutomationJob.status == "queued")
+        .order_by(AutomationJob.created_at.asc())
+        .first()
+    )
+    if not job:
+        return {"job": None}
+
+    job.status = "running"
+    job.claimed_at = datetime.utcnow()
+    db.commit()
+    db.refresh(job)
+
+    rows = db.query(Renewal).filter(Renewal.agent_id == agent.id).all()
+    return {
+        "job": {
+            "id": job.id,
+            "type": job.job_type,
+            "mode": job.mode,
+            "from_date": job.from_date,
+            "to_date": job.to_date,
+            "rows": [_serialize_renewal(r) for r in rows],
+            "config": get_config(agent),
+        }
+    }
+
+
+@app.post("/api/agent/jobs/{job_id}/log")
+def append_agent_job_log(
+    job_id: str,
+    req: RunnerLogRequest,
+    agent: Agent = Depends(_get_current_agent),
+    db: Session = Depends(get_db),
+):
+    job = (
+        db.query(AutomationJob)
+        .filter(AutomationJob.id == job_id, AutomationJob.agent_id == agent.id)
+        .first()
+    )
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    _log_append(req.message, req.tag)
+    return {"status": "ok"}
+
+
+@app.post("/api/agent/jobs/{job_id}/renewals")
+def upload_agent_job_renewals(
+    job_id: str,
+    req: RunnerRenewalsRequest,
+    agent: Agent = Depends(_get_current_agent),
+    db: Session = Depends(get_db),
+):
+    job = (
+        db.query(AutomationJob)
+        .filter(AutomationJob.id == job_id, AutomationJob.agent_id == agent.id)
+        .first()
+    )
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    _replace_renewals_from_rows(db, agent.id, req.rows, job.id[:8])
+    return {"status": "ok", "count": len(req.rows)}
+
+
+@app.post("/api/agent/jobs/{job_id}/complete")
+def complete_agent_job(
+    job_id: str,
+    req: RunnerCompleteRequest,
+    agent: Agent = Depends(_get_current_agent),
+    db: Session = Depends(get_db),
+):
+    job = (
+        db.query(AutomationJob)
+        .filter(AutomationJob.id == job_id, AutomationJob.agent_id == agent.id)
+        .first()
+    )
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    status_value = req.status.strip().lower()
+    if req.rows:
+        if job.job_type == "phase1":
+            _replace_renewals_from_rows(db, agent.id, req.rows, job.id[:8])
+        else:
+            _update_renewals_from_rows(db, agent.id, req.rows)
+
+    job.status = "completed" if status_value == "success" else "failed"
+    job.error = req.error or None
+    job.completed_at = datetime.utcnow()
+    db.commit()
+
+    if job.status == "completed" and job.job_type == "phase1":
+        row_count = db.query(Renewal).filter(Renewal.agent_id == agent.id).count()
+        if row_count > 0:
+            _log_append(f"SCRAPE_DONE:{row_count}:{job.mode}", "scrape_done")
+            _log_append(
+                f"✅ Scraping complete — {row_count} customer(s) found. "
+                f"Please review and confirm sending in the UI.",
+                "ok",
+            )
+        else:
+            _log_append("❌ No customer data scraped — nothing to send.", "err")
+    elif job.status == "completed" and job.job_type == "phase2":
+        _log_append("SEND_DONE", "send_done")
+    else:
+        _log_append(req.error or "Automation job failed.", "err")
+
+    return {"status": job.status}
+
+
+# ─────────────────────────────────────────────────────────────
 # /api/stop  (protected)
 # ─────────────────────────────────────────────────────────────
 
 @app.post("/api/stop")
-def stop_run(agent: Agent = Depends(_get_current_agent)):
+def stop_run(
+    agent: Agent = Depends(_get_current_agent),
+    db: Session = Depends(get_db),
+):
+    queued_jobs = (
+        db.query(AutomationJob)
+        .filter(
+            AutomationJob.agent_id == agent.id,
+            AutomationJob.status == "queued",
+        )
+        .all()
+    )
+    for job in queued_jobs:
+        job.status = "cancelled"
+        job.completed_at = datetime.utcnow()
+        job.error = "Cancelled by user"
+    if queued_jobs:
+        db.commit()
+        _log_append("Queued automation cancelled.", "warn")
+
     if not state.running:
-        return {"status": "not_running"}
+        return {"status": "cancelled" if queued_jobs else "not_running"}
     state.stop_requested = True
     _log_append("⛔ Stop requested — automation will halt after current customer…", "warn")
     import pathlib

@@ -1,13 +1,14 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { RefreshCw, FolderOpen, FileSpreadsheet } from 'lucide-react'
+import { apiFetch } from '../utils/api'
 
 export default function DataTable() {
   const [rows, setRows] = useState<any[]>([])
 
   const fetchCSV = async () => {
     try {
-      const res = await fetch('http://localhost:8000/api/csv')
+      const res = await apiFetch('/api/csv')
       const data = await res.json()
       setRows(data.rows)
     } catch (e) {}
@@ -18,10 +19,10 @@ export default function DataTable() {
   }, [])
 
   const handleOpenDownloads = async () => {
-    await fetch('http://localhost:8000/api/open-downloads', { method: 'POST' })
+    await apiFetch('/api/open-downloads', { method: 'POST' })
   }
   const handleOpenCSV = async () => {
-    await fetch('http://localhost:8000/api/open-csv', { method: 'POST' })
+    await apiFetch('/api/open-csv', { method: 'POST' })
   }
 
   return (

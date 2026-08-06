@@ -83,13 +83,18 @@ export default function Dashboard() {
     pendingDates.current = { from: fromDate, to: toDate }
     pendingMode.current  = mode
     try {
-      await apiFetch('/api/run', {
+      const res = await apiFetch('/api/run', {
         method: 'POST',
         body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate }),
       })
+      const data = await res.json()
+      if (data.status === 'error') {
+        throw new Error(data.message || 'Could not start automation.')
+      }
       fetchStats()
     } catch (e) {
       setIsRunning(false)
+      setError(e instanceof Error ? e.message : 'Could not start automation.')
       console.error('Run request failed', e)
     }
   }
