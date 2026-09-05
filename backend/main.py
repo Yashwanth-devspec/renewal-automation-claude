@@ -167,10 +167,8 @@ def get_pending_renewals():
         df = pd.read_csv(CSV_PATH)
         if len(df) == 0:
             return {"count": 0, "customers": []}
-        pending = df[
-            (df["notice_sent"].astype(str) == "No") & 
-            (df["send_whatsapp"].astype(str) == "Yes")
-        ]
+        notice_sent = df["notice_sent"].fillna("No").astype(str).str.strip().str.lower()
+        pending = df[notice_sent.isin(["no", ""])]
         return {
             "count": len(pending),
             "customers": pending.fillna("").to_dict(orient="records")

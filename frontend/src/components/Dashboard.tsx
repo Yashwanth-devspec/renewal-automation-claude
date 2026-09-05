@@ -13,6 +13,7 @@ export default function Dashboard() {
   const [showReviewModal, setShowReviewModal] = useState(false)
   const [showPendingModal, setShowPendingModal] = useState(false)
   const [pendingCount, setPendingCount] = useState(0)
+  const [pendingCustomers, setPendingCustomers] = useState<any[]>([])
   const [showSendLog, setShowSendLog] = useState(false)
   const [sendingPhase2, setSendingPhase2] = useState(false)
   const [sendDone, setSendDone] = useState(false)
@@ -37,23 +38,29 @@ export default function Dashboard() {
     }
   }
 
-  const fetchPending = async () => {
+  const checkPending = async () => {
     try {
       const res = await fetch('http://localhost:8000/api/renewals/pending')
       const data = await res.json()
       setPendingCount(data.count || 0)
+      setPendingCustomers(data.customers || [])
     } catch (e) {
-      // ignore
+      console.error('Failed to check pending:', e)
     }
   }
 
   useEffect(() => {
     fetchStats()
-    fetchPending()
-    const interval = setInterval(() => {
-      fetchStats()
-      fetchPending()
-    }, 5000)
+    const interval = setInterval(fetchStats, 5000)
+    return () => clearInterval(interval)
+  }, [])
+
+  useEffect(() => {
+    // Check immediately on mount
+    checkPending()
+
+    // Poll every 30 seconds
+    const interval = setInterval(checkPending, 30000)
     return () => clearInterval(interval)
   }, [])
 
@@ -71,7 +78,7 @@ export default function Dashboard() {
         setIsRunning(false)
         setStopping(false)
         setShowReviewModal(true)
-        fetchPending()
+        checkPending()
         return
       }
 
@@ -83,7 +90,10 @@ export default function Dashboard() {
         setStopping(false)
         setShowSendLog(true)
         setPendingCount(0)
+        setPendingCustomers([])
+        setShowPendingModal(false)
         fetchStats()
+        setTimeout(checkPending, 2000)
         return
       }
 
@@ -165,6 +175,7 @@ export default function Dashboard() {
           fromDate={pendingDates.current.from}
           toDate={pendingDates.current.to}
           mode={pendingMode.current}     // P1 FIX: pass the actual mode
+          initialCustomers={showPendingModal ? pendingCustomers : undefined}
           onClose={() => {
             setShowReviewModal(false)
             setShowPendingModal(false)
@@ -251,14 +262,19 @@ export default function Dashboard() {
 
             {pendingCount > 0 && !isRunning && (
               <div style={{
-                marginTop: "12px",
+                marginTop: "16px",
                 padding: "16px",
                 background: "#1a1200",
-                border: "1px solid #d97706",
+                border: "2px solid #d97706",
                 borderRadius: "12px",
               }}>
-                <p style={{color: "#fbbf24", margin: "0 0 10px 0", fontWeight: 600}}>
-                  📋 {pendingCount} customers scraped but not yet sent
+                <p style={{
+                  color: "#fbbf24", 
+                  margin: "0 0 12px 0", 
+                  fontWeight: 600,
+                  fontSize: "15px"
+                }}>
+                  📋 {pendingCount} customer(s) scraped but notices not sent yet
                 </p>
                 <button
                   onClick={() => setShowPendingModal(true)}
@@ -267,10 +283,11 @@ export default function Dashboard() {
                     color: "white",
                     border: "none",
                     borderRadius: "8px",
-                    padding: "10px 20px",
+                    padding: "12px 20px",
                     fontWeight: 700,
                     cursor: "pointer",
-                    width: "100%"
+                    width: "100%",
+                    fontSize: "14px"
                   }}
                 >
                   📤 Send Pending Notices ({pendingCount})

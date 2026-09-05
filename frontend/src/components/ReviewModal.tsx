@@ -18,16 +18,22 @@ interface ReviewModalProps {
   mode: 'notice' | 'reminder'   // P1 FIX: pass actual mode, not hardcoded
   onClose: () => void
   onSendStarted: () => void
+  initialCustomers?: Customer[]
 }
 
-export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendStarted }: ReviewModalProps) {
-  const [customers, setCustomers] = useState<Customer[]>([])
+export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendStarted, initialCustomers }: ReviewModalProps) {
+  const [customers, setCustomers] = useState<Customer[]>(initialCustomers || [])
   const [excluded, setExcluded] = useState<Set<string>>(new Set())
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(!initialCustomers || initialCustomers.length === 0)
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
+    if (initialCustomers !== undefined) {
+      setCustomers(initialCustomers)
+      setLoading(false)
+      return
+    }
     fetch('http://localhost:8000/api/csv')
       .then(r => r.json())
       .then(d => {
@@ -38,7 +44,7 @@ export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendSta
         setError('Failed to load customer data.')
         setLoading(false)
       })
-  }, [])
+  }, [initialCustomers])
 
   const toggleRow = (policyNo: string) => {
     setExcluded(prev => {
