@@ -3,33 +3,35 @@ import { motion } from 'framer-motion'
 import { Send, Bell, StopCircle, FileText } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
-import { apiFetch, sseUrl } from '../utils/api'
 
 export default function Dashboard() {
-  const [error, setError]               = useState<string | null>(null)
-  const [stats, setStats]               = useState({ total: 0, notices: 0, reminders: 0, pending: 0, running: false })
-  const [fromDate, setFromDate]         = useState(new Date().toISOString().split('T')[0])
-  const [toDate, setToDate]             = useState(new Date().toISOString().split('T')[0])
-  const [logs, setLogs]                 = useState<string[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [stats, setStats] = useState({ total: 0, notices: 0, reminders: 0, pending: 0, running: false })
+  const [fromDate, setFromDate] = useState(new Date().toISOString().split('T')[0])
+  const [toDate, setToDate] = useState(new Date().toISOString().split('T')[0])
+  const [logs, setLogs] = useState<string[]>([])
   const [showReviewModal, setShowReviewModal] = useState(false)
-  const [showSendLog, setShowSendLog]   = useState(false)
+  const [showSendLog, setShowSendLog] = useState(false)
   const [sendingPhase2, setSendingPhase2] = useState(false)
-  const [sendDone, setSendDone]         = useState(false)
-  const [stopping, setStopping]         = useState(false)
-  const [isRunning, setIsRunning]       = useState(false)
+  const [sendDone, setSendDone] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  // isRunning is set to true IMMEDIATELY when the user clicks a run button.
+  // stats.running comes from polling (5s lag) — too slow to show the Stop button instantly.
+  const [isRunning, setIsRunning] = useState(false)
+  // Store the dates AND mode that triggered scraping so the modal can pass them to phase2
   const pendingDates = useRef({ from: fromDate, to: toDate })
   const pendingMode  = useRef<'notice' | 'reminder'>('notice')
-  const logsEndRef   = useRef<HTMLDivElement>(null)
+
+  const logsEndRef = useRef<HTMLDivElement>(null)
 
   const fetchStats = async () => {
     try {
-      const res  = await apiFetch('/api/stats')
+      const res = await fetch('http://localhost:8000/api/stats')
       const data = await res.json()
       setStats(data)
       setError(null)
     } catch (e) {
-      if (e instanceof Error && e.message.includes('Session expired')) return
-      setError('Cannot reach backend. Make sure the Python server is running.')
+      setError("Cannot reach backend. Make sure the Python server is running on port 8000.")
     }
   }
 
@@ -40,11 +42,11 @@ export default function Dashboard() {
   }, [])
 
   useEffect(() => {
-    // EventSource can't send headers — token is appended as query param by sseUrl()
-    const eventSource = new EventSource(sseUrl('/api/logs'))
+    const eventSource = new EventSource('http://localhost:8000/api/logs')
     eventSource.onmessage = (e) => {
       const raw: string = e.data
 
+      // Detect SCRAPE_DONE signal from backend
       if (raw.includes('SCRAPE_DONE:')) {
         const match = raw.match(/SCRAPE_DONE:\d+:(notice|reminder)/)
         if (match && match[1]) {
@@ -56,6 +58,7 @@ export default function Dashboard() {
         return
       }
 
+      // Detect SEND_DONE signal from backend
       if (raw.includes('SEND_DONE')) {
         setIsRunning(false)
         setSendingPhase2(false)
@@ -79,22 +82,19 @@ export default function Dashboard() {
     setSendDone(false)
     setShowSendLog(false)
     setStopping(false)
-    setIsRunning(true)
+    setIsRunning(true)   // show Stop button immediately — don't wait for polling
     pendingDates.current = { from: fromDate, to: toDate }
     pendingMode.current  = mode
     try {
-      const res = await apiFetch('/api/run', {
+      await fetch('http://localhost:8000/api/run', {
         method: 'POST',
-        body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate })
       })
-      const data = await res.json()
-      if (data.status === 'error') {
-        throw new Error(data.message || 'Could not start automation.')
-      }
       fetchStats()
     } catch (e) {
+      // API call failed — reset running state so UI doesn't get stuck
       setIsRunning(false)
-      setError(e instanceof Error ? e.message : 'Could not start automation.')
       console.error('Run request failed', e)
     }
   }
@@ -102,13 +102,14 @@ export default function Dashboard() {
   const handleStop = async () => {
     setStopping(true)
     try {
-      await apiFetch('/api/stop', { method: 'POST' })
+      await fetch('http://localhost:8000/api/stop', { method: 'POST' })
     } catch (e) {
       console.error('Stop request failed', e)
     }
     fetchStats()
   }
 
+  // Called by ReviewModal after phase2 has been kicked off
   const handleSendStarted = () => {
     setShowReviewModal(false)
     setSendingPhase2(true)
@@ -116,11 +117,11 @@ export default function Dashboard() {
   }
 
   const getLogColor = (tag: string) => {
-    if (tag === 'ok')         return '#23a559'
-    if (tag === 'err')        return '#da373c'
-    if (tag === 'warn')       return '#f59e0b'
+    if (tag === 'ok') return '#23a559'
+    if (tag === 'err') return '#da373c'
+    if (tag === 'warn') return '#f59e0b'
     if (tag === 'scrape_done') return '#5865f2'
-    if (tag === 'send_done')  return '#23a559'
+    if (tag === 'send_done') return '#23a559'
     return '#8b949e'
   }
 
@@ -128,18 +129,24 @@ export default function Dashboard() {
     <>
       {error && (
         <div style={{
-          background: '#fee2e2', border: '1px solid #ef4444', borderRadius: '8px',
-          padding: '12px 16px', marginBottom: '16px', color: '#991b1b', fontWeight: 500,
+          background: "#fee2e2",
+          border: "1px solid #ef4444",
+          borderRadius: "8px",
+          padding: "12px 16px",
+          marginBottom: "16px",
+          color: "#991b1b",
+          fontWeight: 500
         }}>
           ⚠️ {error}
         </div>
       )}
 
+      {/* Review Modal — shown after SCRAPE_DONE event */}
       {showReviewModal && (
         <ReviewModal
           fromDate={pendingDates.current.from}
           toDate={pendingDates.current.to}
-          mode={pendingMode.current}
+          mode={pendingMode.current}     // P1 FIX: pass the actual mode
           onClose={() => setShowReviewModal(false)}
           onSendStarted={handleSendStarted}
         />
@@ -156,7 +163,9 @@ export default function Dashboard() {
             { label: 'Pending', value: stats.pending, color: '#f59e0b', icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> },
           ].map(s => (
             <div key={s.label} className="glass-card stat-card">
-              <div className="stat-header">{s.icon} {s.label}</div>
+              <div className="stat-header">
+                {s.icon} {s.label}
+              </div>
               <div className="stat-value" style={{ color: s.color }}>{s.value}</div>
             </div>
           ))}
@@ -175,7 +184,7 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Workflows header */}
+        {/* Workflows */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
           <h3 style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', margin: 0 }}>RUN WORKFLOW</h3>
           <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
@@ -199,7 +208,6 @@ export default function Dashboard() {
           </div>
         )}
 
-        {/* Workflow cards */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '1.5rem', marginBottom: '2.5rem' }}>
           <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column' }}>
             <div style={{ display: 'inline-block', background: '#e0e7ff', color: '#4338ca', padding: '4px 12px', borderRadius: '16px', fontSize: '0.8rem', fontWeight: 600, marginBottom: '1rem', alignSelf: 'flex-start' }}>
@@ -231,20 +239,28 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Stop button */}
+        {/* Full-width Stop button — shown whenever automation is active */}
         {(isRunning || stats.running || sendingPhase2) && (
           <button
             onClick={handleStop}
             disabled={stopping}
             style={{
-              width: '100%', marginTop: '8px', marginBottom: '1.5rem',
+              width: '100%',
+              marginTop: '8px',
+              marginBottom: '1.5rem',
               padding: '12px',
               background: stopping ? '#6b7280' : '#dc2626',
-              color: 'white', border: 'none', borderRadius: '8px',
-              fontSize: '14px', fontWeight: 700,
+              color: 'white',
+              border: 'none',
+              borderRadius: '8px',
+              fontSize: '14px',
+              fontWeight: 700,
               cursor: stopping ? 'not-allowed' : 'pointer',
               letterSpacing: '0.5px',
-              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
               transition: 'background 0.2s',
             }}
           >
@@ -253,7 +269,7 @@ export default function Dashboard() {
           </button>
         )}
 
-        {/* Send Log */}
+        {/* Send Log (shown after send completes) */}
         {showSendLog && <SendLog />}
 
         {/* Console */}
