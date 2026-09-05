@@ -21,9 +21,20 @@ export default function DataTable() {
   const handleOpenDownloads = async () => {
     await apiFetch('/api/open-downloads', { method: 'POST' })
   }
-  const handleOpenCSV = async () => {
-    await apiFetch('/api/open-csv', { method: 'POST' })
-  }
+  const handleExportCSV = async () => {
+    try {
+      const response = await fetch('http://localhost:8000/api/renewals/export');
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `renewals_export_${new Date().toISOString().slice(0,10)}.csv`;
+      a.click();
+      window.URL.revokeObjectURL(url);
+    } catch (e) {
+      console.error('Export failed:', e);
+    }
+  };
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
@@ -35,7 +46,7 @@ export default function DataTable() {
           <button className="outline-btn" onClick={handleOpenDownloads} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
             <FolderOpen size={16} /> Open PDFs
           </button>
-          <button className="outline-btn" onClick={handleOpenCSV} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
+          <button className="outline-btn" onClick={handleExportCSV} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
             <FileSpreadsheet size={16} /> Open CSV
           </button>
           <button className="premium-btn" onClick={fetchCSV} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 1rem', fontSize: '0.85rem' }}>

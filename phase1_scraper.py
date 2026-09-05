@@ -124,6 +124,9 @@ def load_csv() -> pd.DataFrame:
         for old, new in LEGACY_COLUMN_MAP.items():
             if old in df.columns and new not in df.columns:
                 df = df.rename(columns={old: new})
+        # Remove sum_insured_raw column if present
+        if "sum_insured_raw" in df.columns:
+            df = df.drop(columns=["sum_insured_raw"])
         # Ensure all expected columns exist
         for col in COLUMNS:
             if col not in df.columns:
@@ -141,6 +144,8 @@ def save_csv_safe(df: pd.DataFrame, path: str):
 
 def save_csv(df: pd.DataFrame):
     df = df.copy()
+    if "sum_insured_raw" in df.columns:
+        df = df.drop(columns=["sum_insured_raw"])
     df["sl_no"] = range(1, len(df) + 1)
     # Reorder columns — only include columns that exist
     ordered = [c for c in COLUMNS if c in df.columns]
@@ -719,6 +724,7 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
 
     if result and result.get('policy_no') and result.get('name'):
         result['sum_insured'] = _parse_sum_insured(result.get('sum_insured_raw', ''))
+        result.pop('sum_insured_raw', None)
         return result
     if result:
         log(f"  ⚠️  Card parse incomplete: {result}")
@@ -1140,6 +1146,7 @@ def _get_adult1_dob(page, policy_no: str) -> str:
     Returns DOB as DD/MM/YYYY string or empty string on failure.
     """
     try:
+        print(f"  🔍 Getting DOB for {policy_no}...")
         _click_three_dot_menu(page, policy_no)
 
         # Click View Insured Details
@@ -1158,28 +1165,43 @@ def _get_adult1_dob(page, policy_no: str) -> str:
         # Extract Adult 1 DOB via JavaScript
         dob_raw = page.evaluate("""
         () => {
-            const bodyText = document.body.innerText;
-            const lines = bodyText.split('\\n').map(l => l.trim()).filter(Boolean);
-
-            let inAdult1 = false;
-
-            for (let i = 0; i < lines.length; i++) {
-                const line = lines[i];
-
-                if (line === 'Adult 1') {
-                    inAdult1 = true;
-                    continue;
+            // Strategy 1: Find by label-value pairs in the panel
+            const allEls = Array.from(document.querySelectorAll('*'));
+            
+            let adult1Index = -1;
+            let adult2Index = -1;
+            
+            // Find Adult 1 and Adult 2 positions
+            for (let i = 0; i < allEls.length; i++) {
+                const text = allEls[i].textContent?.trim();
+                const children = allEls[i].children.length;
+                if (children === 0) {
+                    if (text === 'Adult 1' && adult1Index === -1) {
+                        adult1Index = i;
+                    }
+                    if (text === 'Adult 2' && adult1Index !== -1) {
+                        adult2Index = i;
+                        break;
+                    }
                 }
-
-                if (inAdult1 && line === 'Adult 2') {
-                    break; // past Adult 1 section
-                }
-
-                if (inAdult1 && line === 'Date of Birth') {
-                    // Next non-empty line is the value
-                    for (let j = i + 1; j < lines.length && j < i + 5; j++) {
-                        const val = lines[j].trim();
-                        if (val && val !== 'Height' && val !== 'Weight') {
+            }
+            
+            if (adult1Index === -1) return '';
+            
+            const endIndex = adult2Index !== -1 ? adult2Index : adult1Index + 50;
+            
+            // Search for Date of Birth between Adult 1 and Adult 2
+            for (let i = adult1Index; i < endIndex && i < allEls.length; i++) {
+                const el = allEls[i];
+                if (el.children.length > 0) continue;
+                const text = el.textContent?.trim();
+                if (text === 'Date of Birth') {
+                    // Look at next few siblings for the value
+                    for (let j = i + 1; j < i + 10 && j < allEls.length; j++) {
+                        const val = allEls[j].textContent?.trim();
+                        if (val && val !== 'Date of Birth' && 
+                            val !== 'Height' && val !== 'Weight' &&
+                            val !== 'Occupation' && val.length > 3) {
                             return val;
                         }
                     }
@@ -1188,6 +1210,8 @@ def _get_adult1_dob(page, policy_no: str) -> str:
             return '';
         }
         """)
+
+        print(f"  📅 DOB raw value: '{dob_raw}'")
 
         # Close panel
         try:

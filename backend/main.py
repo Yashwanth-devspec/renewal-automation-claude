@@ -11,7 +11,7 @@ import pandas as pd
 from datetime import datetime
 from pydantic import BaseModel
 from typing import List
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -175,6 +175,51 @@ def get_pending_renewals():
         }
     except Exception as e:
         return {"count": 0, "customers": [], "error": str(e)}
+
+
+@app.get("/api/renewals/export")
+def export_renewals_clean():
+    """Export clean CSV with only user-facing columns."""
+    if not os.path.exists(CSV_PATH):
+        raise HTTPException(status_code=404, detail="No renewals data")
+    
+    df = pd.read_csv(CSV_PATH)
+    
+    # Only keep user-facing columns in correct order
+    export_cols = [
+        "sl_no", "name", "expiry_date", "premium", 
+        "mobile", "product_type", "sum_insured", 
+        "policy_no", "dob"
+    ]
+    
+    # Keep only columns that exist
+    available = [c for c in export_cols if c in df.columns]
+    export_df = df[available].copy()
+    
+    # Format sum_insured nicely for display
+    if "sum_insured" in export_df.columns:
+        def format_sum(val):
+            try:
+                v = int(val)
+                if v >= 10000000:
+                    return f"₹{v//10000000} Cr"
+                elif v >= 100000:
+                    return f"₹{v//100000} Lakh"
+                else:
+                    return f"₹{v:,}"
+            except:
+                return str(val)
+        export_df["sum_insured"] = export_df["sum_insured"].apply(format_sum)
+    
+    csv_content = export_df.to_csv(index=False)
+    return Response(
+        content=csv_content,
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f"attachment; filename=renewals_export_{datetime.now().strftime('%Y%m%d')}.csv"
+        }
+    )
+
 
 @app.get("/api/config")
 def get_config():
