@@ -47,6 +47,33 @@ RENEWAL_MODE = os.environ.get("RENEWAL_MODE", "notice").strip().lower()
 SKIP_DOWNLOAD = (RENEWAL_MODE == "reminder")
 
 
+def get_monthly_downloads_dir() -> str:
+    """Returns downloads/Month Year/ path, creates folder if needed."""
+    from datetime import datetime
+    month_folder = datetime.now().strftime("%B %Y")  # "September 2026"
+    path = os.path.join(BASE_DIR, "downloads", month_folder)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _parse_sum_insured(raw: str) -> int:
+    """Convert sum insured text to integer number."""
+    if not raw:
+        return 0
+    raw = raw.replace("₹", "").replace(",", "").strip().lower()
+    try:
+        if "crore" in raw or "cr" in raw:
+            num = float(raw.replace("crore","").replace("cr","").strip())
+            return int(num * 10000000)
+        elif "lakh" in raw or "lac" in raw:
+            num = float(raw.replace("lakh","").replace("lac","").strip())
+            return int(num * 100000)
+        else:
+            return int(float(raw))
+    except:
+        return 0
+
+
 # ─────────────────────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────────────────────
@@ -66,8 +93,20 @@ def log(msg: str):
 # ─────────────────────────────────────────────────────────────
 
 COLUMNS = [
-    "name", "policy_no", "expiry_date", "premium", "mobile",
-    "pdf_path", "notice_sent", "reminder_sent", "scraped_at", "product_type"
+    "sl_no",        # auto-increment row number
+    "name",
+    "expiry_date",
+    "premium",
+    "mobile",
+    "product_type",
+    "sum_insured",  # integer e.g. 1000000
+    "policy_no",
+    "dob",          # DD/MM/YYYY
+    "pdf_path",
+    "notice_sent",
+    "reminder_sent",
+    "send_whatsapp",
+    "scraped_at",
 ]
 
 # Backward-compat: old CSVs used "whatsapp_sent" instead of "notice_sent"
@@ -93,8 +132,21 @@ def load_csv() -> pd.DataFrame:
     return pd.DataFrame(columns=COLUMNS)
 
 
+def save_csv_safe(df: pd.DataFrame, path: str):
+    """Atomically write dataframe to CSV."""
+    tmp_path = f"{path}.tmp"
+    df.to_csv(tmp_path, index=False)
+    os.replace(tmp_path, path)
+
+
 def save_csv(df: pd.DataFrame):
-    df.to_csv(CSV_PATH, index=False)
+    df = df.copy()
+    df["sl_no"] = range(1, len(df) + 1)
+    # Reorder columns — only include columns that exist
+    ordered = [c for c in COLUMNS if c in df.columns]
+    remaining = [c for c in df.columns if c not in COLUMNS]
+    df = df[ordered + remaining]
+    save_csv_safe(df, CSV_PATH)
     log(f"CSV saved → {CSV_PATH}  ({len(df)} records)")
 
 
@@ -447,6 +499,11 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                 log(f"  ⚠️  Could not get mobile: {e}")
                 card_data["mobile"] = ""
 
+            # ── Get DOB (Adult 1) ─────────────────────────────
+            dob = _get_adult1_dob(page, policy_no)
+            card_data["dob"] = dob
+            print(f"  📅 DOB (Adult 1): {dob or 'not found'}")
+
             # ── Download PDF (notice mode only) ────────────────
             if SKIP_DOWNLOAD:
                 log(f"  ⏭  Skipping PDF download (reminder mode)")
@@ -463,6 +520,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
             # Fresh run — always default sent-flags to empty/No
             card_data["notice_sent"]  = "No"
             card_data["reminder_sent"] = ""
+            card_data["send_whatsapp"] = "Yes"
 
             card_data["scraped_at"] = datetime.now().isoformat(timespec="seconds")
             df = upsert_row(df, card_data)
@@ -634,11 +692,33 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
         const premMatch = cardText.match(/Total Premium\\s*\\n?\\s*(₹[\\d,]+)/);
         const premium = premMatch ? premMatch[1] : '';
 
-        return {{ name, policy_no: policyNo, expiry_date: expiry, premium, product_type: productType }};
+        // Extract sum insured
+        let sumInsuredRaw = '';
+        for (let i = 0; i < lines.length; i++) {{
+            if (lines[i].toLowerCase() === 'sum insured') {{
+                for (let j = i + 1; j < lines.length && j < i + 4; j++) {{
+                    const l = lines[j].trim();
+                    if (l && !skipWords.has(l.toLowerCase()) && !/^(upsell|policy|expiry|total|r[0-9])/i.test(l)) {{
+                        sumInsuredRaw = l;
+                        break;
+                    }}
+                }}
+                break;
+            }}
+        }}
+        if (!sumInsuredRaw) {{
+            const siMatch = cardText.match(/(?:^|\\n)\\s*Sum Insured\\s*\\n?\\s*(₹?[\\d,.]+(?:\\s*(?:Lakh|Lac|Crore|Cr))?)/i);
+            if (siMatch) {{
+                sumInsuredRaw = siMatch[1].trim();
+            }}
+        }}
+
+        return {{ name, policy_no: policyNo, expiry_date: expiry, premium, product_type: productType, sum_insured_raw: sumInsuredRaw }};
     }}
     """)
 
     if result and result.get('policy_no') and result.get('name'):
+        result['sum_insured'] = _parse_sum_insured(result.get('sum_insured_raw', ''))
         return result
     if result:
         log(f"  ⚠️  Card parse incomplete: {result}")
@@ -1054,6 +1134,101 @@ def _get_mobile_number(page, policy_no: str) -> str:
     return mobile
 
 
+def _get_adult1_dob(page, policy_no: str) -> str:
+    """
+    Opens View Insured Details panel, extracts Adult 1 DOB.
+    Returns DOB as DD/MM/YYYY string or empty string on failure.
+    """
+    try:
+        _click_three_dot_menu(page, policy_no)
+
+        # Click View Insured Details
+        details_btn = page.get_by_text(
+            "View Insured Details", exact=True
+        ).first
+        details_btn.wait_for(state="visible", timeout=5000)
+        details_btn.click()
+
+        # Wait for panel
+        page.wait_for_selector(
+            "text=Insured Details", timeout=8000
+        )
+        time.sleep(1.0)
+
+        # Extract Adult 1 DOB via JavaScript
+        dob_raw = page.evaluate("""
+        () => {
+            const bodyText = document.body.innerText;
+            const lines = bodyText.split('\\n').map(l => l.trim()).filter(Boolean);
+
+            let inAdult1 = false;
+
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i];
+
+                if (line === 'Adult 1') {
+                    inAdult1 = true;
+                    continue;
+                }
+
+                if (inAdult1 && line === 'Adult 2') {
+                    break; // past Adult 1 section
+                }
+
+                if (inAdult1 && line === 'Date of Birth') {
+                    // Next non-empty line is the value
+                    for (let j = i + 1; j < lines.length && j < i + 5; j++) {
+                        const val = lines[j].trim();
+                        if (val && val !== 'Height' && val !== 'Weight') {
+                            return val;
+                        }
+                    }
+                }
+            }
+            return '';
+        }
+        """)
+
+        # Close panel
+        try:
+            close_btn = page.locator(
+                "[aria-label='Close'], button:has-text('×'), "
+                "button:has-text('✕')"
+            ).first
+            if close_btn.count() > 0 and close_btn.is_visible():
+                close_btn.click()
+            else:
+                page.keyboard.press("Escape")
+        except:
+            page.keyboard.press("Escape")
+
+        time.sleep(0.5)
+
+        if not dob_raw:
+            return ""
+
+        # Convert to DD/MM/YYYY
+        # Portal shows YYYY-MM-DD format like "2006-06-07"
+        from datetime import datetime
+        for fmt in ["%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"]:
+            try:
+                dt = datetime.strptime(dob_raw.strip(), fmt)
+                return dt.strftime("%d/%m/%Y")
+            except:
+                continue
+
+        return dob_raw  # return as-is if can't parse
+
+    except Exception as e:
+        print(f"  ⚠️  DOB extraction failed for {policy_no}: {e}")
+        try:
+            page.keyboard.press("Escape")
+            time.sleep(0.3)
+        except:
+            pass
+        return ""
+
+
 # ─────────────────────────────────────────────────────────────
 # PDF download
 # ─────────────────────────────────────────────────────────────
@@ -1066,7 +1241,7 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     policy_no   = customer["policy_no"]
     name        = sanitize_filename(customer.get("name", "Unknown"))
     target_name = f"{name}_{policy_no}.pdf"
-    target_path = os.path.join(DOWNLOADS_DIR, target_name)
+    target_path = os.path.join(get_monthly_downloads_dir(), target_name)
 
     if os.path.exists(target_path):
         log(f"  ⏭  PDF already exists, skipping download.")

@@ -7,6 +7,7 @@ import queue
 import threading
 import subprocess
 import asyncio
+import pandas as pd
 from datetime import datetime
 from pydantic import BaseModel
 from typing import List
@@ -88,6 +89,11 @@ def _cfg_write(key, literal):
     except Exception as e: return str(e)
 
 
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
+
+
 @app.get("/api/stats")
 def get_stats():
     total = notices = reminders = pending = 0
@@ -113,6 +119,26 @@ def get_csv():
                 rows = list(csv.DictReader(f))
         except Exception: pass
     return {"rows": rows}
+
+@app.get("/api/renewals/pending")
+def get_pending_renewals():
+    """Returns customers scraped but not yet sent."""
+    if not os.path.exists(CSV_PATH):
+        return {"count": 0, "customers": []}
+    try:
+        df = pd.read_csv(CSV_PATH)
+        if len(df) == 0:
+            return {"count": 0, "customers": []}
+        pending = df[
+            (df["notice_sent"].astype(str) == "No") & 
+            (df["send_whatsapp"].astype(str) == "Yes")
+        ]
+        return {
+            "count": len(pending),
+            "customers": pending.fillna("").to_dict(orient="records")
+        }
+    except Exception as e:
+        return {"count": 0, "customers": [], "error": str(e)}
 
 @app.get("/api/config")
 def get_config():

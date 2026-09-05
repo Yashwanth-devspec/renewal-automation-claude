@@ -11,6 +11,8 @@ export default function Dashboard() {
   const [toDate, setToDate] = useState(new Date().toISOString().split('T')[0])
   const [logs, setLogs] = useState<string[]>([])
   const [showReviewModal, setShowReviewModal] = useState(false)
+  const [showPendingModal, setShowPendingModal] = useState(false)
+  const [pendingCount, setPendingCount] = useState(0)
   const [showSendLog, setShowSendLog] = useState(false)
   const [sendingPhase2, setSendingPhase2] = useState(false)
   const [sendDone, setSendDone] = useState(false)
@@ -35,9 +37,23 @@ export default function Dashboard() {
     }
   }
 
+  const fetchPending = async () => {
+    try {
+      const res = await fetch('http://localhost:8000/api/renewals/pending')
+      const data = await res.json()
+      setPendingCount(data.count || 0)
+    } catch (e) {
+      // ignore
+    }
+  }
+
   useEffect(() => {
     fetchStats()
-    const interval = setInterval(fetchStats, 5000)
+    fetchPending()
+    const interval = setInterval(() => {
+      fetchStats()
+      fetchPending()
+    }, 5000)
     return () => clearInterval(interval)
   }, [])
 
@@ -55,6 +71,7 @@ export default function Dashboard() {
         setIsRunning(false)
         setStopping(false)
         setShowReviewModal(true)
+        fetchPending()
         return
       }
 
@@ -65,6 +82,7 @@ export default function Dashboard() {
         setSendDone(true)
         setStopping(false)
         setShowSendLog(true)
+        setPendingCount(0)
         fetchStats()
         return
       }
@@ -141,14 +159,21 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* Review Modal — shown after SCRAPE_DONE event */}
-      {showReviewModal && (
+      {/* Review Modal — shown after SCRAPE_DONE event or when Send Pending Notices is clicked */}
+      {(showReviewModal || showPendingModal) && (
         <ReviewModal
           fromDate={pendingDates.current.from}
           toDate={pendingDates.current.to}
           mode={pendingMode.current}     // P1 FIX: pass the actual mode
-          onClose={() => setShowReviewModal(false)}
-          onSendStarted={handleSendStarted}
+          onClose={() => {
+            setShowReviewModal(false)
+            setShowPendingModal(false)
+          }}
+          onSendStarted={() => {
+            setShowReviewModal(false)
+            setShowPendingModal(false)
+            handleSendStarted()
+          }}
         />
       )}
 
@@ -223,6 +248,35 @@ export default function Dashboard() {
             <button className="outline-btn" disabled={isRunning || stats.running || sendingPhase2} onClick={() => handleRun('notice')}>
               <Send size={18} /> Send Renewal Notices
             </button>
+
+            {pendingCount > 0 && !isRunning && (
+              <div style={{
+                marginTop: "12px",
+                padding: "16px",
+                background: "#1a1200",
+                border: "1px solid #d97706",
+                borderRadius: "12px",
+              }}>
+                <p style={{color: "#fbbf24", margin: "0 0 10px 0", fontWeight: 600}}>
+                  📋 {pendingCount} customers scraped but not yet sent
+                </p>
+                <button
+                  onClick={() => setShowPendingModal(true)}
+                  style={{
+                    background: "#d97706",
+                    color: "white",
+                    border: "none",
+                    borderRadius: "8px",
+                    padding: "10px 20px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    width: "100%"
+                  }}
+                >
+                  📤 Send Pending Notices ({pendingCount})
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column' }}>
