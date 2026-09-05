@@ -271,72 +271,132 @@ def run_whatsapp_sender():
             pass
 
 
+def _print_whatsapp_load_error():
+    print("\n" + "="*60)
+    print("  ❌ WHATSAPP WEB FAILED TO LOAD")
+    print("="*60)
+    print("  Possible reasons:")
+    print("  1. WhatsApp session expired — open WhatsApp Web manually")
+    print("     and scan QR code, then run again")
+    print("  2. Slow internet connection — try again")
+    print("  3. Chrome profile issue — check temp_chrome_profile_wa/")
+    print("="*60 + "\n")
+
+
+def _connect_with_retry(p, cdp_url: str, max_attempts: int = 3) -> tuple:
+    """Connect to Chrome CDP with retries."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            print(f"  🔌 Connecting to Chrome (attempt {attempt}/{max_attempts})...")
+            browser = p.chromium.connect_over_cdp(cdp_url)
+            if browser.contexts:
+                ctx = browser.contexts[0]
+            else:
+                ctx = browser.new_context()
+
+            if ctx.pages:
+                page = ctx.pages[0]
+            else:
+                page = ctx.new_page()
+
+            print(f"  ✅ Connected!")
+            return browser, page
+        except Exception as e:
+            print(f"  ⚠️  Connection attempt {attempt} failed: {e}")
+            if attempt < max_attempts:
+                time.sleep(5)
+            else:
+                raise Exception(f"Failed to connect after {max_attempts} attempts: {e}")
+
+
+def _wait_for_whatsapp_ready(page, max_wait_seconds: int = 180) -> bool:
+    """
+    Waits for WhatsApp Web to be fully loaded and ready.
+    Handles slow connections, QR scan, and cold starts.
+    Returns True if ready, False if timed out.
+    """
+    print(f"  ⏳ Waiting for WhatsApp Web to load (max {max_wait_seconds}s)...")
+
+    start = time.time()
+    check_interval = 3  # check every 3 seconds
+    last_print = 0
+
+    while time.time() - start < max_wait_seconds:
+        elapsed = int(time.time() - start)
+
+        try:
+            # Check 1: Main chat interface loaded
+            pane = page.locator("#pane-side")
+            if pane.count() > 0 and pane.is_visible():
+                print(f"  ✅ WhatsApp Web ready in {elapsed}s")
+                return True
+
+            # Check 2: QR code showing — warn user
+            qr = page.locator("canvas[aria-label*='QR'], canvas[aria-label*='Scan'], div[data-testid='qrcode']")
+            if qr.count() > 0 and qr.is_visible():
+                if elapsed - last_print >= 10:
+                    print(f"  📱 QR code detected — please scan with phone ({elapsed}s elapsed)")
+                    last_print = elapsed
+
+            # Check 3: Loading screen
+            loading = page.locator("text=Loading").first
+            if loading.count() > 0:
+                if elapsed - last_print >= 15:
+                    print(f"  ⏳ WhatsApp loading... ({elapsed}s)")
+                    last_print = elapsed
+
+        except Exception:
+            pass
+
+        time.sleep(check_interval)
+
+    print(f"  ❌ WhatsApp Web did not load after {max_wait_seconds}s")
+    return False
+
+
+def _preflight_check(page) -> bool:
+    """
+    Verify WhatsApp Web is properly loaded and functional
+    before starting to send messages.
+    """
+    try:
+        # Try clicking the search bar to confirm UI is interactive
+        search = page.locator(
+            "[data-testid='chat-list-search'],"
+            "button[aria-label='New chat']"
+        ).first
+
+        if search.count() > 0 and search.is_visible():
+            print("  ✅ Pre-flight: WhatsApp UI is interactive")
+            return True
+        else:
+            print("  ⚠️  Pre-flight: Search bar not found")
+            return False
+    except Exception as e:
+        print(f"  ⚠️  Pre-flight check failed: {e}")
+        return False
+
+
 def _run_sender_session(chrome_proc, df: pd.DataFrame, pending: pd.DataFrame):
     with sync_playwright() as p:
         cdp_url = f"http://127.0.0.1:{DEBUG_PORT}"
-        browser = None
-        for attempt in range(1, 16):
-            try:
-                log(f"Connecting Playwright to Chrome ({attempt}/15)…")
-                browser = p.chromium.connect_over_cdp(cdp_url)
-                log("✅ Connected!")
-                break
-            except Exception as e:
-                if attempt == 15:
-                    log(f"❌ Could not connect after 15 attempts: {e}")
-                    return
-                time.sleep(2)
-
-        if browser.contexts:
-            ctx = browser.contexts[0]
-        else:
-            ctx = browser.new_context()
-
-        if ctx.pages:
-            page = ctx.pages[0]
-        else:
-            page = ctx.new_page()
+        browser, page = _connect_with_retry(p, cdp_url, max_attempts=3)
 
         log("Opening WhatsApp Web…")
-        page.goto("https://web.whatsapp.com", wait_until="domcontentloaded", timeout=60_000)
+        page.goto("https://web.whatsapp.com", wait_until="domcontentloaded", timeout=120000)
         time.sleep(3)
 
-        # ── FIX 2: QR scan handling ──────────────────────────────
-        # If the copied session is logged out, WhatsApp shows QR code.
-        # We detect this and warn the user to scan once.
-        # After scanning, the session is saved in temp_chrome_profile_wa
-        # and will NOT ask again next time.
-        if _whatsapp_needs_login(page):
-            log("")
-            log("=" * 60)
-            log("  ACTION REQUIRED — WhatsApp session expired.")
-            log("  Please scan the QR code in the Chrome window.")
-            log("  This only happens occasionally when WhatsApp")
-            log("  logs out the session. After scanning once,")
-            log("  it will remember and NOT ask again.")
-            log("=" * 60)
-            log("Waiting up to 3 minutes for QR scan…")
+        if not _wait_for_whatsapp_ready(page, max_wait_seconds=180):
+            _print_whatsapp_load_error()
+            raise Exception("WhatsApp Web failed to load after 3 minutes")
 
-            login_success = False
-            for _ in range(60):
-                try:
-                    if (page.is_visible("div[aria-label='Chat list']") or
-                        page.is_visible("#pane-side") or
-                        page.is_visible("div[data-tab='6']")):
-                        login_success = True
-                        break
-                except Exception:
-                    pass
-                time.sleep(3)
+        if not _preflight_check(page):
+            print("  ⚠️  WhatsApp UI not interactive — waiting 30 more seconds...")
+            time.sleep(30)
+            if not _preflight_check(page):
+                _print_whatsapp_load_error()
+                raise Exception("WhatsApp UI not ready after extended wait")
 
-            if login_success:
-                log("✅ WhatsApp logged in! Session saved — won't ask again next time.")
-            else:
-                log("❌ Timed out waiting for QR scan. Please re-run and scan quickly.")
-                return
-
-        log("Waiting for chat interface to load...")
-        page.wait_for_selector("#pane-side", timeout=60_000)
         log("✅ WhatsApp Web ready.")
 
         # Track results for end-of-run summary
@@ -557,7 +617,7 @@ def _send_whatsapp_message(page, mobile: str, message: str, pdf_path: Optional[s
                 "button[aria-label='New chat'],"
                 "button[aria-label='Search'],"
                 "div[contenteditable='true'][data-tab='3']"
-            ).first.click(timeout=10000)
+            ).first.click(timeout=15000)
             time.sleep(1)
         except Exception as e:
             log(f"  ⚠️  Search box not found via click: {e}")
