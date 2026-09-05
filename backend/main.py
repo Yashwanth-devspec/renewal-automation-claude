@@ -185,6 +185,33 @@ def export_renewals_clean():
     
     df = pd.read_csv(CSV_PATH)
     
+    # Auto-fill missing DOB from PDF if available
+    if "dob" in df.columns and "pdf_path" in df.columns:
+        def fill_dob(row):
+            current_dob = str(row.get("dob", "")).strip()
+            if current_dob and current_dob.lower() not in ["nan", "none", ""]:
+                return current_dob
+            pdf_p = str(row.get("pdf_path", "")).strip()
+            if pdf_p and os.path.exists(pdf_p):
+                try:
+                    import pypdf
+                    reader = pypdf.PdfReader(pdf_p)
+                    text = "\n".join([page.extract_text() or "" for page in reader.pages])
+                    match = re.search(r"^\s*1\s+[A-Z0-9\.\s]+?\s+(\d{2}-[A-Za-z]{3}-\d{4})", text, re.MULTILINE)
+                    if match:
+                        dob_str = match.group(1)
+                        dt = datetime.strptime(dob_str, "%d-%b-%Y")
+                        return dt.strftime("%d/%m/%Y")
+                    match2 = re.search(r"(\d{2}-[A-Za-z]{3}-\d{4})\s+\d+\s+(?:Self|\d+)", text)
+                    if match2:
+                        dob_str = match2.group(1)
+                        dt = datetime.strptime(dob_str, "%d-%b-%Y")
+                        return dt.strftime("%d/%m/%Y")
+                except Exception:
+                    pass
+            return ""
+        df["dob"] = df.apply(fill_dob, axis=1)
+
     # Only keep user-facing columns in correct order
     export_cols = [
         "sl_no", "name", "expiry_date", "premium", 
@@ -196,18 +223,26 @@ def export_renewals_clean():
     available = [c for c in export_cols if c in df.columns]
     export_df = df[available].copy()
     
-    # Format sum_insured nicely for display
+    # Format sum_insured nicely in Indian number format (e.g. 10 lakhs -> 10,00,000)
     if "sum_insured" in export_df.columns:
         def format_sum(val):
             try:
-                v = int(val)
-                if v >= 10000000:
-                    return f"₹{v//10000000} Cr"
-                elif v >= 100000:
-                    return f"₹{v//100000} Lakh"
-                else:
-                    return f"₹{v:,}"
-            except:
+                clean = str(val).replace("₹", "").replace(",", "").strip()
+                v = int(float(clean))
+                s = str(v)
+                if len(s) <= 3:
+                    return s
+                last3 = s[-3:]
+                rest = s[:-3]
+                groups = []
+                while len(rest) > 2:
+                    groups.insert(0, rest[-2:])
+                    rest = rest[:-2]
+                if rest:
+                    groups.insert(0, rest)
+                prefix = ",".join(groups)
+                return f"{prefix},{last3}"
+            except Exception:
                 return str(val)
         export_df["sum_insured"] = export_df["sum_insured"].apply(format_sum)
     

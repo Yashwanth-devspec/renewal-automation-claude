@@ -2,3 +2,4 @@ playwright
 pandas
 pyautogui
 pyperclip
+pypdf

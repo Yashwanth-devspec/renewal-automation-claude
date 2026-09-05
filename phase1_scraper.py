@@ -522,6 +522,13 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                     log(f"  ❌  Could not download PDF or failed %PDF check: {e}")
                     raise RuntimeError(f"Stopping scraper due to PDF failure on {policy_no}: {e}")
 
+            # ── If DOB was not found from the portal UI, extract it from the downloaded PDF ──
+            if not card_data.get("dob") and card_data.get("pdf_path"):
+                pdf_dob = _extract_dob_from_pdf(card_data["pdf_path"])
+                if pdf_dob:
+                    card_data["dob"] = pdf_dob
+                    log(f"  📅 DOB extracted from PDF: {pdf_dob}")
+
             # Fresh run — always default sent-flags to empty/No
             card_data["notice_sent"]  = "No"
             card_data["reminder_sent"] = ""
@@ -1251,6 +1258,37 @@ def _get_adult1_dob(page, policy_no: str) -> str:
         except:
             pass
         return ""
+
+
+def _extract_dob_from_pdf(pdf_path: str) -> str:
+    """Extract Adult 1 DOB directly from downloaded renewal notice PDF."""
+    if not pdf_path or not os.path.exists(pdf_path):
+        return ""
+    try:
+        import pypdf
+        reader = pypdf.PdfReader(pdf_path)
+        text = "\n".join([p.extract_text() or "" for p in reader.pages])
+        # Pattern 1: '1 <NAME> DD-Mon-YYYY <AGE> Self'
+        match = re.search(r"^\s*1\s+[A-Z0-9\.\s]+?\s+(\d{2}-[A-Za-z]{3}-\d{4})", text, re.MULTILINE)
+        if match:
+            dob_str = match.group(1)
+            try:
+                dt = datetime.strptime(dob_str, "%d-%b-%Y")
+                return dt.strftime("%d/%m/%Y")
+            except Exception:
+                return dob_str
+        # Pattern 2: 'DD-Mon-YYYY ... Self'
+        match2 = re.search(r"(\d{2}-[A-Za-z]{3}-\d{4})\s+\d+\s+(?:Self|\d+)", text)
+        if match2:
+            dob_str = match2.group(1)
+            try:
+                dt = datetime.strptime(dob_str, "%d-%b-%Y")
+                return dt.strftime("%d/%m/%Y")
+            except Exception:
+                return dob_str
+    except Exception as e:
+        log(f"  ⚠️  Could not extract DOB from PDF {pdf_path}: {e}")
+    return ""
 
 
 # ─────────────────────────────────────────────────────────────
