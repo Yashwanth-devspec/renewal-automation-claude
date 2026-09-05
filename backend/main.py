@@ -27,7 +27,17 @@ app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
+        "http://localhost:5175",
+        "http://127.0.0.1:5175",
+        "http://localhost:3000",
+        "https://star-health-renewal.netlify.app",
+    ],
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -87,6 +97,34 @@ def _cfg_write(key, literal):
             f.writelines(out)
         return True
     except Exception as e: return str(e)
+
+def _write_template_assignment(key: str, text: str):
+    try:
+        if not os.path.exists(CONFIG_PATH):
+            return "config.py not found"
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+        pattern = re.compile(rf"^(\s*{re.escape(key)}\s*=\s*)(.*)")
+        for idx, line in enumerate(lines):
+            m = pattern.match(line)
+            if m:
+                rest = m.group(2).strip()
+                end = idx + 1
+                if rest.startswith("("):
+                    depth = rest.count("(") - rest.count(")")
+                    while depth > 0 and end < len(lines):
+                        depth += lines[end].count("(") - lines[end].count(")")
+                        end += 1
+                lines = lines[:idx] + [f"{m.group(1)}{repr(text)}\n"] + lines[end:]
+                with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+                    f.writelines(lines)
+                return True
+        lines.append(f"{key} = {repr(text)}\n")
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        return True
+    except Exception as e:
+        return str(e)
 
 
 @app.get("/health")
@@ -162,6 +200,8 @@ class ConfigUpdate(BaseModel):
     TEST_NUMBER: str
     PROFILE_DIR: str
     ADVISOR_PHONE: str
+    WHATSAPP_MESSAGE: str = ""
+    REMINDER_MESSAGE: str = ""
 
 @app.post("/api/config")
 def update_config(data: ConfigUpdate):
@@ -175,7 +215,15 @@ def update_config(data: ConfigUpdate):
             literal = f'"{val}"'
         r = _cfg_write(k, literal)
         if r is not True: errors.append(f"{k}: {r}")
-    
+
+    if data.WHATSAPP_MESSAGE:
+        r = _write_template_assignment("WHATSAPP_MESSAGE", data.WHATSAPP_MESSAGE)
+        if r is not True: errors.append(f"WHATSAPP_MESSAGE: {r}")
+
+    if data.REMINDER_MESSAGE:
+        r = _write_template_assignment("REMINDER_MESSAGE", data.REMINDER_MESSAGE)
+        if r is not True: errors.append(f"REMINDER_MESSAGE: {r}")
+
     return {"status": "ok" if not errors else "error", "errors": errors}
 
 class RunRequest(BaseModel):

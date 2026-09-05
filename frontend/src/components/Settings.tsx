@@ -18,8 +18,24 @@ export default function Settings() {
   useEffect(() => {
     apiFetch('/api/config')
       .then(r => r.json())
-      .then(d => setConfig(d))
-      .catch(() => {})
+      .then(d => {
+        if (d && typeof d === 'object') {
+          setConfig(prev => ({
+            ...prev,
+            ...d,
+            SAFE_TEST_MODE: Boolean(d.SAFE_TEST_MODE),
+            TEST_NUMBER: d.TEST_NUMBER ?? '',
+            PROFILE_DIR: d.PROFILE_DIR ?? '',
+            ADVISOR_PHONE: d.ADVISOR_PHONE ?? '',
+            WHATSAPP_MESSAGE: d.WHATSAPP_MESSAGE ?? '',
+            REMINDER_MESSAGE: d.REMINDER_MESSAGE ?? '',
+          }))
+        }
+      })
+      .catch(err => {
+        console.error('Failed to load settings:', err)
+        setStatus({ type: 'error', msg: 'Failed to connect to backend' })
+      })
   }, [])
 
   const handleChange = (k: string, v: unknown) => {
