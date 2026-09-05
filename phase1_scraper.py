@@ -1154,66 +1154,106 @@ def _get_adult1_dob(page, policy_no: str) -> str:
     """
     try:
         print(f"  🔍 Getting DOB for {policy_no}...")
-        _click_three_dot_menu(page, policy_no)
+        try:
+            page.keyboard.press("Escape")
+            time.sleep(0.3)
+        except Exception:
+            pass
 
-        # Click View Insured Details
-        details_btn = page.get_by_text(
-            "View Insured Details", exact=True
-        ).first
-        details_btn.wait_for(state="visible", timeout=5000)
-        details_btn.click()
+        if not _click_three_dot_menu(page, policy_no):
+            log(f"  ⚠️  Could not click ••• menu for DOB: {policy_no}")
+            return ""
 
-        # Wait for panel
-        page.wait_for_selector(
-            "text=Insured Details", timeout=8000
-        )
+        # Click View Insured Details using multiple selector strategies
+        details_btn = None
+        for sel in [
+            "text=/View.*Insured.*Details/i",
+            "text=/Insured.*Details/i",
+            "text=/Member.*Details/i",
+            "text=/Insured.*Member/i",
+            "li:has-text('Insured')",
+            "div:has-text('Insured Details')",
+            "button:has-text('Insured Details')",
+            "[role='menuitem']:has-text('Insured')",
+        ]:
+            try:
+                b = page.locator(sel).first
+                if b.is_visible(timeout=1500):
+                    details_btn = b
+                    break
+            except Exception:
+                continue
+
+        if not details_btn:
+            log(f"  ⚠️  'View Insured Details' option not visible in menu for {policy_no}")
+            page.keyboard.press("Escape")
+            return ""
+
+        details_btn.click(timeout=5000)
+
+        # Wait for panel to appear
+        try:
+            page.wait_for_selector(
+                "text=/Insured.*Details|Insured.*Member|Date of Birth|DOB/i",
+                timeout=6000
+            )
+        except Exception:
+            pass
         time.sleep(1.0)
 
-        # Extract Adult 1 DOB via JavaScript
+        # Extract Adult 1 DOB via comprehensive JavaScript strategies
         dob_raw = page.evaluate("""
         () => {
-            // Strategy 1: Find by label-value pairs in the panel
-            const allEls = Array.from(document.querySelectorAll('*'));
-            
-            let adult1Index = -1;
-            let adult2Index = -1;
-            
-            // Find Adult 1 and Adult 2 positions
-            for (let i = 0; i < allEls.length; i++) {
-                const text = allEls[i].textContent?.trim();
-                const children = allEls[i].children.length;
-                if (children === 0) {
-                    if (text === 'Adult 1' && adult1Index === -1) {
-                        adult1Index = i;
-                    }
-                    if (text === 'Adult 2' && adult1Index !== -1) {
-                        adult2Index = i;
-                        break;
-                    }
+            const modal = document.querySelector(
+                "[role='dialog'], [class*='drawer'], [class*='modal'], [class*='panel'], [class*='popup']"
+            ) || document.body;
+
+            const modalText = modal.innerText || '';
+
+            // Strategy 1: Direct regex on text for label + date
+            const regexList = [
+                /(?:Date\s*of\s*Birth|DOB|D\.O\.B)\s*[:\n\r\t]+\s*([0-9]{1,4}[-/][0-9A-Za-z]{2,3}[-/][0-9]{2,4})/i,
+                /(?:Date\s*of\s*Birth|DOB|D\.O\.B)[\s\S]{1,40}?([0-9]{1,4}[-/][0-9A-Za-z]{2,3}[-/][0-9]{2,4})/i
+            ];
+            for (const r of regexList) {
+                const m = modalText.match(r);
+                if (m && m[1]) {
+                    return m[1].trim();
                 }
             }
-            
-            if (adult1Index === -1) return '';
-            
-            const endIndex = adult2Index !== -1 ? adult2Index : adult1Index + 50;
-            
-            // Search for Date of Birth between Adult 1 and Adult 2
-            for (let i = adult1Index; i < endIndex && i < allEls.length; i++) {
+
+            // Strategy 2: Walk DOM leaf elements inside modal
+            const allEls = Array.from(modal.querySelectorAll('*'));
+            for (let i = 0; i < allEls.length; i++) {
                 const el = allEls[i];
                 if (el.children.length > 0) continue;
-                const text = el.textContent?.trim();
-                if (text === 'Date of Birth') {
-                    // Look at next few siblings for the value
-                    for (let j = i + 1; j < i + 10 && j < allEls.length; j++) {
-                        const val = allEls[j].textContent?.trim();
-                        if (val && val !== 'Date of Birth' && 
-                            val !== 'Height' && val !== 'Weight' &&
-                            val !== 'Occupation' && val.length > 3) {
-                            return val;
+                const txt = (el.textContent || '').trim();
+                if (/^(Date\s*of\s*Birth|DOB|D\.O\.B)[:]?$/i.test(txt)) {
+                    for (let j = i + 1; j < Math.min(i + 10, allEls.length); j++) {
+                        const siblingText = (allEls[j].textContent || '').trim();
+                        const dateMatch = siblingText.match(/\b([0-9]{1,4}[-/][0-9A-Za-z]{2,3}[-/][0-9]{2,4})\b/);
+                        if (dateMatch) {
+                            return dateMatch[1];
                         }
+                    }
+                    let parent = el.parentElement;
+                    if (parent && parent.nextElementSibling) {
+                        const nextText = (parent.nextElementSibling.textContent || '').trim();
+                        const dateMatch = nextText.match(/\b([0-9]{1,4}[-/][0-9A-Za-z]{2,3}[-/][0-9]{2,4})\b/);
+                        if (dateMatch) return dateMatch[1];
                     }
                 }
             }
+
+            // Strategy 3: Check input fields inside modal
+            const inputs = modal.querySelectorAll('input');
+            for (const inp of inputs) {
+                const val = inp.value || '';
+                if (/^[0-9]{1,4}[-/][0-9]{1,2}[-/][0-9]{2,4}$/.test(val)) {
+                    return val;
+                }
+            }
+
             return '';
         }
         """)
@@ -1239,16 +1279,15 @@ def _get_adult1_dob(page, policy_no: str) -> str:
             return ""
 
         # Convert to DD/MM/YYYY
-        # Portal shows YYYY-MM-DD format like "2006-06-07"
         from datetime import datetime
-        for fmt in ["%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"]:
+        for fmt in ["%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y", "%d/%b/%Y"]:
             try:
                 dt = datetime.strptime(dob_raw.strip(), fmt)
                 return dt.strftime("%d/%m/%Y")
             except:
                 continue
 
-        return dob_raw  # return as-is if can't parse
+        return dob_raw.strip()
 
     except Exception as e:
         print(f"  ⚠️  DOB extraction failed for {policy_no}: {e}")
