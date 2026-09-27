@@ -504,12 +504,18 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                 log(f"  ⚠️  Could not get mobile: {e}")
                 card_data["mobile"] = ""
 
-            # ── Get DOB (Adult 1) ─────────────────────────────
-            dob = _get_adult1_dob(page, policy_no)
-            card_data["dob"] = dob
-            print(f"  📅 DOB (Adult 1): {dob or 'not found'}")
+            # ── Get DOB (Adult 1) — notice mode only ──────────
+            # DOB is already captured during the initial notice run and
+            # persisted in the CSV. Re-scraping it in reminder mode wastes
+            # ~5-10s per customer opening the Insured Details panel.
+            if not SKIP_DOWNLOAD:
+                dob = _get_adult1_dob(page, policy_no)
+                card_data["dob"] = dob
+                log(f"  📅 DOB (Adult 1): {dob or 'not found'}")
+            else:
+                card_data["dob"] = ""  # preserved from CSV by upsert_row if already present
 
-            # ── Download PDF (notice mode only) ────────────────
+            # ── Download PDF + PDF-DOB fallback (notice mode only) ──
             if SKIP_DOWNLOAD:
                 log(f"  ⏭  Skipping PDF download (reminder mode)")
                 card_data["pdf_path"] = ""
@@ -522,12 +528,12 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                     log(f"  ❌  Could not download PDF or failed %PDF check: {e}")
                     raise RuntimeError(f"Stopping scraper due to PDF failure on {policy_no}: {e}")
 
-            # ── If DOB was not found from the portal UI, extract it from the downloaded PDF ──
-            if not card_data.get("dob") and card_data.get("pdf_path"):
-                pdf_dob = _extract_dob_from_pdf(card_data["pdf_path"])
-                if pdf_dob:
-                    card_data["dob"] = pdf_dob
-                    log(f"  📅 DOB extracted from PDF: {pdf_dob}")
+                # If DOB was not found from portal UI, extract from the downloaded PDF
+                if not card_data.get("dob") and card_data.get("pdf_path"):
+                    pdf_dob = _extract_dob_from_pdf(card_data["pdf_path"])
+                    if pdf_dob:
+                        card_data["dob"] = pdf_dob
+                        log(f"  📅 DOB extracted from PDF: {pdf_dob}")
 
             # Fresh run — always default sent-flags to empty/No
             card_data["notice_sent"]  = "No"
@@ -700,8 +706,8 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
         const expMatch = cardText.match(/Expiry Date\\s*\\n?\\s*(\\d{{1,2}}[-/]\\d{{1,2}}[-/]\\d{{4}})/);
         const expiry = expMatch ? expMatch[1] : '';
 
-        // Extract premium
-        const premMatch = cardText.match(/Total Premium\\s*\\n?\\s*(₹[\\d,]+)/);
+        // Extract premium — capture digits+commas only, strip ₹ and paise
+        const premMatch = cardText.match(/Total Premium\\s*\\n?\\s*₹([\\d,]+)(?:\\.\\d+)?/);
         const premium = premMatch ? premMatch[1] : '';
 
         // Extract sum insured

@@ -54,35 +54,13 @@ SIGNATURE = (
 )
 
 # Sent during "Send Renewal Notices" — includes the PDF attachment.
-WHATSAPP_MESSAGE = (
-    "Dear *{name}*,\n\n"
-    "🔔 Your Star Health Insurance policy is due for renewal.\n\n"
-    "📄 Policy No: {policy_no}\n"
-    "🛡️ Product: *{product_type}*\n"
-    "💰 Premium: *{premium}*\n"
-    "📅 Due Date: *{expiry_date}*\n\n"
-    "📎 Your renewal notice is attached.\n\n"
-    "Kindly renew your policy on or before the due date to avoid a break in coverage and ensure uninterrupted policy benefits.\n\n"
-    "📞 For any assistance, feel free to call or WhatsApp us.\n\n"
-    f"{SIGNATURE}"
-)
+WHATSAPP_MESSAGE = 'Dear *{name}*,\n\n🔔 Your Star Health Insurance policy is due for renewal.\n\n📄 Policy No: {policy_no}\n🛡️ Product: *{product_type}*\n💰 Premium: *{premium}*\n📅 Due Date: *{expiry_date}*\n\n📎 Your renewal notice is attached.\n\nKindly renew your policy on or before the due date to avoid a break in coverage and ensure uninterrupted policy benefits.\n\n📞 For any assistance, feel free to call or WhatsApp us.\n\nRegards,\nN SHIVA\nSenior Insurance Advisor\nLIC & Star Health Insurance\n📞 9876543210'
 
 # Sent during "Send Reminders" (~15 days later) — text only, no attachment,
 # since the customer already received the renewal notice + PDF earlier.
 # Only sent to customers who still appear on the portal's renewal list
 # (i.e. haven't paid yet).
-REMINDER_MESSAGE = (
-    "Dear *{name}*,\n\n"
-    "⏰ Renewal Reminder\n\n"
-    "Your Star Health Insurance policy renewal is due on *{expiry_date}*.\n\n"
-    "🔢 Policy No: {policy_no}\n"
-    "🛡️ Product: *{product_type}*\n"
-    "💰 Premium: *{premium}*\n\n"
-    "Kindly renew your policy on or before the due date to avoid a break in coverage and ensure uninterrupted policy benefits.\n\n"
-    "📞 For any assistance, feel free to call or WhatsApp us.\n\n"
-    "Kindly ignore this message if already renewed or paid.\n\n"
-    f"{SIGNATURE}"
-)
+REMINDER_MESSAGE = '⏰ {name} 👋\n⚠️ Your Star Health policy expires on *{expiry_date}*\n\n💰 *{premium}* pending\n📋 {policy_no}\n\n❌ Lapsed = *No claims covered*\n✅ Renewed = *Full protection* 🛡️\n\nReply *DONE* if already paid 👍'
 
 # ─────────────────────────────────────────────
 # BEHAVIOUR FLAGS
