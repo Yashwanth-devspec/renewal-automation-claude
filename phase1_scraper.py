@@ -543,7 +543,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
             card_data["scraped_at"] = datetime.now().isoformat(timespec="seconds")
             df = upsert_row(df, card_data)
             save_csv(df)
-            time.sleep(0.5)
+            time.sleep(0.1)  # minimal settle — was 0.5s, no need to wait longer
 
         log(f"  Round complete: {added_this_round} new card(s). Total: {total_processed}")
 
@@ -1063,25 +1063,29 @@ def _apply_date_filter(page, start_date: str, end_date: str) -> bool:
 def _click_three_dot_menu(page, policy_no: str) -> bool:
     """
     Find the card for policy_no and click its ••• button.
-    Uses Playwright locators to find the SVG icon and click it.
+    Waits for the menu to actually appear instead of a fixed sleep.
     """
     try:
         # Scroll the policy number into view
         policy_text = page.locator(f"text={policy_no}").first
         policy_text.scroll_into_view_if_needed(timeout=5_000)
-        time.sleep(0.5)
+        time.sleep(0.2)  # brief settle after scroll
 
-        # Find the card container that holds this policy number and "Total Premium"
+        # Find the card container
         card = page.locator(f"xpath=//*[text()='{policy_no}' or contains(text(), '{policy_no}')]/ancestor::div[contains(., 'Total Premium') and contains(., 'Expiry Date')]").last
 
-        # Inside the card, find the SVG icon (the 3 dots)
-        # Using .first because it's usually the first SVG in the card header
+        # Click the ••• SVG
         three_dots = card.locator("svg.iconify, svg").first
-
-        # Click the SVG (Playwright will hit the center, bubbling the click up to the parent wrapper)
         three_dots.click(timeout=5_000, force=True)
 
-        time.sleep(1.5)
+        # Wait for the menu to actually render instead of sleeping 1.5s blindly
+        try:
+            page.wait_for_selector(
+                "text=Call, text=Download Renewal Notice, text=View Insured",
+                timeout=3_000
+            )
+        except Exception:
+            time.sleep(0.8)  # fallback if selector doesn't match
         return True
     except Exception as e:
         log(f"  ⚠️  Could not click ••• using Playwright locators: {e}")
@@ -1092,7 +1096,6 @@ def _get_mobile_number(page, policy_no: str) -> str:
     """
     Open the card's ••• menu → Call, then extract mobile number from popup.
     """
-
     if not _click_three_dot_menu(page, policy_no):
         return ""
 
@@ -1107,17 +1110,22 @@ def _get_mobile_number(page, policy_no: str) -> str:
             call_btn = page.locator("div:has-text('Call')").nth(-1)
 
         call_btn.click(timeout=5_000)
-        time.sleep(1.5)
+
+        # Wait for popup to actually appear instead of sleeping 1.5s
+        try:
+            page.wait_for_selector(
+                "div[role='dialog'], [class*='modal'], [class*='popup'], [class*='tooltip']",
+                timeout=3_000
+            )
+        except Exception:
+            time.sleep(0.8)  # fallback
     except Exception:
         log("  ⚠️  'Call' option not found in menu")
-        # Aggressively close the dropdown menu so the next click doesn't toggle it off
         page.keyboard.press("Escape")
-        time.sleep(0.5)
+        time.sleep(0.3)
         page.mouse.click(0, 0)
-        time.sleep(1)
+        time.sleep(0.5)
         return ""
-
-    # Take a screenshot to see what appeared
 
     # Extract 10-digit Indian mobile from whatever appeared
     mobile = ""
@@ -1132,7 +1140,7 @@ def _get_mobile_number(page, policy_no: str) -> str:
     ]:
         try:
             el = page.locator(selector).first
-            if el.is_visible(timeout=2_000):
+            if el.is_visible(timeout=1_000):
                 raw_text = el.inner_text()
                 m = re.search(r'Call\s+([6-9]\d{9})', raw_text)
                 if m:
@@ -1143,13 +1151,13 @@ def _get_mobile_number(page, policy_no: str) -> str:
 
     try:
         page.keyboard.press("Escape")
-        time.sleep(0.5)
+        time.sleep(0.3)
         close_btn = page.locator("button[aria-label='Close'], button:has-text('×'), [class*='close']").first
-        if close_btn.is_visible(timeout=1000):
-            close_btn.click(timeout=1000)
+        if close_btn.is_visible(timeout=500):
+            close_btn.click(timeout=500)
     except Exception:
         pass
-    time.sleep(0.5)
+    time.sleep(0.3)
     return mobile
 
 
@@ -1159,18 +1167,11 @@ def _get_adult1_dob(page, policy_no: str) -> str:
     Returns DOB as DD/MM/YYYY string or empty string on failure.
     """
     try:
-        print(f"  🔍 Getting DOB for {policy_no}...")
-        try:
-            page.keyboard.press("Escape")
-            time.sleep(0.3)
-        except Exception:
-            pass
-
         if not _click_three_dot_menu(page, policy_no):
             log(f"  ⚠️  Could not click ••• menu for DOB: {policy_no}")
             return ""
 
-        # Click View Insured Details using multiple selector strategies
+        # Click View Insured Details
         details_btn = None
         for sel in [
             "text=/View.*Insured.*Details/i",
@@ -1184,28 +1185,27 @@ def _get_adult1_dob(page, policy_no: str) -> str:
         ]:
             try:
                 b = page.locator(sel).first
-                if b.is_visible(timeout=1500):
+                if b.is_visible(timeout=1000):
                     details_btn = b
                     break
             except Exception:
                 continue
 
         if not details_btn:
-            log(f"  ⚠️  'View Insured Details' option not visible in menu for {policy_no}")
+            log(f"  ⚠️  'View Insured Details' not visible in menu for {policy_no}")
             page.keyboard.press("Escape")
             return ""
 
         details_btn.click(timeout=5000)
 
-        # Wait for panel to appear
+        # Wait for the insured details panel to actually render
         try:
             page.wait_for_selector(
-                "text=/Insured.*Details|Insured.*Member|Date of Birth|DOB/i",
-                timeout=6000
+                "text=/Date of Birth|DOB|Insured Details/i",
+                timeout=5000
             )
         except Exception:
-            pass
-        time.sleep(1.0)
+            time.sleep(0.8)  # fallback
 
         # Extract Adult 1 DOB via comprehensive JavaScript strategies
         dob_raw = page.evaluate("""
@@ -1266,20 +1266,20 @@ def _get_adult1_dob(page, policy_no: str) -> str:
 
         print(f"  📅 DOB raw value: '{dob_raw}'")
 
-        # Close panel
+        # Close panel — prefer explicit close button, fallback to Escape
         try:
             close_btn = page.locator(
                 "[aria-label='Close'], button:has-text('×'), "
                 "button:has-text('✕')"
             ).first
-            if close_btn.count() > 0 and close_btn.is_visible():
+            if close_btn.count() > 0 and close_btn.is_visible(timeout=500):
                 close_btn.click()
             else:
                 page.keyboard.press("Escape")
-        except:
+        except Exception:
             page.keyboard.press("Escape")
 
-        time.sleep(0.5)
+        time.sleep(0.3)  # brief settle before next action
 
         if not dob_raw:
             return ""
