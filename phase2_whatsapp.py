@@ -622,11 +622,10 @@ def _send_whatsapp_message(page, mobile: str, message: str, pdf_path: Optional[s
         except Exception as e:
             log(f"  ⚠️  Search box not found via click: {e}")
 
-        # Type the number
+        # Type the number into the search box
         page.keyboard.type(phone)
 
-        # ── FIX 1: Detect "No results found" BEFORE trying to click ──
-        # Wait up to 3 seconds for results OR the "no results" message.
+        # Wait for WhatsApp to render results or "No results found"
         time.sleep(2.5)
 
         # Check if WhatsApp shows "No results found for '...'"
@@ -674,38 +673,19 @@ def _send_whatsapp_message(page, mobile: str, message: str, pdf_path: Optional[s
                 continue
 
         if not clicked:
-            # Fallback to direct URL method
-            log(f"  ⚠️  Search bar missed +{phone} — falling back to direct URL.")
+            # Never navigate to send?phone= URL — that reloads WhatsApp entirely.
+            # Treat any unclickable result as "not on WhatsApp" and move on cleanly.
+            log(f"  ⚠️  Could not click any result for +{phone} — skipping (not on WhatsApp).")
             try:
                 page.keyboard.press("Escape")
                 time.sleep(0.5)
             except Exception:
                 pass
-
-            chat_url = f"https://web.whatsapp.com/send?phone={phone}"
-            page.goto(chat_url, wait_until="domcontentloaded")
-            try:
-                page.wait_for_selector(
-                    "div[contenteditable='true'][data-tab='10'], "
-                    "div[data-animate-modal-popup='true']",
-                    timeout=20_000
-                )
-            except Exception:
-                log("  ⚠️  Timed out waiting for chat to load via URL.")
-                return False
-
-            if page.is_visible("text='Phone number shared via url is invalid.'"):
-                log(f"  ⚠️  Invalid number +{phone} — WhatsApp rejected it.")
-                try:
-                    page.locator("button:has-text('OK')").click(timeout=2000)
-                except Exception:
-                    page.keyboard.press("Escape")
-                return "not_on_whatsapp"
-
-            time.sleep(2)
+            return "not_on_whatsapp"
 
         time.sleep(2)
 
+        # ── Paste message into chat input ──────────────────────────────
         pyperclip.copy(message)
 
         try:
@@ -716,9 +696,17 @@ def _send_whatsapp_message(page, mobile: str, message: str, pdf_path: Optional[s
         except Exception:
             log("  ⚠️  Message input not found — trying to send anyway")
 
+        # Step 1: Playwright DOM click — focuses the input inside the page
         page.locator("div[contenteditable='true'][data-tab='10']").first.click()
-        time.sleep(0.8)
+        time.sleep(0.5)
 
+        # Step 2: osascript AFTER click — brings Chrome to OS foreground.
+        # Must come AFTER click() so the URL bar doesn’t re-steal focus when
+        # Chrome activates. Without this, cmd+v pastes into the URL bar instead.
+        subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'])
+        time.sleep(0.5)
+
+        # Step 3: paste and send
         pyautogui.hotkey("command", "v")
         time.sleep(0.5)
         page.keyboard.press("Enter")
