@@ -42,9 +42,14 @@ from config import (
 CHROME_BINARY = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 DEBUG_PORT    = 9222
 
-# ── Mode: "notice" (full run, downloads PDFs) or "reminder" (fast, no PDFs) ────
-RENEWAL_MODE = os.environ.get("RENEWAL_MODE", "notice").strip().lower()
-SKIP_DOWNLOAD = (RENEWAL_MODE == "reminder")
+# ── Mode flags ─────────────────────────────────────────────────────────────────
+# notice  → full run: card data, mobile, DOB, PDF download
+# reminder → fast:   card data, mobile only — no DOB, no PDF
+# grace   → grace tab scrape: card data, mobile, DOB — no PDF, no date filter
+RENEWAL_MODE  = os.environ.get("RENEWAL_MODE", "notice").strip().lower()
+SKIP_DOWNLOAD = (RENEWAL_MODE in ("reminder", "grace"))  # no PDF in reminder or grace
+SKIP_DOB      = (RENEWAL_MODE == "reminder")              # DOB only skipped in reminder mode
+IS_GRACE      = (RENEWAL_MODE == "grace")
 
 
 def get_monthly_downloads_dir() -> str:
@@ -93,15 +98,16 @@ def log(msg: str):
 # ─────────────────────────────────────────────────────────────
 
 COLUMNS = [
-    "sl_no",        # auto-increment row number
+    "sl_no",          # auto-increment row number
     "name",
     "expiry_date",
+    "grace_expiry",   # DD-MM-YYYY — grace tab only; empty in notice/reminder
     "premium",
     "mobile",
     "product_type",
-    "sum_insured",  # integer e.g. 1000000
+    "sum_insured",    # e.g. 1000000
     "policy_no",
-    "dob",          # DD/MM/YYYY
+    "dob",            # DD/MM/YYYY
     "pdf_path",
     "notice_sent",
     "reminder_sent",
@@ -504,11 +510,9 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                 log(f"  ⚠️  Could not get mobile: {e}")
                 card_data["mobile"] = ""
 
-            # ── Get DOB (Adult 1) — notice mode only ──────────
-            # DOB is already captured during the initial notice run and
-            # persisted in the CSV. Re-scraping it in reminder mode wastes
-            # ~5-10s per customer opening the Insured Details panel.
-            if not SKIP_DOWNLOAD:
+            # ── Get DOB (Adult 1) — notice + grace modes only ──────────
+            # Skipped in reminder mode (DOB already in CSV from notice run).
+            if not SKIP_DOB:
                 dob = _get_adult1_dob(page, policy_no)
                 card_data["dob"] = dob
                 log(f"  📅 DOB (Adult 1): {dob or 'not found'}")
@@ -706,6 +710,10 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
         const expMatch = cardText.match(/Expiry Date\\s*\\n?\\s*(\\d{{1,2}}[-/]\\d{{1,2}}[-/]\\d{{4}})/);
         const expiry = expMatch ? expMatch[1] : '';
 
+        // Extract grace expiry (visible on Grace tab cards as "Grace Expiry")
+        const graceMatch = cardText.match(/Grace Expiry\\s*\\n?\\s*(\\d{{1,2}}[-/]\\d{{1,2}}[-/]\\d{{4}})/);
+        const graceExpiry = graceMatch ? graceMatch[1] : '';
+
         // Extract premium — capture digits+commas only, strip ₹ and paise
         const premMatch = cardText.match(/Total Premium\\s*\\n?\\s*₹([\\d,]+)(?:\\.\\d+)?/);
         const premium = premMatch ? premMatch[1] : '';
@@ -731,7 +739,7 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
             }}
         }}
 
-        return {{ name, policy_no: policyNo, expiry_date: expiry, premium, product_type: productType, sum_insured_raw: sumInsuredRaw }};
+        return {{ name, policy_no: policyNo, expiry_date: expiry, grace_expiry: graceExpiry, premium, product_type: productType, sum_insured_raw: sumInsuredRaw }};
     }}
     """)
 
@@ -857,17 +865,30 @@ def _navigate_to_renewals(page):
     log(f"  Renewals page loaded: {page.url}")
     _wait_for_page_ready(page, timeout_ms=12_000)
 
-    # Click Upcoming tab
-    try:
-        upcoming = page.locator("text=Upcoming").first
-        if upcoming.is_visible(timeout=4_000):
-            upcoming.click()
-            time.sleep(2)
-            log("  ✅ Clicked 'Upcoming' tab")
-    except Exception:
-        pass
+    if IS_GRACE:
+        # Grace mode: click the 'Grace' tab — no date filter needed
+        try:
+            grace_tab = page.locator("text=Grace").first
+            if grace_tab.is_visible(timeout=4_000):
+                grace_tab.click()
+                time.sleep(2)
+                log("  ✅ Clicked 'Grace' tab")
+        except Exception:
+            log("  ⚠️  Could not click 'Grace' tab — scraping whatever is visible")
+    else:
+        # Notice / Reminder: click Upcoming tab
+        try:
+            upcoming = page.locator("text=Upcoming").first
+            if upcoming.is_visible(timeout=4_000):
+                upcoming.click()
+                time.sleep(2)
+                log("  ✅ Clicked 'Upcoming' tab")
+        except Exception:
+            pass
 
-    if env_from and env_to:
+    if IS_GRACE:
+        log("  ℹ️  Grace mode — no date filter applied (all grace period cards visible)")
+    elif env_from and env_to:
         # URL-based filter was navigated to above.
         # Check if portal accepted it ("custom" appears in the URL).
         if "custom" in page.url:

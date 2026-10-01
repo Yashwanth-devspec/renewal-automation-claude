@@ -213,9 +213,10 @@ def export_renewals_clean():
         df["dob"] = df.apply(fill_dob, axis=1)
 
     # Only keep user-facing columns in correct order
+    # grace_expiry is included when present (grace mode CSV will have it)
     export_cols = [
-        "sl_no", "name", "expiry_date", "premium", 
-        "mobile", "product_type", "sum_insured", 
+        "sl_no", "name", "expiry_date", "grace_expiry",
+        "premium", "mobile", "product_type", "sum_insured",
         "policy_no", "dob"
     ]
     
@@ -355,11 +356,18 @@ def start_run(req: RunRequest):
         if not p1_ok:
             _log_append("⚠  Phase 1 had errors — review data before sending.", "warn")
 
-        # ── Emit SCRAPE_DONE so the frontend can show the Review modal ──────────
-        # Phase 2 is now only triggered via the frontend confirm flow.
-        _log_append(f"SCRAPE_DONE:{csv_row_count}:{req.mode}", "scrape_done")
-        _log_append(f"✅ Scraping complete — {csv_row_count} customer(s) found. "
-                    f"Please review and confirm sending in the UI.", "ok")
+        if req.mode == "grace":
+            # Grace mode: scrape only — no WhatsApp, no review modal.
+            _log_append(f"GRACE_DONE:{csv_row_count}", "grace_done")
+            _log_append(
+                f"✅ Grace period scrape complete — {csv_row_count} customer(s) found. "
+                f"Download the CSV using the button above.", "ok"
+            )
+        else:
+            # Notice / Reminder: show Review modal → Phase 2
+            _log_append(f"SCRAPE_DONE:{csv_row_count}:{req.mode}", "scrape_done")
+            _log_append(f"✅ Scraping complete — {csv_row_count} customer(s) found. "
+                        f"Please review and confirm sending in the UI.", "ok")
         _on_done()
 
     threading.Thread(target=worker, daemon=True).start()

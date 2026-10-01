@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { Send, Bell, StopCircle, FileText } from 'lucide-react'
+import { Send, Bell, StopCircle, FileText, Download, AlertTriangle } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
 
@@ -18,6 +18,7 @@ export default function Dashboard() {
   const [sendingPhase2, setSendingPhase2] = useState(false)
   const [sendDone, setSendDone] = useState(false)
   const [stopping, setStopping] = useState(false)
+  const [graceDone, setGraceDone] = useState(false)   // shown after grace scrape
   // isRunning is set to true IMMEDIATELY when the user clicks a run button.
   // stats.running comes from polling (5s lag) — too slow to show the Stop button instantly.
   const [isRunning, setIsRunning] = useState(false)
@@ -82,6 +83,14 @@ export default function Dashboard() {
         return
       }
 
+      // Detect GRACE_DONE signal — scrape only, show Download CSV button
+      if (raw.includes('GRACE_DONE:')) {
+        setIsRunning(false)
+        setStopping(false)
+        setGraceDone(true)
+        return
+      }
+
       // Detect SEND_DONE signal from backend
       if (raw.includes('SEND_DONE')) {
         setIsRunning(false)
@@ -106,22 +115,23 @@ export default function Dashboard() {
     logsEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [logs])
 
-  const handleRun = async (mode: 'notice' | 'reminder') => {
+  const handleRun = async (mode: 'notice' | 'reminder' | 'grace') => {
     setSendDone(false)
     setShowSendLog(false)
     setStopping(false)
-    setIsRunning(true)   // show Stop button immediately — don't wait for polling
+    setGraceDone(false)
+    setIsRunning(true)
     pendingDates.current = { from: fromDate, to: toDate }
-    pendingMode.current  = mode
+    if (mode !== 'grace') pendingMode.current = mode as 'notice' | 'reminder'
     try {
       await fetch('http://localhost:8000/api/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        // Grace mode sends dummy dates — backend ignores them for grace
         body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate })
       })
       fetchStats()
     } catch (e) {
-      // API call failed — reset running state so UI doesn't get stuck
       setIsRunning(false)
       console.error('Run request failed', e)
     }
@@ -149,6 +159,7 @@ export default function Dashboard() {
     if (tag === 'err') return '#da373c'
     if (tag === 'warn') return '#f59e0b'
     if (tag === 'scrape_done') return '#5865f2'
+    if (tag === 'grace_done') return '#f97316'
     if (tag === 'send_done') return '#23a559'
     return '#8b949e'
   }
@@ -244,7 +255,9 @@ export default function Dashboard() {
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '1.5rem', marginBottom: '2.5rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1.5rem', marginBottom: '2.5rem' }}>
+
+          {/* Step 1: Send Renewal Notices */}
           <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column' }}>
             <div style={{ display: 'inline-block', background: '#e0e7ff', color: '#4338ca', padding: '4px 12px', borderRadius: '16px', fontSize: '0.8rem', fontWeight: 600, marginBottom: '1rem', alignSelf: 'flex-start' }}>
               Step 1 · once a month
@@ -296,6 +309,7 @@ export default function Dashboard() {
             )}
           </div>
 
+          {/* Step 2: Send Reminders */}
           <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column' }}>
             <div style={{ display: 'inline-block', background: '#dcfce7', color: '#166534', padding: '4px 12px', borderRadius: '16px', fontSize: '0.8rem', fontWeight: 600, marginBottom: '1rem', alignSelf: 'flex-start' }}>
               Step 2 · ~15 days later
@@ -308,6 +322,54 @@ export default function Dashboard() {
               <Bell size={18} /> Send Reminders
             </button>
           </div>
+
+          {/* Grace Period: scrape-only, no WhatsApp */}
+          <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', border: graceDone ? '1px solid #f9731640' : undefined }}>
+            <div style={{ display: 'inline-block', background: '#fff7ed', color: '#c2410c', padding: '4px 12px', borderRadius: '16px', fontSize: '0.8rem', fontWeight: 600, marginBottom: '1rem', alignSelf: 'flex-start' }}>
+              Grace Period · scrape only
+            </div>
+            <h4 style={{ fontSize: '1.15rem', marginBottom: '0.75rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <AlertTriangle size={16} color="#f97316" /> Grace Period Policies
+            </h4>
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', marginBottom: '1.25rem', lineHeight: 1.5, flex: 1 }}>
+              Scrapes all policies on the Grace tab — no date range needed. Downloads a CSV with expiry, grace expiry, premium, DOB, and mobile. No WhatsApp sending.
+            </p>
+            <button
+              className="outline-btn"
+              style={{ borderColor: '#f97316', color: '#f97316' }}
+              disabled={isRunning || stats.running || sendingPhase2}
+              onClick={() => handleRun('grace')}
+            >
+              <AlertTriangle size={18} /> Scrape Grace Period
+            </button>
+
+            {/* Download CSV button — shown after grace scrape completes */}
+            {graceDone && (
+              <a
+                href="http://localhost:8000/api/renewals/export"
+                download
+                style={{
+                  marginTop: '12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  background: '#f97316',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '8px',
+                  padding: '10px 16px',
+                  fontWeight: 700,
+                  fontSize: '0.9rem',
+                  textDecoration: 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                <Download size={16} /> Download Grace Period CSV
+              </a>
+            )}
+          </div>
+
         </div>
 
         {/* Full-width Stop button — shown whenever automation is active */}
