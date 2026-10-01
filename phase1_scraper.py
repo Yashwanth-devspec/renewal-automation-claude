@@ -45,10 +45,11 @@ DEBUG_PORT    = 9222
 # ── Mode flags ─────────────────────────────────────────────────────────────────
 # notice  → full run: card data, mobile, DOB, PDF download
 # reminder → fast:   card data, mobile only — no DOB, no PDF
-# grace   → grace tab scrape: card data, mobile, DOB — no PDF, no date filter
+# grace   → grace tab scrape: card data, mobile — no DOB, no PDF, no date filter
+#            (grace tab ••• menu does not expose View Insured Details for lapsed policies)
 RENEWAL_MODE  = os.environ.get("RENEWAL_MODE", "notice").strip().lower()
 SKIP_DOWNLOAD = (RENEWAL_MODE in ("reminder", "grace"))  # no PDF in reminder or grace
-SKIP_DOB      = (RENEWAL_MODE == "reminder")              # DOB only skipped in reminder mode
+SKIP_DOB      = (RENEWAL_MODE in ("reminder", "grace"))  # DOB only scraped in notice mode
 IS_GRACE      = (RENEWAL_MODE == "grace")
 
 
