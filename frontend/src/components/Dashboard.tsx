@@ -2,14 +2,14 @@ import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
 import {
   Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
-  CalendarRange, FileDown, XCircle, Monitor, MessageCircle, ShieldCheck,
+  CalendarRange, FileDown, XCircle, Monitor, MessageCircle, ShieldCheck, Settings,
 } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
 import ConfirmClearModal from './ConfirmClearModal'
 import RemoteScreen from './RemoteScreen'
-import { apiFetch, downloadCsv, downloadPdfs } from '../utils/api'
-import { useBackend, type Mode, type LastEvent, type ScreenName } from '../utils/backendState'
+import { apiFetch, downloadCsv, downloadPdfs, downloadSnapshot } from '../utils/api'
+import { useBackend, type Mode, type LastEvent, type ScreenName, type ConnectionState, type Health } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 
 // Today as YYYY-MM-DD in the browser's local time (toISOString() would give the UTC date).
@@ -46,7 +46,7 @@ const eventKey = (ev: LastEvent) => `${ev.at}|${ev.id}`
 const seenEvent = () => { try { return localStorage.getItem('lastSeenEvent') || '' } catch { return '' } }
 const markSeen = (k: string) => { try { localStorage.setItem('lastSeenEvent', k) } catch { /* ignore */ } }
 
-export default function Dashboard() {
+export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
   const { status, logs, clearLogs, connected } = useBackend()
   const [fromDate, setFromDate] = useState(todayLocal())
   const [toDate, setToDate] = useState(todayLocal())
@@ -62,7 +62,7 @@ export default function Dashboard() {
 
   const running = !!status?.running
   const csv = status?.csv
-  const busy = running || starting !== null || reviewOpen
+  const busy = running || starting !== null || reviewOpen || !!status?.checking
 
   // The backend confirmed the run → drop the local "starting" state
   useEffect(() => { if (running) setStarting(null) }, [running])
@@ -93,6 +93,10 @@ export default function Dashboard() {
 
   const handleRun = (mode: Mode) => {
     setActionError('')
+    if (mode !== 'grace' && fromDate > toDate) {   // YYYY-MM-DD strings compare like dates
+      setActionError("'Expiry from' is after 'Expiry to' — swap the dates and try again.")
+      return
+    }
     // Every run starts by clearing renewals.csv — offer to download it first
     if ((csv?.total ?? 0) > 0) setConfirmRun(mode)
     else startRun(mode)
@@ -110,7 +114,7 @@ export default function Dashboard() {
         body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate }),
       })
       const data = await res.json()
-      if (data.status !== 'started') throw new Error(data.message || 'Could not start the run.')
+      if (data.status !== 'started') throw new Error(data.message || data.detail || 'Could not start the run.')
     } catch (e: any) {
       setStarting(null)
       setActionError(e.message || 'Could not reach the backend.')
@@ -123,6 +127,13 @@ export default function Dashboard() {
 
   const download = () => { downloadCsv().catch(e => setActionError(e.message)) }
   const pdfs = () => { downloadPdfs().catch(e => setActionError(e.message)) }
+  const checkNow = async () => {
+    setActionError('')
+    try {
+      const d = await (await apiFetch('/api/health/check', { method: 'POST' })).json()
+      if (d.status !== 'started') setActionError(d.message || 'Could not start the check.')
+    } catch { setActionError('Could not reach the server.') }
+  }
   // The browser a running phase is using must stay open when the remote screen closes
   const runUses = (name: ScreenName) => running && ((name === 'portal' && status?.phase === 'scrape') || (name === 'whatsapp' && status?.phase === 'send'))
 
@@ -144,6 +155,41 @@ export default function Dashboard() {
           <button className="btn-warn btn-sm" onClick={() => setScreenOpen(a.screen)} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Monitor size={15} /> Open {a.screen === 'portal' ? 'portal login' : 'WhatsApp'} screen
           </button>
+        </div>
+      )
+    }
+
+    if (status.checking) {
+      out.push(
+        <div key="checking" className="banner banner-run">
+          <div className="spinner" />
+          <div className="grow">
+            <div className="title">Checking that the portal and WhatsApp still work…</div>
+            <div className="detail">Takes about a minute. Nothing is sent. Runs can start when it's done.</div>
+          </div>
+        </div>
+      )
+    }
+
+    const health = status.health
+    if (!running && !status.checking && health?.overall === 'broken') {
+      const bad = Object.entries(health.parts || {}).filter(([, r]) => r?.status === 'broken')
+      out.push(
+        <div key="health" className="banner banner-err">
+          <XCircle size={20} color="#ff8a8d" />
+          <div className="grow">
+            <div className="title">The check on {describeScrapedAt(health.at || '').label} found a problem — a website may have changed</div>
+            {bad.map(([n, r]) => (
+              <div key={n} className="detail">{n === 'portal' ? 'Star Health portal' : 'WhatsApp'}: {r!.message}</div>
+            ))}
+            <div className="detail">Runs may fail until this is fixed. Download the snapshot and send it to whoever maintains the automation.</div>
+          </div>
+          {!!health.snapshots?.length && (
+            <button className="outline-btn btn-sm" onClick={() => downloadSnapshot(health.snapshots![0]).catch(e => setActionError(e.message))}>
+              <Download size={15} /> Snapshot
+            </button>
+          )}
+          <button className="outline-btn btn-sm" onClick={checkNow}>Check again</button>
         </div>
       )
     }
@@ -198,6 +244,42 @@ export default function Dashboard() {
             <div className="detail">{ev.message}</div>
           </div>
           <button className="outline-btn btn-sm" onClick={() => setTab('log')}>See log</button>
+        </div>
+      )
+    }
+
+    // First-time setup: a checklist of what's still missing before a run can work
+    const conn = status.connections
+    const steps = [
+      { done: status.details_ready, title: 'Your details', hint: 'name, phone and a test number',
+        action: 'Open Settings', icon: <Settings size={15} />, go: () => onOpenSettings() },
+      { done: conn?.whatsapp?.state === 'linked', title: 'Link WhatsApp', hint: 'scan the QR with your phone',
+        action: 'Link WhatsApp', icon: <MessageCircle size={15} />, go: () => setScreenOpen('whatsapp') },
+      { done: conn?.portal?.state === 'logged_in', title: 'Log in to Star Health', hint: 'user ID, OTP, security answer',
+        action: 'Log in to portal', icon: <ShieldCheck size={15} />, go: () => setScreenOpen('portal') },
+    ]
+    if (!status.attention && steps.some(st => !st.done)) {
+      const next = steps.find(st => !st.done)!
+      out.push(
+        <div key="setup" className="banner banner-run" style={{ alignItems: 'flex-start' }}>
+          <Monitor size={20} color="#a5b0ff" style={{ marginTop: 2 }} />
+          <div className="grow">
+            <div className="title">
+              {status.health?.at ? 'Before your next run' : 'Set up your account'} — {steps.filter(st => st.done).length} of 3 done
+            </div>
+            <div className="detail" style={{ marginBottom: '0.6rem' }}>Each step is done once and remembered. Already done one? Open it once and it's confirmed.</div>
+            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+              {steps.map((st, i) => (
+                <button key={st.title} onClick={st.go}
+                  className={st === next ? 'premium-btn btn-sm' : 'outline-btn btn-sm'}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left', opacity: st.done ? 0.75 : 1 }}>
+                  <span style={{ fontWeight: 700 }}>{st.done ? '✓' : `${i + 1}.`}</span>
+                  <span>{st.title}<span style={{ display: 'block', fontSize: '0.75rem', opacity: 0.8 }}>{st.done ? 'done' : st.hint}</span></span>
+                  {!st.done && st.icon}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       )
     }
@@ -261,6 +343,7 @@ export default function Dashboard() {
   }
 
   const scraped = csv ? describeScrapedAt(csv.scraped_at).label : ''
+  const connectedAll = status?.connections?.portal?.state === 'logged_in' && status?.connections?.whatsapp?.state === 'linked'
 
   return (
     <>
@@ -314,67 +397,6 @@ export default function Dashboard() {
         )}
 
         {renderNow()}
-
-        {/* Numbers for the list currently in renewals.csv */}
-        <section>
-          <div className="section-head">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-              <span className="section-title">Current list</span>
-              {csv?.run_label && csv.total > 0 && (
-                <span className="badge badge-grey">{csv.run_label} run{scraped && ` · scraped ${scraped}`}</span>
-              )}
-            </div>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <button className="outline-btn btn-sm" onClick={pdfs} disabled={!csv?.total}><FileDown size={15} /> PDFs (zip)</button>
-              <button className="outline-btn btn-sm" onClick={download} disabled={!csv?.total}>
-                <Download size={15} /> Download CSV
-              </button>
-            </div>
-          </div>
-          <div className="stat-grid">
-            {[
-              { label: 'Customers', value: csv?.total ?? 0, color: '#f2f3f5', icon: <Users size={16} />, sub: 'in the current list' },
-              { label: 'Notices sent', value: csv?.notices ?? 0, color: '#a5b0ff', icon: <Send size={16} />, sub: 'message + PDF' },
-              { label: 'Reminders sent', value: csv?.reminders ?? 0, color: '#5ed48c', icon: <Bell size={16} />, sub: 'text reminder' },
-              {
-                label: 'Not sent yet', value: csv?.pending ?? 0, color: '#fcd34d', icon: <Clock size={16} />,
-                sub: csv?.not_sent ? `${csv.not_sent} skipped or failed` : 'waiting for review',
-              },
-            ].map(s => (
-              <div key={s.label} className="glass-card stat-card">
-                <div className="stat-header">{s.icon} {s.label}</div>
-                <div className="stat-value" style={{ color: s.color }}>{s.value}</div>
-                <div className="stat-sub">{s.sub}</div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Connections: the logged-in browsers on the server */}
-        <section>
-          <div className="section-head">
-            <span className="section-title">Connections</span>
-          </div>
-          <div className="action-grid">
-            {([
-              { name: 'portal' as ScreenName, title: 'Star Health portal', icon: <ShieldCheck size={18} color="#a5b0ff" />,
-                text: 'Log in once with your user ID, OTP and security answer — the login is remembered. Runs ask again only if the portal logs you out.' },
-              { name: 'whatsapp' as ScreenName, title: 'WhatsApp', icon: <MessageCircle size={18} color="#5ed48c" />,
-                text: 'Link once by scanning the QR code with your phone (Linked devices). Messages are sent from your own WhatsApp number.' },
-            ]).map(c => (
-              <div key={c.name} className="glass-card action-card">
-                <h4 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{c.icon} {c.title}
-                  {status?.screens?.[c.name] && <span className="badge badge-blue" style={{ marginLeft: 'auto' }}><span className="dot pulse" /> open</span>}
-                </h4>
-                <p className="desc">{c.text}</p>
-                <button className="outline-btn" onClick={() => setScreenOpen(c.name)}
-                  disabled={running && !runUses(c.name)}>
-                  <Monitor size={17} /> Open {c.name === 'portal' ? 'portal' : 'WhatsApp'} screen
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
 
         {/* Start a run */}
         <section>
@@ -430,6 +452,89 @@ export default function Dashboard() {
           </div>
         </section>
 
+        {/* Numbers for the list currently in renewals.csv */}
+        <section>
+          <div className="section-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+              <span className="section-title">Current list</span>
+              {csv?.run_label && csv.total > 0 && (
+                <span className="badge badge-grey">{csv.run_label} run{scraped && ` · scraped ${scraped}`}</span>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <button className="outline-btn btn-sm" onClick={pdfs} disabled={!csv?.total}><FileDown size={15} /> PDFs (zip)</button>
+              <button className="outline-btn btn-sm" onClick={download} disabled={!csv?.total}>
+                <Download size={15} /> Download CSV
+              </button>
+            </div>
+          </div>
+          <div className="stat-grid">
+            {[
+              { label: 'Customers', value: csv?.total ?? 0, color: '#f2f3f5', icon: <Users size={16} />, sub: 'in the current list' },
+              { label: 'Notices sent', value: csv?.notices ?? 0, color: '#a5b0ff', icon: <Send size={16} />, sub: 'message + PDF' },
+              { label: 'Reminders sent', value: csv?.reminders ?? 0, color: '#5ed48c', icon: <Bell size={16} />, sub: 'text reminder' },
+              {
+                label: 'Not sent yet', value: csv?.pending ?? 0, color: '#fcd34d', icon: <Clock size={16} />,
+                sub: csv?.not_sent ? `${csv.not_sent} skipped or failed` : 'waiting for review',
+              },
+            ].map(s => (
+              <div key={s.label} className="glass-card stat-card compact">
+                <div className="stat-header">{s.icon} {s.label}</div>
+                <div className="stat-value" style={{ color: s.color }}>{s.value}</div>
+                <div className="stat-sub">{s.sub}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Connections: the logged-in browsers on the server */}
+        {/* Once both are connected this is one slim row; full cards while setting up */}
+        {connectedAll ? (
+          <section className="glass-card" style={{ padding: '0.75rem 1.1rem', display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+            <span className="section-title">Connections</span>
+            {(['portal', 'whatsapp'] as ScreenName[]).map(n => (
+              <span key={n} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {n === 'portal' ? <ShieldCheck size={16} color="#a5b0ff" /> : <MessageCircle size={16} color="#5ed48c" />}
+                <span style={{ fontWeight: 500 }}>{n === 'portal' ? 'Star Health portal' : 'WhatsApp'}</span>
+                <ConnectionBadge state={status?.connections?.[n]?.state} checkedAt={status?.connections?.[n]?.checked_at} expires={status?.connections?.[n]?.expires} />
+                <button className="outline-btn btn-sm" onClick={() => setScreenOpen(n)} disabled={running && !runUses(n)}>
+                  <Monitor size={14} /> Open
+                </button>
+              </span>
+            ))}
+            <span style={{ marginLeft: 'auto' }}><HealthLine health={status?.health} checking={!!status?.checking} onCheck={checkNow} disabled={busy} /></span>
+          </section>
+        ) : (
+        <section>
+          <div className="section-head">
+            <span className="section-title">Connections</span>
+            <HealthLine health={status?.health} checking={!!status?.checking} onCheck={checkNow} disabled={busy} />
+          </div>
+          <div className="action-grid">
+            {([
+              { name: 'portal' as ScreenName, title: 'Star Health portal', icon: <ShieldCheck size={18} color="#a5b0ff" />,
+                text: 'Log in with your user ID, OTP and security answer. The portal keeps you logged in for about a week — after that a run asks again (“Needs you”).' },
+              { name: 'whatsapp' as ScreenName, title: 'WhatsApp', icon: <MessageCircle size={18} color="#5ed48c" />,
+                text: 'Link once by scanning the QR code with your phone (Linked devices). Messages are sent from your own WhatsApp number.' },
+            ]).map(c => (
+              <div key={c.name} className="glass-card action-card">
+                <h4 style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>{c.icon} {c.title}
+                  <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                    {status?.screens?.[c.name] && <span className="badge badge-blue"><span className="dot pulse" /> open</span>}
+                    <ConnectionBadge state={status?.connections?.[c.name]?.state} checkedAt={status?.connections?.[c.name]?.checked_at} expires={status?.connections?.[c.name]?.expires} />
+                  </span>
+                </h4>
+                <p className="desc">{c.text}</p>
+                <button className="outline-btn" onClick={() => setScreenOpen(c.name)}
+                  disabled={running && !runUses(c.name)}>
+                  <Monitor size={17} /> Open {c.name === 'portal' ? 'portal' : 'WhatsApp'} screen
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+        )}
+
         {/* Activity */}
         <section>
           <div className="tabs">
@@ -459,5 +564,43 @@ export default function Dashboard() {
         </section>
       </motion.div>
     </>
+  )
+}
+
+const CONNECTION_LABELS: Record<ConnectionState, [string, string]> = {
+  linked: ['✓ Linked', 'badge-green'],
+  logged_in: ['✓ Logged in', 'badge-green'],
+  unlinked: ['Not linked yet', 'badge-amber'],
+  logged_out: ['Not logged in', 'badge-amber'],
+  not_setup: ['Not set up yet', 'badge-amber'],
+  unknown: ['Not checked yet', 'badge-grey'],
+}
+
+function ConnectionBadge({ state = 'unknown', checkedAt, expires }: { state?: ConnectionState, checkedAt?: string, expires?: string }) {
+  const [text, cls] = CONNECTION_LABELS[state] || CONNECTION_LABELS.unknown
+  const when = checkedAt ? describeScrapedAt(checkedAt).label : ''
+  // The portal's login lasts ~7 days — show until when, so a lapse isn't a surprise
+  const until = state === 'logged_in' && expires
+    ? new Date(expires).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : ''
+  return (
+    <span className={`badge ${cls}`} title={when ? `Last checked ${when}` : undefined}>
+      {text}{until && ` · until ${until}`}
+    </span>
+  )
+}
+
+/** "Daily check ✓ 8:00 am · Check now" — when the automation was last verified against the live sites. */
+function HealthLine({ health, checking, onCheck, disabled }: { health?: Health, checking: boolean, onCheck: () => void, disabled: boolean }) {
+  const when = health?.at ? describeScrapedAt(health.at).label : ''
+  const [text, cls] = checking ? ['Checking…', 'badge-blue']
+    : !health?.overall ? ['Not checked yet', 'badge-grey']
+    : health.overall === 'ok' ? [`Daily check ✓ ${when}`, 'badge-green']
+    : health.overall === 'attention' ? [`Check ${when}: a login needs renewing`, 'badge-amber']
+    : [`Check ${when}: problem`, 'badge-red']
+  return (
+    <span style={{ display: 'flex', alignItems: 'center', gap: 8 }} title="Every morning the server checks that the portal and WhatsApp still work (nothing is sent)">
+      <span className={`badge ${cls}`}>{text}</span>
+      <button className="outline-btn btn-sm" onClick={onCheck} disabled={disabled || checking}>Check now</button>
+    </span>
   )
 }

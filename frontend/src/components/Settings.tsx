@@ -1,147 +1,207 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { Save, AlertCircle, CheckCircle2 } from 'lucide-react'
+import { Save, AlertCircle, CheckCircle2, FlaskConical, UserRound, MessageSquareText } from 'lucide-react'
 import { apiFetch } from '../utils/api'
+import PhoneInput from './PhoneInput'
+import { toTenDigits } from '../utils/format'
+
+type Config = {
+  SAFE_TEST_MODE: boolean
+  TEST_NUMBER: string
+  ADVISOR_NAME: string
+  ADVISOR_TITLE: string
+  ADVISOR_COMPANY: string
+  ADVISOR_PHONE: string
+  WHATSAPP_MESSAGE: string
+  REMINDER_MESSAGE: string
+}
+type TemplateKey = 'WHATSAPP_MESSAGE' | 'REMINDER_MESSAGE'
+
+const EMPTY: Config = {
+  SAFE_TEST_MODE: true, TEST_NUMBER: '', ADVISOR_NAME: '', ADVISOR_TITLE: '', ADVISOR_COMPANY: '',
+  ADVISOR_PHONE: '', WHATSAPP_MESSAGE: '', REMINDER_MESSAGE: '',
+}
+
+const PLACEHOLDERS = ['name', 'expiry_date', 'premium', 'sum_insured', 'product_type', 'policy_no',
+                      'advisor_name', 'advisor_title', 'advisor_company', 'advisor_phone']
+
+// A sample customer, to preview what the message will look like
+const SAMPLE = { name: 'RAVI KUMAR', expiry_date: '05-11-2026', premium: '17,755', sum_insured: '5,00,000',
+                 product_type: 'STAR COMPREHENSIVE', policy_no: '1099111709119575' }
+
+const phoneShown = (d: string) => (d.length === 10 ? `+91 ${d.slice(0, 5)} ${d.slice(5)}` : '')
+
+function preview(template: string, c: Config) {
+  const values: Record<string, string> = {
+    ...SAMPLE, advisor_name: c.ADVISOR_NAME, advisor_title: c.ADVISOR_TITLE,
+    advisor_company: c.ADVISOR_COMPANY, advisor_phone: phoneShown(c.ADVISOR_PHONE),
+  }
+  return template.replace(/\{(\w+)\}/g, (m, k) => (k in values ? values[k] : m))
+}
+
+// WhatsApp-style formatting for the preview: *bold*
+function WhatsAppText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(\*[^*\n]+\*)/g).map((part, i) =>
+        /^\*[^*\n]+\*$/.test(part) ? <strong key={i}>{part.slice(1, -1)}</strong> : <span key={i}>{part}</span>)}
+    </>
+  )
+}
 
 export default function Settings() {
-  const [config, setConfig] = useState({
-    SAFE_TEST_MODE: true,
-    TEST_NUMBER: '',
-    ADVISOR_PHONE: '',
-    WHATSAPP_MESSAGE: '',
-    REMINDER_MESSAGE: '',
-  })
-
+  const [config, setConfig] = useState<Config>(EMPTY)
+  const [saved, setSaved] = useState<Config>(EMPTY)
+  const [loaded, setLoaded] = useState(false)
   const [status, setStatus] = useState({ type: '', msg: '' })
+  const refs = { WHATSAPP_MESSAGE: useRef<HTMLTextAreaElement>(null), REMINDER_MESSAGE: useRef<HTMLTextAreaElement>(null) }
+  const [lastBox, setLastBox] = useState<TemplateKey>('WHATSAPP_MESSAGE')
 
   useEffect(() => {
     apiFetch('/api/config')
       .then(r => r.json())
       .then(d => {
-        if (d && typeof d === 'object') {
-          setConfig(prev => ({
-            ...prev,
-            ...d,
-            SAFE_TEST_MODE: Boolean(d.SAFE_TEST_MODE),
-            TEST_NUMBER: d.TEST_NUMBER ?? '',
-            ADVISOR_PHONE: d.ADVISOR_PHONE ?? '',
-            WHATSAPP_MESSAGE: d.WHATSAPP_MESSAGE ?? '',
-            REMINDER_MESSAGE: d.REMINDER_MESSAGE ?? '',
-          }))
+        if (!d || typeof d !== 'object') return
+        const c: Config = {
+          SAFE_TEST_MODE: Boolean(d.SAFE_TEST_MODE),
+          TEST_NUMBER: toTenDigits(d.TEST_NUMBER ?? ''),
+          ADVISOR_NAME: d.ADVISOR_NAME ?? '', ADVISOR_TITLE: d.ADVISOR_TITLE ?? '', ADVISOR_COMPANY: d.ADVISOR_COMPANY ?? '',
+          ADVISOR_PHONE: toTenDigits(d.ADVISOR_PHONE ?? ''),
+          WHATSAPP_MESSAGE: d.WHATSAPP_MESSAGE ?? '', REMINDER_MESSAGE: d.REMINDER_MESSAGE ?? '',
         }
+        setConfig(c); setSaved(c); setLoaded(true)
       })
-      .catch(err => {
-        console.error('Failed to load settings:', err)
-        setStatus({ type: 'error', msg: 'Failed to connect to backend' })
-      })
+      .catch(() => setStatus({ type: 'error', msg: 'Could not load settings — check the connection.' }))
   }, [])
 
-  const handleChange = (k: string, v: unknown) => {
-    setConfig(prev => ({ ...prev, [k]: v }))
+  const set = <K extends keyof Config>(k: K, v: Config[K]) => setConfig(prev => ({ ...prev, [k]: v }))
+  const dirty = loaded && JSON.stringify(config) !== JSON.stringify(saved)
+
+  // Put {placeholder} where the cursor is in the message box last used
+  const insert = (ph: string) => {
+    const box = refs[lastBox].current
+    const token = `{${ph}}`
+    const text = config[lastBox]
+    const at = box ? box.selectionStart : text.length
+    set(lastBox, text.slice(0, at) + token + text.slice(box ? box.selectionEnd : at))
+    requestAnimationFrame(() => { box?.focus(); box?.setSelectionRange(at + token.length, at + token.length) })
   }
 
   const handleSave = async () => {
-    setStatus({ type: '', msg: 'Saving...' })
+    setStatus({ type: '', msg: 'Saving…' })
     try {
-      const res  = await apiFetch('/api/config', {
-        method: 'POST',
-        body: JSON.stringify(config),
-      })
+      const res = await apiFetch('/api/config', { method: 'POST', body: JSON.stringify(config) })
       const data = await res.json()
       if (data.status === 'ok') {
+        setSaved(config)
         setStatus({ type: 'success', msg: 'Settings saved successfully' })
-        setTimeout(() => setStatus({ type: '', msg: '' }), 3000)
+        setTimeout(() => setStatus(s => (s.type === 'success' ? { type: '', msg: '' } : s)), 3000)
       } else {
-        setStatus({ type: 'error', msg: (data.errors || []).join(' | ') })
+        setStatus({ type: 'error', msg: (data.errors || []).join(' · ') })
       }
-    } catch (e) {
-      setStatus({ type: 'error', msg: 'Failed to connect to backend' })
+    } catch {
+      setStatus({ type: 'error', msg: 'Could not save — check the connection.' })
     }
   }
 
+  const template = (key: TemplateKey, title: string, help: string) => (
+    <div style={{ display: 'grid', gap: '1rem', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', marginBottom: '1.5rem' }}>
+      <div>
+        <label className="field-label" style={{ color: 'var(--text-main)', fontWeight: 600 }}>{title}</label>
+        <div className="field-help" style={{ marginTop: 0, marginBottom: '0.5rem' }}>{help}</div>
+        <textarea ref={refs[key]} className="input-field" rows={14} value={config[key]}
+          onFocus={() => setLastBox(key)} onChange={e => set(key, e.target.value)} />
+      </div>
+      <div>
+        <label className="field-label" style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <span>Preview (sample customer)</span>
+          {key === 'WHATSAPP_MESSAGE' && (() => {
+            const n = preview(config[key], config).length
+            return <span style={{ color: n > 1024 ? '#ff8a8d' : '#8b929c' }}>{n} / 1024 characters{n > 1024 && ' — too long for WhatsApp'}</span>
+          })()}
+        </label>
+        <div style={{ background: '#0b141a', borderRadius: 10, padding: '1rem', height: 'calc(100% - 1.9rem)', minHeight: 200 }}>
+          <div style={{
+            background: '#005c4b', color: '#e9edef', borderRadius: '8px 0 8px 8px', padding: '0.6rem 0.75rem',
+            fontSize: '0.86rem', lineHeight: 1.45, whiteSpace: 'pre-wrap', marginLeft: 'auto', maxWidth: '92%', width: 'fit-content',
+          }}>
+            <WhatsAppText text={preview(config[key], config)} />
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+
   return (
-    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ paddingBottom: '4rem' }}>
+    <motion.div className="stack" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}
+      style={{ gap: '1.25rem' }}>
 
-      {/* Section 1 */}
-      <h3 style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>🔒 Safe Testing</h3>
-      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
-        While TEST MODE is on, every WhatsApp message is redirected to your test number.
-      </p>
-
-      <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
-        <div style={{ marginBottom: '1.5rem' }}>
-          <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Safe Test Mode</label>
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.875rem', marginBottom: '0.75rem' }}>
-            True = all messages go to TEST_NUMBER only.
+      <section className="glass-card settings-section">
+        <h3><FlaskConical size={18} color="#fcd34d" /> Test mode</h3>
+        <p className="sub">While test mode is on, <b>every</b> WhatsApp message goes to your test number instead of the customer — use it to try things safely. Turn it off to message real customers.</p>
+        <div className="form-grid" style={{ alignItems: 'start' }}>
+          <div>
+            <label className="field-label">Test mode</label>
+            <label className="switch">
+              <input type="checkbox" checked={config.SAFE_TEST_MODE} onChange={e => set('SAFE_TEST_MODE', e.target.checked)} />
+              <span className="track" />
+              <span style={{ fontWeight: 600, color: config.SAFE_TEST_MODE ? '#fcd34d' : '#5ed48c' }}>
+                {config.SAFE_TEST_MODE ? 'On — messages go to the test number' : 'Off — messages go to customers'}
+              </span>
+            </label>
           </div>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button
-              className={`premium-btn ${config.SAFE_TEST_MODE ? 'success' : ''}`}
-              style={{ padding: '0.5rem 1.5rem', background: config.SAFE_TEST_MODE ? 'var(--warning)' : '#21262d', boxShadow: 'none' }}
-              onClick={() => handleChange('SAFE_TEST_MODE', true)}
-            >True</button>
-            <button
-              className={`premium-btn ${!config.SAFE_TEST_MODE ? 'danger' : ''}`}
-              style={{ padding: '0.5rem 1.5rem', background: !config.SAFE_TEST_MODE ? 'var(--danger)' : '#21262d', boxShadow: 'none' }}
-              onClick={() => handleChange('SAFE_TEST_MODE', false)}
-            >False</button>
+          <div>
+            <label className="field-label">Test number (your own WhatsApp)</label>
+            <PhoneInput value={config.TEST_NUMBER} onChange={v => set('TEST_NUMBER', v)} placeholder="9876543210" />
           </div>
         </div>
+      </section>
 
-        <div>
-          <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Test Phone Number</label>
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.875rem', marginBottom: '0.75rem' }}>
-            With country code, no + or spaces (e.g. 9876543210).
+      <section className="glass-card settings-section">
+        <h3><UserRound size={18} color="#a5b0ff" /> Your details</h3>
+        <p className="sub">Shown as your signature at the end of every message.</p>
+        <div className="form-grid">
+          {([
+            ['ADVISOR_NAME', 'Name', 'N Shiva'],
+            ['ADVISOR_TITLE', 'Title', 'Senior Insurance Advisor'],
+            ['ADVISOR_COMPANY', 'Company line', 'LIC & Star Health Insurance'],
+          ] as const).map(([key, label, example]) => (
+            <div key={key}>
+              <label className="field-label">{label}</label>
+              <input className="input-field" value={config[key]} placeholder={`e.g. ${example}`} onChange={e => set(key, e.target.value)} />
+            </div>
+          ))}
+          <div>
+            <label className="field-label">Phone number</label>
+            <PhoneInput value={config.ADVISOR_PHONE} onChange={v => set('ADVISOR_PHONE', v)} />
           </div>
-          <input
-            className="input-field"
-            value={config.TEST_NUMBER}
-            onChange={e => handleChange('TEST_NUMBER', e.target.value)}
-          />
         </div>
-      </div>
+      </section>
 
-      {/* Section 3 */}
-      <h3 style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>📞 Advisor Details</h3>
-      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
-        Shown in the footer of every WhatsApp message sent to customers.
-      </p>
-      <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
-        <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Advisor Phone Number</label>
-        <input
-          className="input-field"
-          value={config.ADVISOR_PHONE}
-          onChange={e => handleChange('ADVISOR_PHONE', e.target.value)}
-        />
-      </div>
+      <section className="glass-card settings-section">
+        <h3><MessageSquareText size={18} color="#5ed48c" /> Messages</h3>
+        <p className="sub">
+          Click a field to put it where your cursor is — it's filled in for each customer. <b>*text*</b> shows in bold on WhatsApp.
+        </p>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: '1.25rem' }}>
+          {PLACEHOLDERS.map(ph => <button key={ph} type="button" className="chip" onClick={() => insert(ph)}>{`{${ph}}`}</button>)}
+        </div>
+        {template('WHATSAPP_MESSAGE', 'Renewal notice', 'Sent with the renewal notice PDF.')}
+        {template('REMINDER_MESSAGE', 'Reminder', 'Sent as text only, a few days before expiry.')}
+      </section>
 
-      {/* Message Templates */}
-      <h3 style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>💬 Message Templates</h3>
-      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
-        Placeholders available: {`{name}, {policy_no}, {expiry_date}, {premium}, {product_type}, {sum_insured}, {advisor_phone}`}
-      </p>
-      <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
-        <div style={{ marginBottom: '1.5rem' }}>
-          <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Renewal Notice Message</label>
-          <textarea className="input-field" rows={8} value={config.WHATSAPP_MESSAGE} onChange={e => handleChange('WHATSAPP_MESSAGE', e.target.value)} style={{ fontFamily: 'monospace', opacity: 0.8 }} />
+      <div className="save-bar">
+        <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.9rem' }}>
+          {status.type === 'success' && <><CheckCircle2 size={18} color="var(--success)" /> <span style={{ color: 'var(--success)' }}>{status.msg}</span></>}
+          {status.type === 'error' && <><AlertCircle size={18} color="var(--danger)" /> <span style={{ color: '#ff8a8d' }}>{status.msg}</span></>}
+          {!status.type && (dirty ? <span style={{ color: '#fcd34d' }}>● You have unsaved changes</span>
+                                  : <span style={{ color: '#8b929c' }}>{status.msg || 'All changes saved'}</span>)}
         </div>
-        <div>
-          <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Reminder Message</label>
-          <textarea className="input-field" rows={8} value={config.REMINDER_MESSAGE} onChange={e => handleChange('REMINDER_MESSAGE', e.target.value)} style={{ fontFamily: 'monospace', opacity: 0.8 }} />
-        </div>
-      </div>
-
-      {/* Save row */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {status.type === 'success' && <><CheckCircle2 color="var(--success)" /> <span style={{ color: 'var(--success)' }}>{status.msg}</span></>}
-          {status.type === 'error'   && <><AlertCircle color="var(--danger)" />   <span style={{ color: 'var(--danger)' }}>{status.msg}</span></>}
-        </div>
-        <button className="premium-btn" onClick={handleSave} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '1.1rem', padding: '0.8rem 2rem' }}>
-          <Save size={20} /> Save Settings
+        <button className="premium-btn" onClick={handleSave} disabled={!loaded}
+          style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0.7rem 1.6rem', fontWeight: 600 }}>
+          <Save size={18} /> Save Settings
         </button>
       </div>
-
     </motion.div>
   )
 }

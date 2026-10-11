@@ -50,10 +50,26 @@ export interface Status {
   // set while the portal login (OTP) or WhatsApp QR waits for a person
   attention: { screen: ScreenName, reason: string } | null
   screens: Record<ScreenName, boolean>   // is that server browser open right now?
-  user: string
+  advisor: { id: string, name: string }  // whose workspace this is
+  // last known login state, checked by the remote screen and by runs
+  connections: Record<ScreenName, { state: ConnectionState, checked_at: string, expires?: string }>
+  details_ready: boolean                 // name, phone and (in test mode) a test number are set
+  checking: boolean                      // the daily health check is running
+  health: Health                         // last health check ({} if never)
 }
 
+export type ConnectionState = 'linked' | 'unlinked' | 'logged_in' | 'logged_out' | 'not_setup' | 'unknown'
+
 export type ScreenName = 'portal' | 'whatsapp'
+
+export type HealthStatus = 'ok' | 'needs_login' | 'needs_link' | 'broken' | 'skipped'
+export interface Health {
+  at?: string
+  why?: string
+  overall?: 'ok' | 'attention' | 'broken'
+  parts?: Partial<Record<ScreenName, { status: HealthStatus, message: string }>>
+  snapshots?: string[]
+}
 
 export interface LogLine {
   id: number

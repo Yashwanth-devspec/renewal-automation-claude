@@ -15,19 +15,25 @@ import sys
 import time
 import urllib.request
 
-from config import PROFILES_DIR, CHROME_BINARY, HEADLESS
+from config import PROFILES_DIR, CHROME_BINARY, HEADLESS, DATA_DIR
 
-PORTS = {"portal": 9222, "whatsapp": 9223}
+DEFAULT_PORTS = {"portal": 9222, "whatsapp": 9223}
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
-def cdp_url(name: str) -> str:
-    return f"http://127.0.0.1:{PORTS[name]}"
+def port_for(name: str, port: int = 0) -> int:
+    """The DevTools port: given, else PORTAL_PORT / WHATSAPP_PORT (set per advisor
+    by the backend, so advisors' browsers never collide), else the default."""
+    return port or int(os.environ.get(f"{name.upper()}_PORT", DEFAULT_PORTS[name]))
 
 
-def is_running(name: str) -> bool:
+def cdp_url(name: str, port: int = 0) -> str:
+    return f"http://127.0.0.1:{port_for(name, port)}"
+
+
+def is_running(name: str, port: int = 0) -> bool:
     try:
-        with urllib.request.urlopen(f"{cdp_url(name)}/json/version", timeout=1):
+        with urllib.request.urlopen(f"{cdp_url(name, port)}/json/version", timeout=1):
             return True
     except Exception:
         return False
@@ -72,24 +78,51 @@ def profile_dir(name: str) -> str:
     return os.environ.get(f"{name.upper()}_PROFILE_DIR") or os.path.join(PROFILES_DIR, name)
 
 
-def stop(name: str):
-    """Close a Chrome left running on this job's port."""
-    subprocess.run(["pkill", "-f", f"remote-debugging-port={PORTS[name]}"], capture_output=True)
+def _close_gracefully(port: int) -> bool:
+    """Ask Chrome to quit normally (like Cmd+Q) so it saves cookies — a fresh
+    portal/WhatsApp login must survive. Returns True once Chrome has exited."""
+    try:
+        import json as _json
+        from websockets.sync.client import connect
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as r:
+            ws_url = _json.loads(r.read())["webSocketDebuggerUrl"]
+        with connect(ws_url, open_timeout=3) as ws:
+            ws.send(_json.dumps({"id": 1, "method": "Browser.close"}))
+    except Exception:
+        pass
+    for _ in range(40):              # up to ~10 s to write everything and exit
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=0.5):
+                pass
+        except Exception:
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def stop(name: str, port: int = 0):
+    """Close the Chrome on this job's port — gracefully first, force-quit only if it hangs."""
+    port = port_for(name, port)
+    if not is_running(name, port) or _close_gracefully(port):
+        return
+    subprocess.run(["pkill", "-f", f"remote-debugging-port={port} "], capture_output=True)
+    subprocess.run(["pkill", "-f", f"remote-debugging-port={port}$"], capture_output=True)
     for _ in range(20):
-        if not is_running(name):
+        if not is_running(name, port):
             return
         time.sleep(0.25)
 
 
-def launch(name: str) -> subprocess.Popen:
+def launch(name: str, port: int = 0, profile: str = "") -> subprocess.Popen:
     """Start Chrome for 'portal' or 'whatsapp' with its saved profile; returns once it answers."""
-    stop(name)
-    profile = profile_dir(name)
+    port = port_for(name, port)
+    stop(name, port)
+    profile = profile or profile_dir(name)
     os.makedirs(profile, exist_ok=True)
     binary = find_chrome()
     args = [
         binary,
-        f"--remote-debugging-port={PORTS[name]}",
+        f"--remote-debugging-port={port}",
         f"--user-data-dir={profile}",
         "--no-first-run",
         "--no-default-browser-check",
@@ -106,9 +139,36 @@ def launch(name: str) -> subprocess.Popen:
             args += ["--no-sandbox"]                 # Chrome's sandbox can't run as root
     proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(80):
-        if is_running(name):
+        if is_running(name, port):
             return proc
         if proc.poll() is not None:
             break
         time.sleep(0.25)
     raise RuntimeError(f"Chrome for {name} did not start ({binary})")
+
+
+# ── Failure snapshots ─────────────────────────────────────────────────────────
+SNAPSHOT_DIR = os.path.join(DATA_DIR, "snapshots")
+KEEP_SNAPSHOTS = 30
+
+
+def save_snapshot(page, label: str) -> str:
+    """
+    Save what the browser showed when something failed — a screenshot and the
+    page's HTML — so a site change can be diagnosed without reproducing it.
+    Kept in DATA_DIR/snapshots (newest 30). Never raises. Returns the base name.
+    """
+    try:
+        os.makedirs(SNAPSHOT_DIR, exist_ok=True)
+        name = f"{time.strftime('%Y-%m-%d_%H%M%S')}_{re.sub(r'[^a-z0-9]+', '-', label.lower()).strip('-')}"
+        page.screenshot(path=os.path.join(SNAPSHOT_DIR, name + ".png"), timeout=10_000)
+        with open(os.path.join(SNAPSHOT_DIR, name + ".html"), "w", encoding="utf-8") as f:
+            f.write(f"<!-- {page.url} -->\n" + page.content())
+        files = sorted(os.listdir(SNAPSHOT_DIR))
+        for old in files[:max(0, len(files) - 2 * KEEP_SNAPSHOTS)]:
+            os.remove(os.path.join(SNAPSHOT_DIR, old))
+        print(f"  📸 Saved a snapshot of the page: {name}", flush=True)
+        return name
+    except Exception:
+        return ""
+

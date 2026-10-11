@@ -1,53 +1,66 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
-import { RefreshCw, FileDown, FileSpreadsheet } from 'lucide-react'
+import { FileDown, FileSpreadsheet, Search } from 'lucide-react'
 import { apiFetch, downloadCsv, downloadPdfs } from '../utils/api'
 import { useBackend } from '../utils/backendState'
+import { describeScrapedAt } from '../utils/format'
+
+type Row = Record<string, string>
+
+/** One clear WhatsApp status per customer, from what phase 2 wrote in the CSV. */
+function sendState(r: Row): { text: string, cls: string, title?: string } {
+  const st = (r.send_status || '').trim()
+  if (st === 'Sent') return { text: `Sent${r.sent_at ? ' · ' + r.sent_at.split(' ')[1] : ''}`, cls: 'badge-green', title: r.sent_at }
+  if (st.startsWith('Failed')) return { text: 'Failed', cls: 'badge-red', title: st }
+  if (st) return { text: st.split(':')[0].replace(' in review', ''), cls: 'badge-amber', title: st }   // Not on WhatsApp, No mobile, PDF missing, Excluded…
+  if ((r.notice_sent || r.reminder_sent || '').toLowerCase() === 'no') return { text: 'Waiting', cls: 'badge-grey' }
+  return { text: '—', cls: '' }
+}
 
 export default function DataTable() {
-  const [rows, setRows] = useState<any[]>([])
+  const [rows, setRows] = useState<Row[]>([])
   const [error, setError] = useState('')
-  const csvVersion = useBackend().status?.csv.version
-
-  const fetchCSV = async () => {
-    try {
-      const res = await apiFetch('/api/csv')
-      const data = await res.json()
-      setRows(data.rows)
-    } catch (e) {}
-  }
+  const [query, setQuery] = useState('')
+  const status = useBackend().status
+  const csv = status?.csv
 
   // Live: re-read whenever renewals.csv changes (fills in during a scrape)
   useEffect(() => {
-    fetchCSV()
-  }, [csvVersion])
+    apiFetch('/api/csv').then(r => r.json()).then(d => setRows(d.rows || [])).catch(() => {})
+  }, [csv?.version])
 
   // Files live on the server — these download them to this computer's Downloads folder
   const download = (fn: () => Promise<void>) => async () => {
     setError('')
-    try {
-      await fn()
-    } catch (e: any) {
-      setError(e.message || 'Download failed')
-    }
+    try { await fn() } catch (e: any) { setError(e.message || 'Download failed') }
   }
+
+  const q = query.trim().toLowerCase()
+  const shown = q ? rows.filter(r => [r.name, r.policy_no, r.mobile].some(v => (v || '').toLowerCase().includes(q))) : rows
+  const grace = rows.some(r => r.grace_expiry)
+  const hasDob = rows.some(r => r.dob)
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-        <div style={{ color: 'var(--text-muted)' }}>
-          {rows.length} customer{rows.length !== 1 && 's'} in renewals.csv
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
+        <div>
+          <div style={{ fontWeight: 600, fontSize: '1.05rem' }}>
+            {rows.length} customer{rows.length !== 1 && 's'}
+            {csv?.run_label && rows.length > 0 && <span className="badge badge-grey" style={{ marginLeft: 10 }}>{csv.run_label} list</span>}
+          </div>
+          {csv?.scraped_at && rows.length > 0 && (
+            <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: 3 }}>
+              Scraped {describeScrapedAt(csv.scraped_at).label} · {csv.sent} sent · {csv.pending} waiting · updates live
+            </div>
+          )}
         </div>
-        <div style={{ display: 'flex', gap: '1rem' }}>
-          <button className="outline-btn" onClick={download(downloadPdfs)} disabled={!rows.length} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
-            <FileDown size={16} /> PDFs (zip)
-          </button>
-          <button className="outline-btn" onClick={download(downloadCsv)} disabled={!rows.length} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
-            <FileSpreadsheet size={16} /> Download CSV
-          </button>
-          <button className="premium-btn" onClick={fetchCSV} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 1rem', fontSize: '0.85rem' }}>
-            <RefreshCw size={16} /> Refresh
-          </button>
+        <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flex: '1 1 520px', justifyContent: 'flex-end' }}>
+          <div className="search-box">
+            <Search size={16} />
+            <input className="input-field" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search name, policy or mobile" />
+          </div>
+          <button className="outline-btn btn-sm" onClick={download(downloadPdfs)} disabled={!rows.length}><FileDown size={16} /> PDFs (zip)</button>
+          <button className="outline-btn btn-sm" onClick={download(downloadCsv)} disabled={!rows.length}><FileSpreadsheet size={16} /> Download CSV</button>
         </div>
       </div>
 
@@ -58,53 +71,44 @@ export default function DataTable() {
         </div>
       )}
 
-      <div className="glass-card" style={{ overflowX: 'auto', borderRadius: '12px', border: '1px solid var(--card-border)' }}>
-        <table>
+      <div className="glass-card" style={{ overflowX: 'auto', borderRadius: '12px' }}>
+        <table className="compact-table">
           <thead>
             <tr>
+              <th style={{ width: 48 }}>#</th>
               <th>Name</th>
               <th>Policy No.</th>
-              <th>Expiry Date</th>
+              <th>Expiry</th>
+              {grace && <th>Grace until</th>}
               <th>Mobile</th>
               <th>Premium</th>
-              <th>Notice</th>
-              <th>Reminder</th>
-              <th>Status</th>
+              <th>Product</th>
+              {hasDob && <th>DOB</th>}
+              <th>WhatsApp</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((row, i) => (
-              <tr key={i}>
-                <td>{row.name}</td>
-                <td>{row.policy_no}</td>
-                <td>{row.expiry_date}</td>
-                <td>{row.mobile}</td>
-                <td>{row.premium}</td>
-                <td>
-                  <span style={{ 
-                    background: row.notice_sent?.toLowerCase() === 'yes' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(255,255,255,0.05)', 
-                    color: row.notice_sent?.toLowerCase() === 'yes' ? '#10b981' : 'var(--text-muted)',
-                    padding: '4px 8px', borderRadius: '4px', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase'
-                  }}>
-                    {row.notice_sent || '—'}
-                  </span>
-                </td>
-                <td>
-                  <span style={{ 
-                    background: row.reminder_sent?.toLowerCase() === 'yes' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(255,255,255,0.05)', 
-                    color: row.reminder_sent?.toLowerCase() === 'yes' ? '#10b981' : 'var(--text-muted)',
-                    padding: '4px 8px', borderRadius: '4px', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase'
-                  }}>
-                    {row.reminder_sent || '—'}
-                  </span>
-                </td>
-                <td style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{row.send_status || '—'}</td>
-              </tr>
-            ))}
-            {rows.length === 0 && (
+            {shown.map((r, i) => {
+              const s = sendState(r)
+              return (
+                <tr key={r.policy_no || i}>
+                  <td style={{ color: '#6b7280' }}>{i + 1}</td>
+                  <td className="nowrap" style={{ fontWeight: 500 }}>{r.name}</td>
+                  <td className="nowrap" style={{ fontFamily: 'JetBrains Mono, Menlo, monospace', fontSize: '0.82rem', color: 'var(--text-muted)' }}>{r.policy_no}</td>
+                  <td className="nowrap">{r.expiry_date}</td>
+                  {grace && <td className="nowrap">{r.grace_expiry || '—'}</td>}
+                  <td className="nowrap">{r.mobile || <span style={{ color: '#f59e0b' }}>missing</span>}</td>
+                  <td className="nowrap">{r.premium ? `₹${r.premium}` : '—'}</td>
+                  <td style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{r.product_type}</td>
+                  {hasDob && <td className="nowrap">{r.dob || '—'}</td>}
+                  <td className="nowrap">{s.cls ? <span className={`badge ${s.cls}`} title={s.title}>{s.text}</span> : '—'}</td>
+                </tr>
+              )
+            })}
+            {shown.length === 0 && (
               <tr>
-                <td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '3rem 1rem' }}>
-                  No data found. Run Step 1 first.
+                <td colSpan={10} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '3rem 1rem' }}>
+                  {rows.length ? `No customer matches “${query}”.` : 'No customers yet — start a run from the Dashboard.'}
                 </td>
               </tr>
             )}

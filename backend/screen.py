@@ -75,15 +75,39 @@ def _key_events(ch: str):
             ("Input.dispatchKeyEvent", {**base, "type": "keyUp"})]
 
 
-async def type_text(port: int, text: str):
+# Make sure keystrokes have somewhere to go: keep the focused box if there is
+# one, else focus the first visible empty box (then the first visible box).
+# Returns a short name for the box, or '' when the page has none.
+_FOCUS_JS = """(() => {
+  const editable = el => el && (el.isContentEditable ||
+      (['INPUT', 'TEXTAREA'].includes(el.tagName) && !['hidden', 'checkbox', 'radio', 'button', 'submit'].includes(el.type)));
+  const label = el => (el.getAttribute('aria-label') || el.placeholder || el.name || el.id || 'text box').trim();
+  let el = document.activeElement;
+  if (!editable(el) || el.disabled) {
+    const boxes = [...document.querySelectorAll('input, textarea, [contenteditable="true"]')]
+      .filter(b => editable(b) && !b.disabled && !b.readOnly && b.offsetParent !== null);
+    el = boxes.find(b => !(b.value || b.textContent)) || boxes[0];
+    if (!el) return '';
+    el.focus();
+  }
+  return label(el);
+})()"""
+
+
+async def type_text(port: int, text: str) -> str:
     """
     Type text one key at a time. Forms that react to each keystroke — like the
     portal's OTP, six boxes that jump to the next box per digit — fill in
     correctly; inserting the whole text at once only filled the first box.
+    Returns the name of the box typed into ('' if the page has no box).
     """
+    target = await evaluate(port, _FOCUS_JS)
+    if not target:
+        return ""
     for ch in text:
         await _cdp(port, *_key_events(ch))
         await asyncio.sleep(0.08)   # give the page time to move focus to the next box
+    return target
 
 
 async def press_key(port: int, key: str):
@@ -100,3 +124,12 @@ async def navigate(port: int, url: str):
 async def current_url(port: int) -> str:
     [res] = await _cdp(port, ("Runtime.evaluate", {"expression": "location.href", "returnByValue": True}))
     return res.get("result", {}).get("value", "")
+
+
+async def evaluate(port: int, expression: str):
+    [res] = await _cdp(port, ("Runtime.evaluate", {"expression": expression, "returnByValue": True}))
+    return res.get("result", {}).get("value")
+
+
+# What the page shows → connection state (checked when the remote screen refreshes)
+from sites import WHATSAPP_STATE_JS, PORTAL_STATE_JS  # noqa: E402,F401

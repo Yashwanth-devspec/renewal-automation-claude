@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { X, Monitor, CornerDownLeft, Delete, ArrowRightToLine, Send } from 'lucide-react'
 import { apiFetch } from '../utils/api'
-import type { ScreenName } from '../utils/backendState'
+import { useBackend, type ScreenName } from '../utils/backendState'
 
 const TITLES: Record<ScreenName, string> = {
   portal: 'Star Health portal',
   whatsapp: 'WhatsApp',
 }
 const HINTS: Record<ScreenName, string> = {
-  portal: 'Click the User ID box, type your user ID below and press Continue. Then type the OTP from your mail or phone and the security answer the same way. Once the portal’s home page shows, the login is saved.',
+  portal: '① Type your User ID in the box at the bottom and press Type it, then Enter (Continue).  ② Type the OTP from your mail or phone the same way, then Enter.  ③ Answer the security question the same way. Text goes into the empty box on the page — to type somewhere else, click that box in the picture first.',
   whatsapp: 'On your phone: WhatsApp → Settings → Linked devices → Link a device, then point the camera at the QR code below. When your chats appear, WhatsApp is linked.',
 }
 
@@ -29,7 +29,11 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
   const [error, setError] = useState('')
   const [opening, setOpening] = useState(true)
   const [text, setText] = useState('')
+  const [typed, setTyped] = useState<{ ok: boolean, msg: string } | null>(null)   // feedback after "Type it"
   const imgRef = useRef<HTMLImageElement>(null)
+  // Server notices when the chats appear / the portal home page loads
+  const state = useBackend().status?.connections?.[name]?.state
+  const done = state === 'linked' || state === 'logged_in'
 
   // Open the browser (no-op if a run already has it), then refresh the picture ~1×/s
   useEffect(() => {
@@ -80,8 +84,15 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
 
   const sendText = async () => {
     if (!text) return
-    await post('type', { text })
-    setText('')
+    try {
+      const res = await apiFetch(`/api/screen/${name}/type`, { method: 'POST', body: JSON.stringify({ text }) })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Could not type that')
+      setTyped({ ok: true, msg: `Typed into “${data.typed_into}” — check the picture, then press Enter or click the button on the page.` })
+      setText('')
+    } catch (e: any) {
+      setTyped({ ok: false, msg: e.message || 'Could not reach the server' })
+    }
   }
 
   const close = async () => {
@@ -110,6 +121,15 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
           <button onClick={close} style={{ background: 'none', border: 'none', color: '#b5bac1', cursor: 'pointer' }}><X size={22} /></button>
         </div>
 
+        {done && (
+          <div className="banner banner-ok" style={{ borderRadius: 0, borderLeft: 0, borderRight: 0 }}>
+            <div className="grow"><div className="title">
+              {name === 'whatsapp' ? '✅ WhatsApp is linked — this is remembered. You can press Done.'
+                                   : '✅ Logged in to Star Health — saved for about a week. You can press Done.'}
+            </div></div>
+          </div>
+        )}
+
         <div style={{ flex: 1, overflow: 'auto', background: '#111218', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 300 }}>
           {src ? (
             <img ref={imgRef} src={src} onClick={handleClick} alt={`${TITLES[name]} screen`}
@@ -124,7 +144,8 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
         <div style={{ padding: '0.9rem 1.25rem', borderTop: '1px solid #3f4147', background: '#2b2d31', display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
           {interactive ? (
             <>
-              <input className="input-field" style={{ flex: '1 1 220px' }} value={text} placeholder="Type here — user ID, OTP, answer…"
+              <input className="input-field" style={{ flex: '1 1 220px' }} value={text} autoFocus
+                placeholder={name === 'portal' ? 'Type your User ID / OTP / answer here, then Type it' : 'Type here, then Type it'}
                 onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') sendText() }} />
               <button className="premium-btn btn-sm" onClick={sendText} disabled={!text} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Send size={15} /> Type it
@@ -137,6 +158,11 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
             <span className="badge badge-blue"><span className="dot pulse" /> Watching live · watch only</span>
           )}
           {error && src && <span style={{ color: '#f59e0b', fontSize: '0.82rem' }}>{error}</span>}
+          {interactive && typed && (
+            <div style={{ flexBasis: '100%', fontSize: '0.84rem', color: typed.ok ? '#5ed48c' : '#ff8a8d' }}>
+              {typed.ok ? '✓ ' : '⚠ '}{typed.msg}
+            </div>
+          )}
           <button className="outline-btn btn-sm" style={{ marginLeft: 'auto' }} onClick={close}>Done</button>
         </div>
       </div>

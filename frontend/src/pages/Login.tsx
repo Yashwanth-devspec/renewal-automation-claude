@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Star, LogIn, AlertCircle } from 'lucide-react'
+import { Star, LogIn, AlertCircle, Eye, EyeOff } from 'lucide-react'
 import { apiFetch } from '../utils/api'
 
 interface LoginProps {
@@ -7,15 +7,16 @@ interface LoginProps {
 }
 
 export default function Login({ onLogin }: LoginProps) {
-  const [name, setName]         = useState('')
+  const [loginId, setLoginId]   = useState('')
   const [password, setPassword] = useState('')
+  const [showPw, setShowPw]     = useState(false)
   const [loading, setLoading]   = useState(false)
   const [error, setError]       = useState('')
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!name.trim() || !password.trim()) {
-      setError('Please enter your name and password.')
+    if (!loginId.trim() || !password) {
+      setError('Please enter your login ID and password.')
       return
     }
     setLoading(true)
@@ -23,11 +24,11 @@ export default function Login({ onLogin }: LoginProps) {
     try {
       const res  = await apiFetch('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ username: name.trim(), password }),
+        body: JSON.stringify({ username: loginId.trim(), password }),
       })
       const data = await res.json()
       if (!res.ok) {
-        setError(data.detail || 'Wrong name or password')
+        setError(data.detail || 'Wrong login ID or password')
         return
       }
       onLogin()   // the server set a login cookie (stays valid for 30 days)
@@ -39,170 +40,66 @@ export default function Login({ onLogin }: LoginProps) {
   }
 
   return (
-    <div style={{
-      minHeight: '100vh',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      background: 'var(--bg-main)',
-      padding: '1.5rem',
-    }}>
-      <div style={{
-        width: '100%',
-        maxWidth: '420px',
-      }}>
-        {/* Logo */}
-        <div style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          marginBottom: '2.5rem',
-          gap: '12px',
-        }}>
+    // width: 100% — #root is a flex row, so without it this page hugs the left edge
+    <div className="login-page">
+      <div style={{ width: '100%', maxWidth: '400px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: '2rem', gap: '12px' }}>
           <div style={{
-            background: 'linear-gradient(135deg, #f59e0b22, #f59e0b44)',
-            border: '1px solid #f59e0b44',
-            borderRadius: '16px',
-            padding: '16px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
+            background: 'linear-gradient(135deg, #f59e0b22, #f59e0b44)', border: '1px solid #f59e0b44',
+            borderRadius: '16px', padding: '14px', display: 'flex',
           }}>
-            <Star color="#f59e0b" size={40} fill="#f59e0b" />
+            <Star color="#f59e0b" size={36} fill="#f59e0b" />
           </div>
           <div style={{ textAlign: 'center' }}>
-            <h1 style={{ fontSize: '1.5rem', fontWeight: 700, color: '#f2f3f5', margin: 0 }}>
-              Star Health
-            </h1>
-            <p style={{ color: '#b5bac1', fontSize: '0.9rem', margin: '4px 0 0' }}>
-              Renewal Automation
-            </p>
+            <h1 style={{ fontSize: '1.5rem', fontWeight: 700, color: '#f2f3f5' }}>Star Health</h1>
+            <p style={{ color: '#b5bac1', fontSize: '0.9rem', marginTop: 4 }}>Renewal Automation</p>
           </div>
         </div>
 
-        {/* Card */}
-        <div className="glass-card" style={{ padding: '2rem' }}>
-          <h2 style={{ fontSize: '1.15rem', fontWeight: 600, color: '#f2f3f5', marginBottom: '1.75rem' }}>
-            Sign in to your account
-          </h2>
+        <div className="glass-card" style={{ padding: '2rem', borderRadius: 12 }}>
+          <h2 style={{ fontSize: '1.15rem', fontWeight: 600, color: '#f2f3f5', marginBottom: '0.35rem' }}>Sign in</h2>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1.5rem' }}>
+            Use the login ID and password you were given.
+          </p>
 
           <form onSubmit={handleSubmit}>
-            <div style={{ marginBottom: '1.25rem' }}>
-              <label style={{
-                display: 'block',
-                fontSize: '0.875rem',
-                fontWeight: 500,
-                color: '#b5bac1',
-                marginBottom: '0.5rem',
-              }}>
-                Name
-              </label>
-              <input
-                id="login-name"
-                type="text"
-                className="input-field"
-                value={name}
-                onChange={e => setName(e.target.value)}
-                placeholder="shiva"
-                autoComplete="username"
-                autoFocus
-                disabled={loading}
-                style={{ width: '100%', boxSizing: 'border-box' }}
-              />
-            </div>
+            <label className="field-label" htmlFor="login-name">Login ID</label>
+            <input id="login-name" type="text" className="input-field" value={loginId}
+              onChange={e => setLoginId(e.target.value)} placeholder="e.g. shiva"
+              autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus disabled={loading}
+              style={{ marginBottom: '1.1rem' }} />
 
-            <div style={{ marginBottom: '1.75rem' }}>
-              <label style={{
-                display: 'block',
-                fontSize: '0.875rem',
-                fontWeight: 500,
-                color: '#b5bac1',
-                marginBottom: '0.5rem',
-              }}>
-                Password
-              </label>
-              <input
-                id="login-password"
-                type="password"
-                className="input-field"
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                placeholder="••••••••"
-                autoComplete="current-password"
-                disabled={loading}
-                style={{ width: '100%', boxSizing: 'border-box' }}
-              />
+            <label className="field-label" htmlFor="login-password">Password</label>
+            <div style={{ position: 'relative', marginBottom: '1.5rem' }}>
+              <input id="login-password" type={showPw ? 'text' : 'password'} className="input-field" value={password}
+                onChange={e => setPassword(e.target.value)} autoComplete="current-password" disabled={loading}
+                style={{ paddingRight: '2.75rem' }} />
+              <button type="button" onClick={() => setShowPw(v => !v)} aria-label={showPw ? 'Hide password' : 'Show password'}
+                style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', background: 'none',
+                         border: 'none', color: '#b5bac1', cursor: 'pointer', padding: 6, display: 'flex' }}>
+                {showPw ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
             </div>
 
             {error && (
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                background: 'rgba(218,55,60,0.1)',
-                border: '1px solid rgba(218,55,60,0.3)',
-                borderRadius: '8px',
-                padding: '0.75rem 1rem',
-                marginBottom: '1.25rem',
-                color: '#da373c',
-                fontSize: '0.875rem',
-              }}>
-                <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                {error}
+              <div className="banner banner-err" style={{ padding: '0.7rem 0.9rem', marginBottom: '1.25rem', gap: 8 }}>
+                <AlertCircle size={16} color="#ff8a8d" style={{ flexShrink: 0 }} />
+                <span style={{ fontSize: '0.875rem', color: '#ff8a8d' }}>{error}</span>
               </div>
             )}
 
-            <button
-              id="login-submit"
-              type="submit"
-              disabled={loading}
-              style={{
-                width: '100%',
-                padding: '0.8rem',
-                background: loading ? '#4f5562' : 'linear-gradient(135deg, #5865f2, #4752c4)',
-                color: 'white',
-                border: 'none',
-                borderRadius: '8px',
-                fontSize: '0.95rem',
-                fontWeight: 600,
-                cursor: loading ? 'not-allowed' : 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                transition: 'opacity 0.2s',
-                opacity: loading ? 0.7 : 1,
-              }}
-            >
-              {loading ? (
-                <>
-                  <div style={{
-                    width: 16, height: 16,
-                    border: '2px solid rgba(255,255,255,0.3)',
-                    borderTopColor: 'white',
-                    borderRadius: '50%',
-                    animation: 'spin 0.7s linear infinite',
-                  }} />
-                  Signing in…
-                </>
-              ) : (
-                <>
-                  <LogIn size={16} />
-                  Sign in
-                </>
-              )}
+            <button id="login-submit" type="submit" disabled={loading} className="premium-btn"
+              style={{ width: '100%', padding: '0.8rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontWeight: 600 }}>
+              {loading ? <><div className="spinner" style={{ width: 16, height: 16, borderTopColor: '#fff' }} /> Signing in…</>
+                       : <><LogIn size={17} /> Sign in</>}
             </button>
           </form>
         </div>
 
-        <p style={{ textAlign: 'center', color: '#4f545c', fontSize: '0.8rem', marginTop: '1.5rem' }}>
-          Star Health Renewal Automation · Agent Portal
+        <p style={{ textAlign: 'center', color: '#6b7280', fontSize: '0.8rem', marginTop: '1.25rem' }}>
+          You stay signed in on this computer for 30 days.
         </p>
       </div>
-
-      <style>{`
-        @keyframes spin { to { transform: rotate(360deg); } }
-      `}</style>
     </div>
   )
 }

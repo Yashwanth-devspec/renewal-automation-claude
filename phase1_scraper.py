@@ -36,10 +36,15 @@ import pandas as pd
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 
 from config import (
-    STARHEALTH_URL,
     DOWNLOADS_DIR, CSV_PATH, STOP_FLAG,
 )
 import browser as chrome  # shared Chrome launcher (browser.py)
+from sites import (  # everything specific to the portal's pages — the one file to update when it changes
+    PORTAL_URL, PORTAL_RENEWAL_PATH, PORTAL_LOGIN_HINTS, PORTAL_TOKEN_COOKIE,
+    CARD_POLICY_LABEL, CARD_EXPIRY_LABEL, CARD_PREMIUM_LABEL, CARD_GRACE_LABEL, CARD_SUM_INSURED_LABEL,
+    TAB_UPCOMING, TAB_GRACE, MENU_CALL, MENU_DOWNLOAD_NOTICE, MENU_VIEW_INSURED,
+    FILTER_EXPIRY_IN, FILTER_CUSTOM_DATE,
+)
 
 
 # Let the backend's terminate() unwind through `finally` so Chrome is closed.
@@ -228,7 +233,7 @@ def run_scraper() -> bool:
         import traceback; traceback.print_exc()
     finally:
         try:
-            chrome_proc.terminate()
+            chrome.stop("portal")   # graceful quit, so the login is saved
             time.sleep(2)  # Give Chrome time to fully exit before Phase 2 starts
         except Exception:
             pass
@@ -268,54 +273,58 @@ def _run_with_playwright(chrome_proc, df: pd.DataFrame):
 
         log(f"Current URL: {page.url} | Title: {page.title()}")
 
-        # ── Navigate to portal ──────────────────────────────────
-        log(f"Navigating to {STARHEALTH_URL} …")
-        page.goto(STARHEALTH_URL, wait_until="domcontentloaded", timeout=60_000)
+        try:
+            # ── Navigate to portal ──────────────────────────────────
+            log(f"Navigating to {PORTAL_URL} …")
+            page.goto(PORTAL_URL, wait_until="domcontentloaded", timeout=60_000)
 
-        # Wait for page to settle (React SPA needs time after DOMContentLoaded)
-        _wait_for_page_ready(page, timeout_ms=20_000)
+            # Wait for page to settle (React SPA needs time after DOMContentLoaded)
+            _wait_for_page_ready(page, timeout_ms=20_000)
 
-        log(f"After navigation — URL: {page.url} | Title: {page.title()}")
+            log(f"After navigation — URL: {page.url} | Title: {page.title()}")
 
-        # ── Login check ─────────────────────────────────────────
-        if _is_login_page(page):
-            log("")
-            log("=" * 60)
-            log("  ACTION REQUIRED — Please log in to Star Health portal.")
-            log("  Open the portal login screen in the dashboard and sign in (user ID, OTP, security question).")
-            log("=" * 60)
-            log("Waiting up to 10 minutes for login to complete…")
-            try:
-                # Wait until we're off the login page
-                page.wait_for_function(
-                    """() => {
-                        const t = document.title.toLowerCase();
-                        const u = window.location.href.toLowerCase();
-                        return (
-                            !t.includes('login') &&
-                            !t.includes('sso') &&
-                            !t.includes('sign in') &&
-                            !u.includes('login') &&
-                            !u.includes('sso')
-                        );
-                    }""",
-                    timeout=600_000
-                )
-                time.sleep(3)
-                log("✅ Login detected. Continuing…")
-            except PWTimeout:
-                raise RuntimeError("Timed out waiting for the portal login (10 minutes)")
+            # ── Login check ─────────────────────────────────────────
+            if _is_login_page(page):
+                log("")
+                log("=" * 60)
+                log("  ACTION REQUIRED — Please log in to Star Health portal.")
+                log("  Open the portal login screen in the dashboard and sign in (user ID, OTP, security question).")
+                log("=" * 60)
+                log("Waiting up to 10 minutes for login to complete…")
+                try:
+                    # Wait until we're off the login page
+                    page.wait_for_function(
+                        """() => {
+                            const t = document.title.toLowerCase();
+                            const u = window.location.href.toLowerCase();
+                            return (
+                                !t.includes('login') &&
+                                !t.includes('sso') &&
+                                !t.includes('sign in') &&
+                                !u.includes('login') &&
+                                !u.includes('sso')
+                            );
+                        }""",
+                        timeout=600_000
+                    )
+                    time.sleep(3)
+                    log("✅ Login detected. Continuing…")
+                except PWTimeout:
+                    raise RuntimeError("Timed out waiting for the portal login (10 minutes)")
 
-        # ── Navigate to Renewals with next-month filter ────────────
-        log("Navigating to Renewals page…")
-        _navigate_to_renewals(page)
+            # ── Navigate to Renewals with next-month filter ────────────
+            log("Navigating to Renewals page…")
+            _navigate_to_renewals(page)
 
-        # ── Scrape + process all cards in one pass ─────────────────
-        # IMPORTANT: We process each card while it's visible in the DOM.
-        # The portal uses virtual scroll — cards get unmounted when scrolled away.
-        # So we cannot scrape first, then click — we must do both in-place.
-        log("Starting card processing (scrape + mobile + PDF for each card)…")
-        df = _process_all_cards(page, ctx, df)
+            # ── Scrape + process all cards in one pass ─────────────────
+            # IMPORTANT: We process each card while it's visible in the DOM.
+            # The portal uses virtual scroll — cards get unmounted when scrolled away.
+            # So we cannot scrape first, then click — we must do both in-place.
+            log("Starting card processing (scrape + mobile + PDF for each card)…")
+            df = _process_all_cards(page, ctx, df)
+        except Exception:
+            chrome.save_snapshot(page, "scrape failed")   # what the portal showed when it failed
+            raise
 
         browser.close()
 
@@ -350,6 +359,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
     seen_ids        = set()
     total_processed = 0
     no_new_streak   = 0
+    pdf_snapshot_taken = False
     MAX_TEST_CARDS  = 9999
     stopped         = False
 
@@ -430,6 +440,9 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                         except Exception:
                             pass
                 if not card_data["pdf_path"]:
+                    if not pdf_snapshot_taken:   # one snapshot per run is enough to see what changed
+                        chrome.save_snapshot(page, "renewal notice download failed")
+                        pdf_snapshot_taken = True
                     # Keep scraping the rest; phase 2 won't message this customer.
                     card_data["send_status"] = "PDF failed"
                     log(f"  ❌  No PDF for {policy_no} — marked 'PDF failed', continuing.")
@@ -473,7 +486,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
         # Scroll down to load more cards
         try:
             # Hover over the last card so mouse wheel events target the correct scroll container
-            page.locator("text='Policy Number'").last.hover()
+            page.locator(f"text='{CARD_POLICY_LABEL}'").last.hover()
             page.mouse.wheel(delta_x=0, delta_y=1500)
             time.sleep(1)
             page.mouse.wheel(delta_x=0, delta_y=1500)
@@ -499,14 +512,14 @@ def _get_visible_policy_numbers(page) -> List[str]:
     Uses the 'Policy Number' label text node as anchor.
     """
     return page.evaluate("""
-    () => {
+    (label) => {
         const results = [];
-        // Find all elements whose ONLY text content is 'Policy Number'
+        // Find all elements whose ONLY text content is the policy label ('Policy Number')
         const all = document.querySelectorAll('*');
         for (const el of all) {
             if (!el.offsetParent) continue;     // not visible
             const text = (el.textContent || '').trim();
-            if (text !== 'Policy Number') continue;  // exact match only
+            if (text !== label) continue;  // exact match only
             if (el.children.length > 0) continue;    // must be a leaf text node
 
             // Walk up to find a sibling or nearby element with the 16-digit number
@@ -525,7 +538,7 @@ def _get_visible_policy_numbers(page) -> List[str]:
         // Deduplicate
         return [...new Set(results)];
     }
-    """)
+    """, CARD_POLICY_LABEL)
 
 
 def _extract_single_card(page, policy_no: str) -> Optional[dict]:
@@ -553,7 +566,7 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
         for (let i = 0; i < 10; i++) {{
             if (!card) break;
             const t = card.innerText || '';
-            if (t.includes('Expiry Date') && t.includes('Total Premium')) break;
+            if (t.includes('{CARD_EXPIRY_LABEL}') && t.includes('{CARD_PREMIUM_LABEL}')) break;
             card = card.parentElement;
         }}
         if (!card) return null;
@@ -604,21 +617,21 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
         }}
 
         // Extract expiry date
-        const expMatch = cardText.match(/Expiry Date\\s*\\n?\\s*(\\d{{1,2}}[-/]\\d{{1,2}}[-/]\\d{{4}})/);
+        const expMatch = cardText.match(/{CARD_EXPIRY_LABEL}\\s*\\n?\\s*(\\d{{1,2}}[-/]\\d{{1,2}}[-/]\\d{{4}})/);
         const expiry = expMatch ? expMatch[1] : '';
 
         // Extract grace expiry (visible on Grace tab cards as "Grace Expiry")
-        const graceMatch = cardText.match(/Grace Expiry\\s*\\n?\\s*(\\d{{1,2}}[-/]\\d{{1,2}}[-/]\\d{{4}})/);
+        const graceMatch = cardText.match(/{CARD_GRACE_LABEL}\\s*\\n?\\s*(\\d{{1,2}}[-/]\\d{{1,2}}[-/]\\d{{4}})/);
         const graceExpiry = graceMatch ? graceMatch[1] : '';
 
         // Extract premium — capture digits+commas only, strip ₹ and paise
-        const premMatch = cardText.match(/Total Premium\\s*\\n?\\s*₹([\\d,]+)(?:\\.\\d+)?/);
+        const premMatch = cardText.match(/{CARD_PREMIUM_LABEL}\\s*\\n?\\s*₹([\\d,]+)(?:\\.\\d+)?/);
         const premium = premMatch ? premMatch[1] : '';
 
         // Extract sum insured
         let sumInsuredRaw = '';
         for (let i = 0; i < lines.length; i++) {{
-            if (lines[i].toLowerCase() === 'sum insured') {{
+            if (lines[i].toLowerCase() === '{CARD_SUM_INSURED_LABEL.lower()}') {{
                 for (let j = i + 1; j < lines.length && j < i + 4; j++) {{
                     const l = lines[j].trim();
                     if (l && !skipWords.has(l.toLowerCase()) && !/^(upsell|policy|expiry|total|r[0-9])/i.test(l)) {{
@@ -630,7 +643,7 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
             }}
         }}
         if (!sumInsuredRaw) {{
-            const siMatch = cardText.match(/(?:^|\\n)\\s*Sum Insured\\s*\\n?\\s*(₹?[\\d,.]+(?:\\s*(?:Lakh|Lac|Crore|Cr))?)/i);
+            const siMatch = cardText.match(/(?:^|\\n)\\s*{CARD_SUM_INSURED_LABEL}\\s*\\n?\\s*(₹?[\\d,.]+(?:\\s*(?:Lakh|Lac|Crore|Cr))?)/i);
             if (siMatch) {{
                 sumInsuredRaw = siMatch[1].trim();
             }}
@@ -675,9 +688,9 @@ def _is_login_page(page) -> bool:
     url   = page.url.lower()
     title = page.title().lower()
 
-    if any(kw in url   for kw in ("login", "sso", "sign-in", "auth")):
+    if any(kw in url   for kw in PORTAL_LOGIN_HINTS):
         return True
-    if any(kw in title for kw in ("login", "sso", "sign in")):
+    if any(kw.replace("-", " ") in title for kw in PORTAL_LOGIN_HINTS):
         return True
 
     # Check for password input field
@@ -728,14 +741,14 @@ def _navigate_to_renewals(page):
         }
         encoded = urllib.parse.quote(_json.dumps(filter_obj, separators=(',', ':')))
         renewal_url = (
-            f"{STARHEALTH_URL}/renewal"
+            f"{PORTAL_URL}{PORTAL_RENEWAL_PATH}"
             f"?appliedFilter={encoded}"
             f"&renewalType=upcoming&renewalSubType=defaults"
         )
         log(f"  Navigating to Renewals with date filter pre-applied in URL")
         log(f"    Range: {env_from} → {env_to}")
     else:
-        renewal_url = f"{STARHEALTH_URL}/renewal"
+        renewal_url = f"{PORTAL_URL}{PORTAL_RENEWAL_PATH}"
         log(f"  Navigating to {renewal_url}")
 
     try:
@@ -751,7 +764,7 @@ def _navigate_to_renewals(page):
     except Exception:
         pass
 
-    if "/renewal" not in page.url:
+    if PORTAL_RENEWAL_PATH not in page.url:
         log("  SPA redirect detected — using sidebar")
         page.locator(
             "a:has-text('Renewals'), "
@@ -765,11 +778,13 @@ def _navigate_to_renewals(page):
 
     log(f"  Renewals page loaded: {page.url}")
     _wait_for_page_ready(page, timeout_ms=12_000)
+    _dismiss_portal_popups(page)
+    _report_login_expiry(page)
 
     if IS_GRACE:
         # Grace mode: click the 'Grace' tab — no date filter needed
         try:
-            grace_tab = page.locator("text=Grace").first
+            grace_tab = page.locator(f"text={TAB_GRACE}").first
             if grace_tab.is_visible(timeout=4_000):
                 grace_tab.click()
                 time.sleep(2)
@@ -779,7 +794,7 @@ def _navigate_to_renewals(page):
     else:
         # Notice / Reminder: click Upcoming tab
         try:
-            upcoming = page.locator("text=Upcoming").first
+            upcoming = page.locator(f"text={TAB_UPCOMING}").first
             if upcoming.is_visible(timeout=4_000):
                 upcoming.click()
                 time.sleep(2)
@@ -833,6 +848,42 @@ def _navigate_to_renewals(page):
         except Exception as e:
             log(f"  ⚠️ Could not apply 'Next 30 days' filter: {e}")
 
+def _dismiss_portal_popups(page):
+    """
+    Close promo popups (e.g. 'Launch Bonanza') the portal shows after login.
+    Called right after the renewals page loads, before the scraper opens any
+    menu of its own, so it never closes something the scraper needs.
+    """
+    for _ in range(3):
+        try:
+            dialogs = page.locator(".MuiDialog-root, [role='dialog'], [aria-modal='true']").filter(visible=True)
+            if not dialogs.count():
+                return
+            close = dialogs.first.locator(
+                "button[aria-label*='close' i], [aria-label*='close' i], "
+                "button:has(svg[data-testid*='Close']), [class*='close' i]").filter(visible=True)
+            if close.count():
+                close.first.click(timeout=2000)
+            else:
+                page.keyboard.press("Escape")
+            log("  ℹ️  Closed a portal pop-up")
+            time.sleep(0.8)
+        except Exception:
+            return
+
+
+def _report_login_expiry(page):
+    """Log until when the portal login stays valid (the dashboard shows it)."""
+    try:
+        for c in page.context.cookies(PORTAL_URL):
+            if c.get("name") == PORTAL_TOKEN_COOKIE and c.get("expires", -1) > 0:
+                until = datetime.fromtimestamp(c["expires"]).isoformat(timespec="seconds")
+                log(f"  Portal login valid until {until}")
+                return
+    except Exception:
+        pass
+
+
 def _apply_date_filter(page, start_date: str, end_date: str) -> bool:
     """
     Portal right panel has an 'Expiry In' button (actually a <p> tag inside a MUI Drawer).
@@ -859,43 +910,43 @@ def _apply_date_filter(page, start_date: str, end_date: str) -> bool:
     clicked_expiry = False
     try:
         clicked_expiry = page.evaluate("""
-            () => {
+            (label) => {
                 const els = document.querySelectorAll('p, span, div, button, li');
                 for (const el of els) {
-                    if ((el.textContent || '').trim() === 'Expiry In') {
+                    if ((el.textContent || '').trim() === label) {
                         el.click();
                         return true;
                     }
                 }
                 return false;
             }
-        """)
+        """, FILTER_EXPIRY_IN)
         time.sleep(2)
     except Exception as e:
         log(f"  Could not click Expiry In (JS): {e}")
         return False
 
     if not clicked_expiry:
-        log("  Could not find 'Expiry In' element in DOM")
+        log(f"  Could not find '{FILTER_EXPIRY_IN}' element in DOM")
         return False
 
     # CLICK CUSTOM DATE — also use JS click to be safe
     try:
         clicked_custom = page.evaluate("""
-            () => {
+            (label) => {
                 const els = document.querySelectorAll('p, span, div, button, li, label');
                 for (const el of els) {
-                    if ((el.textContent || '').trim() === 'Custom Date') {
+                    if ((el.textContent || '').trim() === label) {
                         el.click();
                         return true;
                     }
                 }
                 return false;
             }
-        """)
+        """, FILTER_CUSTOM_DATE)
         time.sleep(1.5)
         if not clicked_custom:
-            log("  Could not find 'Custom Date' element in DOM")
+            log(f"  Could not find '{FILTER_CUSTOM_DATE}' element in DOM")
             try:
                 visible_text = page.locator("body").inner_text()
                 log(f"  Page text after Expiry In click:\n{visible_text[:800]}")
@@ -994,7 +1045,7 @@ def _click_three_dot_menu(page, policy_no: str) -> bool:
         time.sleep(0.2)  # brief settle after scroll
 
         # Find the card container
-        card = page.locator(f"xpath=//*[text()='{policy_no}' or contains(text(), '{policy_no}')]/ancestor::div[contains(., 'Total Premium') and contains(., 'Expiry Date')]").last
+        card = page.locator(f"xpath=//*[text()='{policy_no}' or contains(text(), '{policy_no}')]/ancestor::div[contains(., '{CARD_PREMIUM_LABEL}') and contains(., '{CARD_EXPIRY_LABEL}')]").last
 
         # Click the ••• SVG
         three_dots = card.locator("svg.iconify, svg").first
@@ -1003,9 +1054,9 @@ def _click_three_dot_menu(page, policy_no: str) -> bool:
         # Wait for any menu item to show. (The old "text=A, text=B" selector was
         # read as ONE text and never matched, costing 3.8s per menu open.)
         try:
-            page.get_by_text("Call", exact=True) \
-                .or_(page.get_by_text("Download Renewal Notice", exact=True)) \
-                .or_(page.get_by_text("View Insured Details")) \
+            page.get_by_text(MENU_CALL, exact=True) \
+                .or_(page.get_by_text(MENU_DOWNLOAD_NOTICE, exact=True)) \
+                .or_(page.get_by_text(MENU_VIEW_INSURED)) \
                 .filter(visible=True).first.wait_for(timeout=3_000)
         except Exception:
             time.sleep(0.5)  # fallback if the menu text differs
@@ -1024,13 +1075,13 @@ def _get_mobile_number(page, policy_no: str) -> str:
 
     # Click 'Call' in the dropdown menu
     try:
-        call_btn = page.get_by_text("Call", exact=True).first
+        call_btn = page.get_by_text(MENU_CALL, exact=True).first
         if not call_btn.is_visible(timeout=2_000):
-            call_btn = page.locator("text=Call").first
+            call_btn = page.locator(f"text={MENU_CALL}").first
         if not call_btn.is_visible(timeout=2_000):
-            call_btn = page.locator("li:has-text('Call')").first
+            call_btn = page.locator(f"li:has-text('{MENU_CALL}')").first
         if not call_btn.is_visible(timeout=2_000):
-            call_btn = page.locator("div:has-text('Call')").nth(-1)
+            call_btn = page.locator(f"div:has-text('{MENU_CALL}')").nth(-1)
 
         call_btn.click(timeout=5_000)
     except Exception:
@@ -1079,6 +1130,7 @@ def _get_adult1_dob(page, policy_no: str) -> str:
         # Click View Insured Details
         details_btn = None
         for sel in [
+            f"text={MENU_VIEW_INSURED}",
             "text=/View.*Insured.*Details/i",
             "text=/Insured.*Details/i",
             "text=/Member.*Details/i",
@@ -1259,7 +1311,7 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
 
     # Only click the 3-dots menu if the Download button isn't already visible
     # (The menu might have been left open if 'Call' wasn't found in the previous step)
-    download_btn = page.locator("text=Download Renewal Notice").first
+    download_btn = page.locator(f"text={MENU_DOWNLOAD_NOTICE}").first
     if not download_btn.is_visible():
         if not _click_three_dot_menu(page, policy_no):
             raise RuntimeError(f"Could not open ••• menu for {policy_no}")
@@ -1268,9 +1320,9 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
 
     # Click the download option
     try:
-        download_btn = page.get_by_text("Download Renewal Notice", exact=True).first
+        download_btn = page.get_by_text(MENU_DOWNLOAD_NOTICE, exact=True).first
         if not download_btn.is_visible(timeout=2_000):
-            download_btn = page.locator("text=Download Renewal Notice").first
+            download_btn = page.locator(f"text={MENU_DOWNLOAD_NOTICE}").first
 
         with page.expect_download(timeout=30_000) as dl_info:
             download_btn.click(timeout=5_000)

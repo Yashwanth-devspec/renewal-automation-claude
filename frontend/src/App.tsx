@@ -1,33 +1,69 @@
-import { useEffect, useState } from 'react'
-import { LayoutDashboard, FileText, Settings, Star, LogOut } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { LayoutDashboard, FileText, Settings, Star, LogOut, Users } from 'lucide-react'
 import Dashboard from './components/Dashboard'
 import DataTable from './components/DataTable'
 import SettingsPage from './components/Settings'
+import AdminPage from './components/AdminPage'
 import { BackendProvider } from './utils/BackendProvider'
 import { useBackend } from './utils/backendState'
-import { apiFetch, LOGGED_OUT_EVENT } from './utils/api'
+import { apiFetch, setActiveAdvisor, LOGGED_OUT_EVENT } from './utils/api'
 import Login from './pages/Login'
 
-const TABS = [
+interface Session {
+  user: string
+  name: string
+  role: 'admin' | 'advisor'
+  advisors?: { id: string, name: string }[]   // admin only
+}
+
+const WORKSPACE_TABS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'notices', label: 'Renewals CSV', icon: FileText },
   { id: 'settings', label: 'Settings', icon: Settings },
 ]
+const ADMIN_TAB = { id: 'admin', label: 'Advisors', icon: Users }
 
-function Shell({ onLogout }: { onLogout: () => void }) {
-  const [activeTab, setActiveTab] = useState('dashboard')
+const remembered = () => { try { return localStorage.getItem('viewAdvisor') || '' } catch { return '' } }
+const remember = (id: string) => { try { localStorage.setItem('viewAdvisor', id) } catch { /* ignore */ } }
+
+function RunBadge() {
   const { connected, status } = useBackend()
-
-  // One-line run state for the sidebar, from the live backend status
-  const runState = !connected
+  const s = !connected
     ? { text: 'Backend offline', cls: 'badge-red', pulse: false }
     : status?.running
       ? { text: status.phase === 'send' ? 'Sending on WhatsApp…' : 'Scraping portal…', cls: 'badge-blue', pulse: true }
       : { text: 'Idle', cls: 'badge-green', pulse: false }
+  return <span className={`badge ${s.cls}`} style={{ alignSelf: 'flex-start' }}><span className={`dot ${s.pulse ? 'pulse' : ''}`} /> {s.text}</span>
+}
+
+function TestModeBadge() {
+  const { status } = useBackend()
+  if (!status?.safe_test_mode) return null
+  return (
+    <span className="badge badge-amber" style={{ fontSize: '0.85rem', padding: '6px 12px' }}>
+      <span className="dot" /> TEST MODE — every message goes to {status.test_number || '(no test number set)'}
+    </span>
+  )
+}
+
+interface ShellProps {
+  session: Session
+  advisor: string                     // whose workspace is shown ('' = none yet)
+  onSelectAdvisor: (id: string) => void
+  onAdvisorsChanged: () => void
+  onLogout: () => void
+}
+
+function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout }: ShellProps) {
+  const isAdmin = session.role === 'admin'
+  const hasWorkspace = !isAdmin || !!advisor
+  const tabs = [...(hasWorkspace ? WORKSPACE_TABS : []), ...(isAdmin ? [ADMIN_TAB] : [])]
+  const [activeTab, setActiveTab] = useState(hasWorkspace ? 'dashboard' : 'admin')
+  const tab = tabs.some(t => t.id === activeTab) ? activeTab : tabs[0].id
+  const viewing = isAdmin ? session.advisors?.find(a => a.id === advisor) : undefined
 
   return (
     <>
-      {/* Sidebar */}
       <div className="sidebar" style={{ justifyContent: 'space-between' }}>
         <div>
           <div style={{ padding: '2rem 1.5rem', display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -38,9 +74,20 @@ function Shell({ onLogout }: { onLogout: () => void }) {
             </div>
           </div>
 
+          {isAdmin && !!session.advisors?.length && (
+            <div style={{ margin: '0 1rem 1rem' }}>
+              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: 6, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                Viewing advisor
+              </div>
+              <select className="input-field" value={advisor} onChange={e => { onSelectAdvisor(e.target.value); setActiveTab('dashboard') }}>
+                {session.advisors.map(a => <option key={a.id} value={a.id}>{a.name} ({a.id})</option>)}
+              </select>
+            </div>
+          )}
+
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            {TABS.map(({ id, label, icon: Icon }) => (
-              <div key={id} className={`sidebar-nav-item ${activeTab === id ? 'active' : ''}`} onClick={() => setActiveTab(id)}>
+            {tabs.map(({ id, label, icon: Icon }) => (
+              <div key={id} className={`sidebar-nav-item ${tab === id ? 'active' : ''}`} onClick={() => setActiveTab(id)}>
                 <Icon size={20} /> {label}
               </div>
             ))}
@@ -48,35 +95,30 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         </div>
 
         <div style={{ margin: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-          <span className={`badge ${runState.cls}`} style={{ alignSelf: 'flex-start' }}>
-            <span className={`dot ${runState.pulse ? 'pulse' : ''}`} /> {runState.text}
-          </span>
-          {status?.user && (
-            <button className="outline-btn btn-sm" onClick={onLogout} style={{ justifyContent: 'flex-start' }}>
-              <LogOut size={15} /> Log out ({status.user})
-            </button>
-          )}
+          {hasWorkspace && <RunBadge />}
+          <button className="outline-btn btn-sm" onClick={onLogout} style={{ justifyContent: 'flex-start' }}>
+            <LogOut size={15} /> Log out ({session.user})
+          </button>
         </div>
       </div>
 
-      {/* Main Content */}
       <div className="main-content">
         <div className="topbar">
-          <h2 style={{ fontSize: '1.5rem', fontWeight: 600 }}>
-            {TABS.find(t => t.id === activeTab)?.label}
+          <h2 style={{ fontSize: '1.5rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 12 }}>
+            {tabs.find(t => t.id === tab)?.label}
+            {tab !== 'admin' && (isAdmin ? viewing && <span className="badge badge-blue">Viewing {viewing.name}</span>
+                                         : <span className="badge badge-grey">{session.name}</span>)}
           </h2>
-
-          {status?.safe_test_mode && (
-            <span className="badge badge-amber" style={{ fontSize: '0.85rem', padding: '6px 12px' }}>
-              <span className="dot" /> TEST MODE — every message goes to {status.test_number}
-            </span>
-          )}
+          {hasWorkspace && tab !== 'admin' && <TestModeBadge />}
         </div>
 
         <div className="page-container">
-          {activeTab === 'dashboard' && <Dashboard />}
-          {activeTab === 'notices' && <DataTable />}
-          {activeTab === 'settings' && <SettingsPage />}
+          {tab === 'dashboard' && <Dashboard onOpenSettings={() => setActiveTab('settings')} />}
+          {tab === 'notices' && <DataTable />}
+          {tab === 'settings' && <SettingsPage />}
+          {tab === 'admin' && (
+            <AdminPage onOpen={id => { onSelectAdvisor(id); setActiveTab('dashboard') }} onChanged={onAdvisorsChanged} />
+          )}
         </div>
       </div>
     </>
@@ -84,29 +126,56 @@ function Shell({ onLogout }: { onLogout: () => void }) {
 }
 
 export default function App() {
-  // 'checking' until the server says whether this browser is logged in
-  const [session, setSession] = useState<'checking' | 'in' | 'out'>('checking')
+  const [state, setState] = useState<'checking' | 'out' | Session>('checking')
+  const [advisor, setAdvisor] = useState('')
+
+  const selectAdvisor = useCallback((id: string) => {
+    setActiveAdvisor(id)     // every API call / live stream now targets this advisor
+    remember(id)
+    setAdvisor(id)
+  }, [])
+
+  const loadSession = useCallback(async () => {
+    try {
+      const d = await (await apiFetch('/api/auth/status')).json()
+      if (!d.authenticated) { setState('out'); return }
+      const session: Session = { user: d.user, name: d.name, role: d.role, advisors: d.advisors }
+      if (session.role === 'admin') {
+        const ids = (session.advisors || []).map(a => a.id)
+        const keep = [advisor, remembered()].find(id => id && ids.includes(id)) || ids[0] || ''
+        selectAdvisor(keep)
+      } else {
+        setActiveAdvisor('')
+        setAdvisor('')
+      }
+      setState(session)
+    } catch {
+      setState('out')
+    }
+  }, [advisor, selectAdvisor])
 
   useEffect(() => {
-    apiFetch('/api/auth/status')
-      .then(r => r.json())
-      .then(d => setSession(d.authenticated ? 'in' : 'out'))
-      .catch(() => setSession('in'))   // server unreachable → dashboard shows "not connected"
-    const loggedOut = () => setSession('out')
+    loadSession()
+    const loggedOut = () => setState('out')
     window.addEventListener(LOGGED_OUT_EVENT, loggedOut)
     return () => window.removeEventListener(LOGGED_OUT_EVENT, loggedOut)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const logout = async () => {
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
-    setSession('out')
+    setActiveAdvisor('')
+    setState('out')
   }
 
-  if (session === 'checking') return null
-  if (session === 'out') return <Login onLogin={() => setSession('in')} />
-  return (
-    <BackendProvider>
-      <Shell onLogout={logout} />
-    </BackendProvider>
+  if (state === 'checking') return null
+  if (state === 'out') return <Login onLogin={loadSession} />
+
+  const shell = (
+    <Shell session={state} advisor={advisor} onSelectAdvisor={selectAdvisor}
+      onAdvisorsChanged={loadSession} onLogout={logout} />
   )
+  const hasWorkspace = state.role === 'advisor' || !!advisor
+  // One live connection per workspace — re-created when the admin switches advisor
+  return hasWorkspace ? <BackendProvider key={advisor || state.user}>{shell}</BackendProvider> : shell
 }
