@@ -415,7 +415,7 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
 
 
 def _display_phone(raw: str) -> str:
-    """'9876543210' → '9876543210' (left as typed if it isn't a 10-digit mobile)."""
+    """'9876543210' → '+91 98765 43210' (left as typed if it isn't a 10-digit mobile)."""
     digits = re.sub(r"\D", "", raw)[-10:]
     return f"+91 {digits[:5]} {digits[5:]}" if len(digits) == 10 else raw
 

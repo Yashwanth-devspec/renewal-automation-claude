@@ -7,7 +7,7 @@ export function describeScrapedAt(iso: string): { label: string, daysAgo: number
   return { label, daysAgo }
 }
 
-// '9876543210' / '9876543210' → '9876543210' (for values saved before this box existed)
+// '919876543210' / '+91 98765-43210' → '9876543210' (for values saved before this box existed)
 export const toTenDigits = (v: string) => {
   const d = (v || '').replace(/\D/g, '')
   return d.length === 12 && d.startsWith('91') ? d.slice(2) : d.slice(0, 10)

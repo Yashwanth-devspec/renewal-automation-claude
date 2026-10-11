@@ -380,7 +380,7 @@ def settings(ws: Workspace) -> dict:
 
 
 def ten_digits(number: str, field: str) -> str:
-    """'9876543210' / '9876543210' / '9876543210' → '9876543210'; '' stays ''.
+    """'+91 98765-43210' / '919876543210' / '9876543210' → '9876543210'; '' stays ''.
     Anything else is refused with a clear message."""
     digits = re.sub(r"\D", "", number or "")
     if len(digits) == 12 and digits.startswith("91"):
