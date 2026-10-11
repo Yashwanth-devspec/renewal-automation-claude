@@ -79,6 +79,7 @@ class Workspace:
         self.attention = None        # {"screen", "reason"} while the portal / WhatsApp waits for a person
         self.event_seq = 0
         self.logs = []               # [{"id", "tag", "text"}], newest last
+        self.last_error = ""         # the running script's latest "❌ …" line — the real reason a run failed
         self.log_seq = 0
         self.lock = threading.Lock()
         self._caches = {}
@@ -168,6 +169,7 @@ def begin(ws: Workspace, phase: str, mode: str):
     ws.started_at = datetime.now().isoformat(timespec="seconds")
     ws.progress = {"done": 0, "total": 0}
     ws.attention = None
+    ws.last_error = ""
     if os.path.exists(ws.stop_flag):
         os.remove(ws.stop_flag)
 
@@ -235,6 +237,8 @@ def run_script(ws: Workspace, path: str, env: dict) -> bool:
         for line in ws.current_proc.stdout:
             line = line.rstrip()
             if line:
+                if "❌" in line:
+                    ws.last_error = re.sub(r"^\[\d\d:\d\d:\d\d\]\s*", "", line).replace("❌", "").strip()
                 track_progress(ws, line)
                 log_append(ws, line, _tag_for(line))
         ws.current_proc.wait()
@@ -722,7 +726,8 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
                 log_append(ws, "ℹ️  " + msg, "warn")
                 finish(ws, "scrape_done", msg, count=0)
             else:
-                msg = "Scraping failed — see the log (portal login timed out, Chrome or the portal not reachable…)."
+                msg = (f"Scraping failed: {ws.last_error}" if ws.last_error
+                       else "Scraping failed — see the log (portal login timed out, Chrome or the portal not reachable…).")
                 log_append(ws, "❌ " + msg, "err")
                 finish(ws, "failed", msg)
             return
@@ -781,6 +786,10 @@ def start_phase2(req: Phase2Request, ws: Workspace = Depends(workspace_for)):
     """Send WhatsApp messages for the reviewed customers, in the background."""
     if ws.running:
         return {"status": "error", "message": "Already running"}
+    s = settings(ws)
+    if s["SAFE_TEST_MODE"] and not _show_phone(s["TEST_NUMBER"]):
+        return {"status": "error", "message": "Test mode is on but there's no test number — add it in Settings "
+                                              "(or turn test mode off for real customers). Nothing was sent."}
     begin(ws, "send", req.mode)
     env = ws.script_env(RENEWAL_MODE=req.mode, RENEWAL_FROM=req.from_date, RENEWAL_TO=req.to_date)
     log_append(ws, "▶ Phase 2: Sending WhatsApp messages…")
@@ -797,7 +806,8 @@ def start_phase2(req: Phase2Request, ws: Workspace = Depends(workspace_for)):
             log_append(ws, "✅ " + msg, "ok")
             finish(ws, "send_done", msg, **counts)
         else:
-            msg = "WhatsApp sending failed — see the log (WhatsApp Web didn't load, session expired…)."
+            msg = (f"WhatsApp sending failed: {ws.last_error}" if ws.last_error
+                   else "WhatsApp sending failed — see the log (WhatsApp Web didn't load, session expired…).")
             log_append(ws, "❌ " + msg, "err")
             finish(ws, "failed", msg, **counts)
 
