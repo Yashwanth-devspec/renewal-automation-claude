@@ -15,7 +15,7 @@ import sys
 import time
 import urllib.request
 
-from config import PROFILES_DIR, CHROME_BINARY, HEADLESS
+from config import PROFILES_DIR, CHROME_BINARY, HEADLESS, DATA_DIR
 
 DEFAULT_PORTS = {"portal": 9222, "whatsapp": 9223}
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -147,19 +147,28 @@ def launch(name: str, port: int = 0, profile: str = "") -> subprocess.Popen:
     raise RuntimeError(f"Chrome for {name} did not start ({binary})")
 
 
-# Closes a WhatsApp Web announcement pop-up ("What's new", tips) with its own
-# Continue / OK / close button; returns the button text, or '' if none. Used by
-# the sender before each customer and by the dashboard's WhatsApp screen.
-WHATSAPP_DISMISS_POPUP_JS = """(() => {
-  const words = ['continue', 'ok', 'got it', 'not now', 'skip', 'close', 'dismiss'];
-  const visible = el => el && el.offsetParent !== null;
-  const dialogs = [...document.querySelectorAll('[role="dialog"], [data-animate-modal-popup="true"]')].filter(visible);
-  for (const d of dialogs) {
-    // never touch our own work: the document preview / caption editor
-    if (d.querySelector('[data-testid="media-caption-input-container"]')) continue;
-    const buttons = [...d.querySelectorAll('button, [role="button"]')].filter(visible);
-    const btn = buttons.find(b => words.includes((b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase()));
-    if (btn) { const t = (btn.innerText || btn.getAttribute('aria-label')).trim(); btn.click(); return t; }
-  }
-  return '';
-})()"""
+# ── Failure snapshots ─────────────────────────────────────────────────────────
+SNAPSHOT_DIR = os.path.join(DATA_DIR, "snapshots")
+KEEP_SNAPSHOTS = 30
+
+
+def save_snapshot(page, label: str) -> str:
+    """
+    Save what the browser showed when something failed — a screenshot and the
+    page's HTML — so a site change can be diagnosed without reproducing it.
+    Kept in DATA_DIR/snapshots (newest 30). Never raises. Returns the base name.
+    """
+    try:
+        os.makedirs(SNAPSHOT_DIR, exist_ok=True)
+        name = f"{time.strftime('%Y-%m-%d_%H%M%S')}_{re.sub(r'[^a-z0-9]+', '-', label.lower()).strip('-')}"
+        page.screenshot(path=os.path.join(SNAPSHOT_DIR, name + ".png"), timeout=10_000)
+        with open(os.path.join(SNAPSHOT_DIR, name + ".html"), "w", encoding="utf-8") as f:
+            f.write(f"<!-- {page.url} -->\n" + page.content())
+        files = sorted(os.listdir(SNAPSHOT_DIR))
+        for old in files[:max(0, len(files) - 2 * KEEP_SNAPSHOTS)]:
+            os.remove(os.path.join(SNAPSHOT_DIR, old))
+        print(f"  📸 Saved a snapshot of the page: {name}", flush=True)
+        return name
+    except Exception:
+        return ""
+

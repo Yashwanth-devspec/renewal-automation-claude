@@ -38,6 +38,22 @@ with open(FAKE_SCRAPER, "w") as f:
     '''))
 main.PHASE1_SCRIPT = FAKE_SCRAPER
 
+# A fake health check: WhatsApp "broken", with a snapshot, like a real site change
+FAKE_HEALTH = os.path.join(DATA, "fake_health.py")
+with open(FAKE_HEALTH, "w") as f:
+    f.write(textwrap.dedent('''
+        import json, os, time
+        snap = os.path.join(os.environ["DATA_DIR"], "snapshots")
+        os.makedirs(snap, exist_ok=True)
+        open(os.path.join(snap, "2026-11-01_080000_health-whatsapp-self-check.png"), "wb").write(b"png")
+        open(os.path.join(snap, "2026-11-01_080000_health-whatsapp-self-check.html"), "w").write("<html></html>")
+        time.sleep(1)
+        print("HEALTH_RESULT " + json.dumps({
+            "portal": {"status": "ok", "message": "fine"},
+            "whatsapp": {"status": "broken", "message": "search changed"}}), flush=True)
+    '''))
+main.HEALTH_SCRIPT = FAKE_HEALTH
+
 RUN = {"mode": "notice", "from_date": "2026-11-01", "to_date": "2026-11-30"}
 
 
@@ -159,6 +175,26 @@ class BackendRules(unittest.TestCase):
         for who in ("dad", "uncle"):
             self.assertTrue(os.path.exists(os.path.join(DATA, "advisors", who, "renewals.csv")))
         self.assertEqual(self.dad.get("/api/stats").json()["total"], 2)
+
+    def test_health_check_reports_problem_and_snapshot(self):
+        ws = main.get_workspace("uncle")
+        os.makedirs(os.path.join(ws.dir, "profiles", "whatsapp"), exist_ok=True)
+        open(os.path.join(ws.dir, "profiles", "whatsapp", "x"), "w").close()      # looks set up
+        self.assertEqual(self.uncle.post("/api/health/check").json()["status"], "started")
+        time.sleep(0.3)
+        self.assertEqual(self.uncle.post("/api/run", json=RUN).json()["status"], "error", "runs wait for the check")
+        end = time.time() + 10
+        while self.uncle.get("/api/status").json()["checking"] and time.time() < end:
+            time.sleep(0.2)
+        h = self.uncle.get("/api/status").json()["health"]
+        self.assertEqual(h["overall"], "broken")
+        self.assertEqual(h["parts"]["whatsapp"]["message"], "search changed")
+        snap = h["snapshots"][0]
+        r = self.uncle.get(f"/api/snapshots/{snap}")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers["content-type"], "application/zip")
+        self.assertEqual(self.dad.get(f"/api/snapshots/{snap}").status_code, 404, "another advisor's snapshot")
+        self.assertEqual(self.uncle.get("/api/snapshots/..%2Faccounts").status_code, 404)
 
     def test_send_refused_without_test_number(self):
         main.save_settings(main.get_workspace("uncle"), {"SAFE_TEST_MODE": True, "TEST_NUMBER": ""})

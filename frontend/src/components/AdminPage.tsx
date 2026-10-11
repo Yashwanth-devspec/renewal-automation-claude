@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { UserPlus, ExternalLink, KeyRound, Trash2, AlertTriangle } from 'lucide-react'
-import { apiFetch } from '../utils/api'
+import { apiFetch, downloadSnapshot } from '../utils/api'
+import type { Health } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 import PhoneInput from './PhoneInput'
 
@@ -17,6 +18,8 @@ interface AdvisorRow {
   last_event: { type: string, message: string, at: string } | null
   csv: { total: number, pending: number, sent: number, run_label: string }
   safe_test_mode: boolean
+  checking: boolean
+  health: Health
 }
 
 interface Props {
@@ -72,6 +75,25 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
     load(); onChanged()
   }
 
+  const checkNow = async (a: AdvisorRow) => {
+    setError(''); setNote('')
+    const d = await (await apiFetch('/api/health/check', { method: 'POST', headers: { 'X-Advisor': a.id } })).json()
+    if (d.status === 'started') { setNote(`Checking ${a.name}'s portal and WhatsApp — about a minute.`); load() }
+    else setError(d.message || 'Could not start the check')
+  }
+
+  const healthText = (a: AdvisorRow): [string, string] => {
+    const h = a.health
+    const when = h?.at ? describeScrapedAt(h.at).label : ''
+    if (a.checking) return ['Checking now…', 'badge-blue']
+    if (!h?.overall) return ['Not checked yet', 'badge-grey']
+    if (h.overall === 'ok') return [`Daily check ✓ ${when}`, 'badge-green']
+    if (h.overall === 'attention') return [`${when}: a login needs renewing`, 'badge-amber']
+    return [`${when}: problem found`, 'badge-red']
+  }
+
+  const broken = rows.filter(a => a.health?.overall === 'broken')
+
   const runText = (a: AdvisorRow) => {
     if (a.attention) return { text: `Needs them: ${a.attention.reason}`, cls: 'badge-amber' }
     if (a.running) {
@@ -86,6 +108,15 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
     <motion.div className="stack" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
       {error && <div className="banner banner-err"><AlertTriangle size={18} color="#ff8a8d" /><div className="grow"><div className="title">{error}</div></div></div>}
       {note && <div className="banner banner-ok"><div className="grow"><div className="title">{note}</div></div></div>}
+      {broken.length > 0 && (
+        <div className="banner banner-err">
+          <AlertTriangle size={20} color="#ff8a8d" />
+          <div className="grow">
+            <div className="title">The daily check found a problem for {broken.map(a => a.name).join(', ')} — a website may have changed</div>
+            <div className="detail">Download the snapshot from their card below — it shows exactly what the page looked like. Runs may fail until it's fixed.</div>
+          </div>
+        </div>
+      )}
 
       <section>
         <div className="section-head"><span className="section-title">Advisors ({rows.length})</span></div>
@@ -108,6 +139,20 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
                   {a.csv.total ? `${a.csv.run_label} list · ${a.csv.total} customers · ${a.csv.sent} sent · ${a.csv.pending} waiting` : 'No list yet'}
                   {ev && <><br /><span style={{ fontSize: '0.82rem' }}>Last: {ev.message} ({describeScrapedAt(ev.at).label})</span></>}
                 </p>
+                {(() => {
+                  const [ht, hc] = healthText(a)
+                  const parts = Object.entries(a.health?.parts || {}).filter(([, r]) => r && r.status !== 'ok' && r.status !== 'skipped')
+                  return (
+                    <div style={{ fontSize: '0.82rem' }}>
+                      <span className={`badge ${hc}`}>{ht}</span>
+                      {parts.map(([n, r]) => (
+                        <div key={n} style={{ color: r!.status === 'broken' ? '#ff8a8d' : '#fcd34d', marginTop: 4 }}>
+                          {n === 'portal' ? 'Portal' : 'WhatsApp'}: {r!.message}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                })()}
                 {resetFor === a.id ? (
                   <div style={{ display: 'flex', gap: 6 }}>
                     <input className="input-field" type="text" placeholder="New password (8+)" value={newPassword}
@@ -118,6 +163,10 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
                 ) : (
                   <div className="btn-row">
                     <button className="premium-btn btn-sm" onClick={() => onOpen(a.id)} style={{ display: 'flex', alignItems: 'center', gap: 6 }}><ExternalLink size={15} /> Open workspace</button>
+                    <button className="outline-btn btn-sm" onClick={() => checkNow(a)} disabled={a.running || a.checking}>Check now</button>
+                    {!!a.health?.snapshots?.length && (
+                      <button className="outline-btn btn-sm" onClick={() => downloadSnapshot(a.health.snapshots![0], a.id).catch(e => setError(e.message))}>Snapshot</button>
+                    )}
                     <button className="outline-btn btn-sm" onClick={() => { setResetFor(a.id); setNewPassword('') }}><KeyRound size={15} /> Password</button>
                     <button className="outline-btn btn-sm" onClick={() => remove(a)} disabled={a.running}
                       style={{ color: '#ff8a8d' }}><Trash2 size={15} /> Remove</button>

@@ -8,8 +8,8 @@ import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
 import ConfirmClearModal from './ConfirmClearModal'
 import RemoteScreen from './RemoteScreen'
-import { apiFetch, downloadCsv, downloadPdfs } from '../utils/api'
-import { useBackend, type Mode, type LastEvent, type ScreenName, type ConnectionState } from '../utils/backendState'
+import { apiFetch, downloadCsv, downloadPdfs, downloadSnapshot } from '../utils/api'
+import { useBackend, type Mode, type LastEvent, type ScreenName, type ConnectionState, type Health } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 
 // Today as YYYY-MM-DD in the browser's local time (toISOString() would give the UTC date).
@@ -62,7 +62,7 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
 
   const running = !!status?.running
   const csv = status?.csv
-  const busy = running || starting !== null || reviewOpen
+  const busy = running || starting !== null || reviewOpen || !!status?.checking
 
   // The backend confirmed the run → drop the local "starting" state
   useEffect(() => { if (running) setStarting(null) }, [running])
@@ -127,6 +127,13 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
 
   const download = () => { downloadCsv().catch(e => setActionError(e.message)) }
   const pdfs = () => { downloadPdfs().catch(e => setActionError(e.message)) }
+  const checkNow = async () => {
+    setActionError('')
+    try {
+      const d = await (await apiFetch('/api/health/check', { method: 'POST' })).json()
+      if (d.status !== 'started') setActionError(d.message || 'Could not start the check.')
+    } catch { setActionError('Could not reach the server.') }
+  }
   // The browser a running phase is using must stay open when the remote screen closes
   const runUses = (name: ScreenName) => running && ((name === 'portal' && status?.phase === 'scrape') || (name === 'whatsapp' && status?.phase === 'send'))
 
@@ -148,6 +155,41 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
           <button className="btn-warn btn-sm" onClick={() => setScreenOpen(a.screen)} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Monitor size={15} /> Open {a.screen === 'portal' ? 'portal login' : 'WhatsApp'} screen
           </button>
+        </div>
+      )
+    }
+
+    if (status.checking) {
+      out.push(
+        <div key="checking" className="banner banner-run">
+          <div className="spinner" />
+          <div className="grow">
+            <div className="title">Checking that the portal and WhatsApp still work…</div>
+            <div className="detail">Takes about a minute. Nothing is sent. Runs can start when it's done.</div>
+          </div>
+        </div>
+      )
+    }
+
+    const health = status.health
+    if (!running && !status.checking && health?.overall === 'broken') {
+      const bad = Object.entries(health.parts || {}).filter(([, r]) => r?.status === 'broken')
+      out.push(
+        <div key="health" className="banner banner-err">
+          <XCircle size={20} color="#ff8a8d" />
+          <div className="grow">
+            <div className="title">The check on {describeScrapedAt(health.at || '').label} found a problem — a website may have changed</div>
+            {bad.map(([n, r]) => (
+              <div key={n} className="detail">{n === 'portal' ? 'Star Health portal' : 'WhatsApp'}: {r!.message}</div>
+            ))}
+            <div className="detail">Runs may fail until this is fixed. Download the snapshot and send it to whoever maintains the automation.</div>
+          </div>
+          {!!health.snapshots?.length && (
+            <button className="outline-btn btn-sm" onClick={() => downloadSnapshot(health.snapshots![0]).catch(e => setActionError(e.message))}>
+              <Download size={15} /> Snapshot
+            </button>
+          )}
+          <button className="outline-btn btn-sm" onClick={checkNow}>Check again</button>
         </div>
       )
     }
@@ -222,7 +264,9 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
         <div key="setup" className="banner banner-run" style={{ alignItems: 'flex-start' }}>
           <Monitor size={20} color="#a5b0ff" style={{ marginTop: 2 }} />
           <div className="grow">
-            <div className="title">Set up your account — {steps.filter(st => st.done).length} of 3 done</div>
+            <div className="title">
+              {status.health?.at ? 'Before your next run' : 'Set up your account'} — {steps.filter(st => st.done).length} of 3 done
+            </div>
             <div className="detail" style={{ marginBottom: '0.6rem' }}>Each step is done once and remembered. Already done one? Open it once and it's confirmed.</div>
             <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
               {steps.map((st, i) => (
@@ -458,11 +502,13 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
                 </button>
               </span>
             ))}
+            <span style={{ marginLeft: 'auto' }}><HealthLine health={status?.health} checking={!!status?.checking} onCheck={checkNow} disabled={busy} /></span>
           </section>
         ) : (
         <section>
           <div className="section-head">
             <span className="section-title">Connections</span>
+            <HealthLine health={status?.health} checking={!!status?.checking} onCheck={checkNow} disabled={busy} />
           </div>
           <div className="action-grid">
             {([
@@ -539,6 +585,22 @@ function ConnectionBadge({ state = 'unknown', checkedAt, expires }: { state?: Co
   return (
     <span className={`badge ${cls}`} title={when ? `Last checked ${when}` : undefined}>
       {text}{until && ` · until ${until}`}
+    </span>
+  )
+}
+
+/** "Daily check ✓ 8:00 am · Check now" — when the automation was last verified against the live sites. */
+function HealthLine({ health, checking, onCheck, disabled }: { health?: Health, checking: boolean, onCheck: () => void, disabled: boolean }) {
+  const when = health?.at ? describeScrapedAt(health.at).label : ''
+  const [text, cls] = checking ? ['Checking…', 'badge-blue']
+    : !health?.overall ? ['Not checked yet', 'badge-grey']
+    : health.overall === 'ok' ? [`Daily check ✓ ${when}`, 'badge-green']
+    : health.overall === 'attention' ? [`Check ${when}: a login needs renewing`, 'badge-amber']
+    : [`Check ${when}: problem`, 'badge-red']
+  return (
+    <span style={{ display: 'flex', alignItems: 'center', gap: 8 }} title="Every morning the server checks that the portal and WhatsApp still work (nothing is sent)">
+      <span className={`badge ${cls}`}>{text}</span>
+      <button className="outline-btn btn-sm" onClick={onCheck} disabled={disabled || checking}>Check now</button>
     </span>
   )
 }

@@ -7,7 +7,7 @@ import os
 # ─────────────────────────────────────────────
 # PORTAL SETTINGS
 # ─────────────────────────────────────────────
-STARHEALTH_URL = "https://atompro.starhealth.in"
+from sites import PORTAL_URL as STARHEALTH_URL  # noqa: E402  (kept for older imports)
 
 # ─────────────────────────────────────────────
 # DATA & BROWSER (hosted)

@@ -97,19 +97,12 @@ IS_REMINDER   = (RENEWAL_MODE == "reminder")
 LEGACY_COLUMN_MAP = {"whatsapp_sent": "notice_sent"}
 TRACKING_COLUMN = "reminder_sent" if IS_REMINDER else "notice_sent"
 
-# ── WhatsApp Web selectors (verified against the live page, Oct 2026) ────────
-NEW_CHAT_BTN    = "[aria-label='New chat']"
-DRAWER          = "[data-testid='new-chat-drawer']"
-DRAWER_SEARCH   = f"{DRAWER} input[role='textbox']"
-DRAWER_SPINNER  = f"{DRAWER} [data-testid='loading-spinner']"
-DRAWER_ROWS     = f"{DRAWER} [data-testid='cell-frame-container']"
-DRAWER_NO_RESULT = f"{DRAWER} [data-testid^='search-no-results'], {DRAWER} :text('No results found')"
-DRAWER_NEW_GROUP = f"{DRAWER} [data-testid='new-chat-drawer-new-group-cell']"  # hidden once a search is applied
-DRAWER_OUTSIDE  = f"{DRAWER} [data-testid='section-header']:text('Not in your contacts')"
-COMPOSE_BOX     = "#main [data-testid='conversation-compose-box-input']"
-ATTACH_BTN      = "#main button[aria-label='Attach']"
-CAPTION_BOX     = "[data-testid='media-caption-input-container']"
-PREVIEW_SEND    = "div[role='button'][aria-label^='Send']"
+# WhatsApp Web selectors live in sites.py (the one file to update when WhatsApp changes)
+from sites import (  # noqa: E402
+    NEW_CHAT_BTN, DRAWER, DRAWER_SEARCH, DRAWER_SPINNER, DRAWER_ROWS, DRAWER_NO_RESULT,
+    DRAWER_NEW_GROUP, DRAWER_OUTSIDE, COMPOSE_BOX, ATTACH_BTN, ATTACH_DOCUMENT, CAPTION_BOX,
+    PREVIEW_DOC, PREVIEW_SEND, WA_CHAT_LIST, WA_QR, WHATSAPP_URL, WHATSAPP_DISMISS_POPUP_JS,
+)
 
 
 def log(msg: str):
@@ -276,13 +269,13 @@ def _wait_for_whatsapp_ready(page, max_wait_seconds: int = 180) -> bool:
 
         try:
             # Check 1: Main chat interface loaded
-            pane = page.locator("#pane-side")
+            pane = page.locator(WA_CHAT_LIST)
             if pane.count() > 0 and pane.is_visible():
                 print(f"  ✅ WhatsApp Web ready in {elapsed}s")
                 return True
 
             # Check 2: QR code showing — warn user
-            qr = page.locator("canvas[aria-label*='QR'], canvas[aria-label*='Scan'], div[data-testid='qrcode']")
+            qr = page.locator(WA_QR)
             if qr.count() > 0 and qr.is_visible():
                 if elapsed - last_print >= 10:
                     print(f"  📱 ACTION REQUIRED — WhatsApp needs linking: open the WhatsApp screen in the dashboard "
@@ -324,10 +317,11 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
         browser, page = _connect_with_retry(p, chrome.cdp_url("whatsapp"), max_attempts=3)
 
         log("Opening WhatsApp Web…")
-        page.goto("https://web.whatsapp.com", wait_until="domcontentloaded", timeout=120000)
+        page.goto(WHATSAPP_URL, wait_until="domcontentloaded", timeout=120000)
         time.sleep(3)
 
         if not _wait_for_whatsapp_ready(page, max_wait_seconds=600):
+            chrome.save_snapshot(page, "whatsapp did not load")
             _print_whatsapp_load_error()
             raise Exception("WhatsApp Web failed to load after 3 minutes")
 
@@ -346,11 +340,13 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
         if problem:
             log(f"❌ WhatsApp self-check failed: {problem}")
             log("   Nothing was sent. Check WhatsApp Web (logged in? page changed?) and run again.")
+            chrome.save_snapshot(page, "whatsapp self-check failed")
             raise Exception(f"WhatsApp self-check failed: {problem}")
         log("✅ WhatsApp self-check passed (search works) — starting to send.")
 
         fails_in_a_row = 0
         aborted = False
+        snapshots_taken = 0
         for i, (idx, row) in enumerate(pending.iterrows()):
             if _stop_requested():
                 log("🛑 Stop requested — not starting any more customers.")
@@ -374,6 +370,9 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
                 log(f"  ✅ Sent to {name}")
             else:
                 df.loc[idx, "send_status"] = f"{status}: {reason}" if reason else status
+                if status == "Failed" and snapshots_taken < 3:   # what WhatsApp showed at the failure
+                    chrome.save_snapshot(page, f"send failed {reason}"[:60])
+                    snapshots_taken += 1
                 log(f"  ⚠️  {name} — {status}{': ' + reason if reason else ''}")
             df.loc[idx, "sent_at"] = datetime.now().strftime("%d-%m-%Y %H:%M")
             _save(df)
@@ -619,7 +618,7 @@ def _dismiss_popups(page):
     """Close WhatsApp announcement pop-ups (up to 3 stacked); never raises."""
     try:
         for _ in range(3):
-            clicked = page.evaluate(chrome.WHATSAPP_DISMISS_POPUP_JS)
+            clicked = page.evaluate(WHATSAPP_DISMISS_POPUP_JS)
             if not clicked:
                 return
             log(f"  ℹ️  Closed a WhatsApp pop-up ({clicked})")
@@ -801,7 +800,7 @@ def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]
     # The preview must show THIS customer's file before anything is sent.
     try:
         page.wait_for_selector(CAPTION_BOX, timeout=20000)
-        page.wait_for_selector(f"[aria-label^='Open document, {file_name}']", timeout=10000)
+        page.wait_for_selector(PREVIEW_DOC.format(file_name=file_name), timeout=10000)
     except Exception:
         _reset_ui(page)
         return "Failed", "document preview did not show the right PDF"

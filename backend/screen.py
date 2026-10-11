@@ -131,26 +131,5 @@ async def evaluate(port: int, expression: str):
     return res.get("result", {}).get("value")
 
 
-# What the page shows → connection state (checked whenever the remote screen refreshes)
-WHATSAPP_STATE_JS = """(() => {
-  if (document.querySelector('#pane-side')) return 'linked';
-  if (document.querySelector('canvas[aria-label*="Scan"], canvas[aria-label*="QR"], div[data-ref]')) return 'unlinked';
-  return 'unknown';
-})()"""
-
-PORTAL_STATE_JS = """(() => {
-  const t = (document.body ? document.body.innerText : '').slice(0, 4000);
-  if (/OTP Verification|Security Question|User ID\\*?\\s*\\n|^\\s*Login\\s*$/m.test(t) || /login|sso/i.test(location.pathname)) return 'logged_out';
-  if (/Renewals|Dashboard|Policy Number/i.test(t) && location.hostname.includes('starhealth')) return 'logged_in';
-  return 'unknown';
-})()"""
-
-
-async def cookie_expiry(port: int, url: str, name: str) -> str:
-    """ISO time a cookie expires ('' if absent / session-only) — e.g. the portal's login token."""
-    [res] = await _cdp(port, ("Network.getCookies", {"urls": [url]}))
-    for c in res.get("cookies", []):
-        if c.get("name") == name and c.get("expires", -1) > 0:
-            from datetime import datetime
-            return datetime.fromtimestamp(c["expires"]).isoformat(timespec="seconds")
-    return ""
+# What the page shows → connection state (checked when the remote screen refreshes)
+from sites import WHATSAPP_STATE_JS, PORTAL_STATE_JS  # noqa: E402,F401

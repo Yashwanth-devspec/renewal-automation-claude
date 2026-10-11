@@ -82,6 +82,19 @@ interferes — and closing it does not stop the run. Runs never need the screen 
 **Never copy a WhatsApp session folder** from another computer to the server: the same
 linked device used in two places gets logged out. Always link the server with its own QR scan.
 
+## When Star Health or WhatsApp change their website
+
+- **Every morning at 08:00** (`HEALTH_CHECK_TIME`) the server checks each advisor — read-only, nothing is
+  sent: the portal's Renewals page and customer cards can be read, and WhatsApp is linked and its search
+  works. Problems show as a red banner on the Advisors page and the advisor's dashboard; an expired portal
+  login / unlinked WhatsApp shows as "Before your next run". **Check now** runs it any time.
+- When a check or a run fails, a **snapshot** (screenshot + the page) is saved — **Snapshot** button on the
+  Advisors card / dashboard banner. It shows exactly what changed.
+- Everything that depends on the two websites is in **`sites.py`** (labels, button texts, selectors) —
+  usually a one- or two-line change there fixes a break. Then: run the tests, redeploy (below), **Check now**.
+- The automation never guesses: if WhatsApp behaves unexpectedly it doesn't send (self-check, chat and PDF
+  checks), so a site change causes "Failed" rows to retry later — never a message to the wrong person.
+
 ## Updating
 
 ```bash

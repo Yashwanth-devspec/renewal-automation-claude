@@ -36,12 +36,15 @@ import browser as chrome           # noqa: E402  shared Chrome launcher
 import accounts                    # noqa: E402  who can log in
 import auth                        # noqa: E402  session cookie
 import screen                      # noqa: E402  remote screen (portal OTP, WhatsApp QR)
+import sites                       # noqa: E402  everything specific to the two websites
 
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
+HEALTH_SCRIPT = os.path.join(BASE_DIR, "health_check.py")
+HEALTH_CHECK_TIME = os.environ.get("HEALTH_CHECK_TIME", "08:00")   # daily, server time (Asia/Kolkata in Docker)
 DASHBOARD_DIR = os.path.join(BASE_DIR, "frontend", "dist")  # built by `npm run build`
 ADVISORS_DIR = os.path.join(config.DATA_DIR, "advisors")
-SCREEN_URLS = {"portal": config.STARHEALTH_URL, "whatsapp": "https://web.whatsapp.com"}
+SCREEN_URLS = {"portal": sites.PORTAL_URL, "whatsapp": sites.WHATSAPP_URL}
 BASE_PORT = 9300                   # advisor in slot N gets ports 9300+2N (portal) and 9301+2N (WhatsApp)
 MAX_LOG_LINES = 2000
 
@@ -68,6 +71,9 @@ class Workspace:
         self.settings_path = os.path.join(self.dir, "settings.json")
         self.stop_flag = os.path.join(self.dir, ".stop_requested")
         self.connections_path = os.path.join(self.dir, "connections.json")
+        self.health_path = os.path.join(self.dir, "health.json")
+        self.snapshot_dir = os.path.join(self.dir, "snapshots")
+        self.checking = False                # the daily health check is running (runs wait for it)
         # live run state — the single source of truth for this advisor's dashboard
         self.running = False
         self.stop_requested = False
@@ -170,7 +176,7 @@ def try_begin(ws: Workspace, phase: str, mode: str) -> bool:
     """Start a phase unless one is already running — atomically, so two clicks
     (e.g. the advisor and the admin at the same moment) can't start two runs."""
     with ws.start_lock:
-        if ws.running:
+        if ws.running or ws.checking:
             return False
         begin(ws, phase, mode)
         return True
@@ -264,6 +270,99 @@ def run_script(ws: Workspace, path: str, env: dict) -> bool:
         if not ws.stop_requested:
             log_append(ws, f"Error: {ex}", "err")
         return False
+
+
+# ── Daily health check: is the automation still working with today's sites? ──
+def read_health(ws: Workspace) -> dict:
+    def compute():
+        try:
+            with open(ws.health_path, encoding="utf-8") as f:
+                return json.load(f)
+        except (FileNotFoundError, ValueError):
+            return {}
+    return ws.cached("health", ws.health_path, compute)
+
+
+def snapshots(ws: Workspace) -> list:
+    """Failure snapshots (screenshot + page), newest first."""
+    try:
+        names = {f.rsplit(".", 1)[0] for f in os.listdir(ws.snapshot_dir) if f.endswith((".png", ".html"))}
+    except FileNotFoundError:
+        return []
+    return sorted(names, reverse=True)
+
+
+def run_health_check(ws: Workspace, why: str) -> bool:
+    """Run health_check.py for this advisor (blocking). False if a run/check is already going."""
+    with ws.start_lock:
+        if ws.running or ws.checking:
+            return False
+        ws.checking = True
+    try:
+        view = connections_view(ws)
+        parts = [n for n in ("portal", "whatsapp") if view[n]["state"] != "not_setup"]
+        before = set(snapshots(ws))
+        log_append(ws, f"=== {why}: checking the portal and WhatsApp still work (nothing is sent) ===")
+        env = ws.script_env(HEALTH_PARTS=",".join(parts))
+        proc = subprocess.Popen([sys.executable, HEALTH_SCRIPT], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1, env=env, cwd=BASE_DIR)
+        result = {}
+        for line in proc.stdout:
+            line = line.rstrip()
+            if line.startswith("HEALTH_RESULT "):
+                result = json.loads(line[len("HEALTH_RESULT "):])
+            elif line:
+                log_append(ws, line, _tag_for(line))
+        proc.wait()
+        proc.stdout.close()
+        if not result:
+            result = {n: {"status": "broken", "message": "The check itself crashed — see the log."} for n in ("portal", "whatsapp")}
+        # what the check saw also tells us the login state
+        if result.get("portal", {}).get("status") == "ok":
+            ws.set_connection("portal", "logged_in")
+        elif result.get("portal", {}).get("status") == "needs_login":
+            ws.set_connection("portal", "logged_out")
+        if result.get("whatsapp", {}).get("status") == "ok":
+            ws.set_connection("whatsapp", "linked")
+        elif result.get("whatsapp", {}).get("status") == "needs_link":
+            ws.set_connection("whatsapp", "unlinked")
+        statuses = [r["status"] for r in result.values()]
+        overall = "broken" if "broken" in statuses else "attention" if {"needs_login", "needs_link"} & set(statuses) else "ok"
+        health = {"at": datetime.now().isoformat(timespec="seconds"), "why": why, "overall": overall,
+                  "parts": result, "snapshots": sorted(set(snapshots(ws)) - before, reverse=True)}
+        tmp = ws.health_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(health, f)
+        os.replace(tmp, ws.health_path)
+        log_append(ws, {"ok": "✅ Check passed — everything works.",
+                        "attention": "⚠️  Check: a login needs renewing (see the dashboard).",
+                        "broken": "❌ Check found a problem — a website may have changed (see the dashboard)."}[overall],
+                   {"ok": "ok", "attention": "warn", "broken": "err"}[overall])
+        return True
+    finally:
+        ws.checking = False
+
+
+async def _daily_health_checks():
+    """Every day at HEALTH_CHECK_TIME, check each advisor once (one at a time, to spare memory).
+    An advisor who is running something or has a screen open is retried a minute later."""
+    while True:
+        await asyncio.sleep(60)
+        now = datetime.now()
+        if now.strftime("%H:%M") < HEALTH_CHECK_TIME:
+            continue
+        today = now.strftime("%Y-%m-%d")
+        for a in accounts.advisors():
+            ws = get_workspace(a["id"])
+            if read_health(ws).get("at", "").startswith(today) or ws._caches.get("health_tried") == today:
+                continue
+            view = connections_view(ws)
+            if all(view[n]["state"] == "not_setup" for n in ("portal", "whatsapp")):
+                continue                                   # nothing set up yet — nothing to check
+            if ws.running or ws.checking or any(time.time() - t < SCREEN_IDLE_SECONDS for t in ws.screen_seen.values()):
+                continue                                   # busy — try again next minute
+            ws._caches["health_tried"] = today
+            await asyncio.to_thread(run_health_check, ws, "Daily check")
 
 
 # ── Settings: config.py defaults + this advisor's settings.json ──────────────
@@ -425,6 +524,8 @@ def status(ws: Workspace) -> dict:
         "details_ready": bool(str(s["ADVISOR_NAME"]).strip() and len(re.sub(r"\D", "", str(s["ADVISOR_PHONE"]))) >= 10
                               and (not s["SAFE_TEST_MODE"] or _show_phone(s["TEST_NUMBER"]))),
         "advisor": advisor_info(ws),
+        "checking": ws.checking,
+        "health": read_health(ws),
     }
 
 
@@ -502,6 +603,7 @@ async def _startup():
     os.makedirs(ADVISORS_DIR, exist_ok=True)
     accounts.bootstrap_admin()
     asyncio.create_task(_close_idle_screens())
+    asyncio.create_task(_daily_health_checks())
 
 
 @app.get("/health")
@@ -561,7 +663,8 @@ def admin_list(admin: dict = Depends(require_admin)):
                     "created": a.get("created"), "running": s["running"], "phase": s["phase"], "mode": s["mode"],
                     "progress": s["progress"], "attention": s["attention"], "last_event": s["last_event"],
                     "csv": {k: s["csv"][k] for k in ("total", "pending", "sent", "run_label")},
-                    "safe_test_mode": s["safe_test_mode"], "screens": s["screens"]})
+                    "safe_test_mode": s["safe_test_mode"], "screens": s["screens"],
+                    "checking": s["checking"], "health": s["health"]})
     return {"advisors": out}
 
 
@@ -789,7 +892,7 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
         raise HTTPException(status_code=400, detail="Unknown mode")
     check_dates(req)
     if not try_begin(ws, "scrape", req.mode):
-        return {"status": "error", "message": "Already running"}
+        return {"status": "error", "message": "The daily check is running — try again in a minute." if ws.checking else "Already running"}
     env = ws.script_env(RENEWAL_MODE=req.mode, RENEWAL_FROM=req.from_date, RENEWAL_TO=req.to_date)
     if req.mode == "grace":
         log_append(ws, "=== Grace Period scrape (whole Grace tab) ===")
@@ -874,7 +977,7 @@ def start_phase2(req: Phase2Request, ws: Workspace = Depends(workspace_for)):
         return {"status": "error", "message": "Test mode is on but there's no test number — add it in Settings "
                                               "(or turn test mode off for real customers). Nothing was sent."}
     if not try_begin(ws, "send", req.mode):
-        return {"status": "error", "message": "Already running"}
+        return {"status": "error", "message": "The daily check is running — try again in a minute." if ws.checking else "Already running"}
     env = ws.script_env(RENEWAL_MODE=req.mode, RENEWAL_FROM=req.from_date, RENEWAL_TO=req.to_date)
     log_append(ws, "▶ Phase 2: Sending WhatsApp messages…")
 
@@ -918,6 +1021,38 @@ def stop_run(ws: Workspace = Depends(workspace_for)):
     return {"status": "stop_requested"}
 
 
+# ── Health check + failure snapshots ─────────────────────────────────────────
+@app.post("/api/health/check")
+def health_check_now(ws: Workspace = Depends(workspace_for)):
+    """Run the health check now, in the background ("Check now")."""
+    if ws.running or ws.checking:
+        return {"status": "error", "message": "Busy — a run or a check is already going."}
+    if any(chrome.is_running(n, ws.port(n)) for n in SCREEN_URLS):
+        return {"status": "error", "message": "A portal or WhatsApp screen is open — press Done on it first."}
+    threading.Thread(target=run_health_check, args=(ws, "Check now"), daemon=True).start()
+    return {"status": "started"}
+
+
+@app.get("/api/snapshots")
+def list_snapshots(ws: Workspace = Depends(workspace_for)):
+    return {"snapshots": snapshots(ws)}
+
+
+@app.get("/api/snapshots/{name}")
+def download_snapshot(name: str, ws: Workspace = Depends(workspace_for)):
+    """One snapshot (screenshot + page HTML) as a zip — what to send when a site changed."""
+    if name not in snapshots(ws):
+        raise HTTPException(status_code=404, detail="No such snapshot")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for ext in (".png", ".html"):
+            path = os.path.join(ws.snapshot_dir, name + ext)
+            if os.path.exists(path):
+                z.write(path, arcname=name + ext)
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="snapshot_{ws.id}_{name}.zip"'})
+
+
 # ── Remote screen: see and operate this advisor's server Chrome ──────────────
 def _screen_port(ws: Workspace, name: str) -> int:
     if name not in SCREEN_URLS:
@@ -933,6 +1068,8 @@ async def screen_open(name: str, ws: Workspace = Depends(workspace_for)):
     """Open the portal / WhatsApp browser outside a run (to log in or link WhatsApp)."""
     if name not in SCREEN_URLS:
         raise HTTPException(status_code=404, detail="Unknown screen")
+    if ws.checking:
+        raise HTTPException(status_code=409, detail="The daily check is using the browser — try again in a minute")
     if ws.running:
         if ws.uses(name):
             return {"status": "ok"}   # the run already has it open
@@ -967,7 +1104,7 @@ async def screen_shot(name: str, ws: Workspace = Depends(workspace_for)):
         state = await screen.evaluate(port, js)
         expires = ""
         if name == "portal" and state == "logged_in":
-            expires = await screen.cookie_expiry(port, config.STARHEALTH_URL, "partner_accessToken")
+            expires = await screen.cookie_expiry(port, sites.PORTAL_URL, sites.PORTAL_TOKEN_COOKIE)
         # The portal passes through its login address while it signs in with a
         # saved login — only believe "logged out" when seen twice in a row
         previous = ws._caches.get(f"seen_{name}")
@@ -976,7 +1113,7 @@ async def screen_shot(name: str, ws: Workspace = Depends(workspace_for)):
             ws.set_connection(name, state, expires)
         # Freshly linked WhatsApp often greets with "What's new" — close it (a run does this itself)
         if name == "whatsapp" and state == "linked" and not ws.uses(name):
-            await screen.evaluate(port, chrome.WHATSAPP_DISMISS_POPUP_JS)
+            await screen.evaluate(port, sites.WHATSAPP_DISMISS_POPUP_JS)
     except Exception:
         pass
     return Response(img, media_type="image/jpeg", headers={"Cache-Control": "no-store"})

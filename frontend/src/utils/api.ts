@@ -35,8 +35,8 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
 }
 
 /** Download a file the backend returns as an attachment, keeping its file name. */
-async function downloadFrom(path: string, fallbackName: string, emptyMessage: string): Promise<void> {
-  const res = await apiFetch(path)
+async function downloadFrom(path: string, fallbackName: string, emptyMessage: string, advisor?: string): Promise<void> {
+  const res = await apiFetch(path, advisor ? { headers: { 'X-Advisor': advisor } } : {})
   if (!res.ok) throw new Error(emptyMessage)
   const disposition = res.headers.get('Content-Disposition') || ''
   const name = disposition.match(/filename="?([^";]+)"?/)?.[1] || fallbackName
@@ -59,3 +59,7 @@ export const downloadCsv = () =>
 /** Download all renewal notice PDFs of the current list as one zip. */
 export const downloadPdfs = () =>
   downloadFrom('/api/renewals/pdfs', 'Renewal_PDFs.zip', 'No renewal PDFs in the current list')
+
+/** A failure snapshot (screenshot + page) as a zip — what to send when a website changed. */
+export const downloadSnapshot = (name: string, advisor?: string) =>
+  downloadFrom(`/api/snapshots/${encodeURIComponent(name)}`, `snapshot_${name}.zip`, 'That snapshot is no longer available', advisor)
