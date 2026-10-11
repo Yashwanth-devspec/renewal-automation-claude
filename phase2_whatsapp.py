@@ -53,7 +53,7 @@ from playwright._impl._errors import TargetClosedError
 
 from config import (
     CSV_PATH, WHATSAPP_MESSAGE, STOP_FLAG, HISTORY_PATH,
-    DRY_RUN_WHATSAPP, ADVISOR_PHONE,
+    DRY_RUN_WHATSAPP, ADVISOR_PHONE, ADVISOR_NAME, ADVISOR_TITLE, ADVISOR_COMPANY,
 )
 import browser as chrome  # shared Chrome launcher (browser.py)
 
@@ -475,6 +475,9 @@ def _process_customer(page, row, mobile: str, pdf_path: str) -> Tuple[str, str]:
             product_type=row.get("product_type", "").strip(),
             sum_insured=sum_insured,
             advisor_phone=_display_phone(ADVISOR_PHONE),
+            advisor_name=ADVISOR_NAME,
+            advisor_title=ADVISOR_TITLE,
+            advisor_company=ADVISOR_COMPANY,
         )
     except (KeyError, IndexError, ValueError) as e:
         return "Failed", f"message template error ({e})"

@@ -7,6 +7,9 @@ export default function Settings() {
   const [config, setConfig] = useState({
     SAFE_TEST_MODE: true,
     TEST_NUMBER: '',
+    ADVISOR_NAME: '',
+    ADVISOR_TITLE: '',
+    ADVISOR_COMPANY: '',
     ADVISOR_PHONE: '',
     WHATSAPP_MESSAGE: '',
     REMINDER_MESSAGE: '',
@@ -24,6 +27,9 @@ export default function Settings() {
             ...d,
             SAFE_TEST_MODE: Boolean(d.SAFE_TEST_MODE),
             TEST_NUMBER: d.TEST_NUMBER ?? '',
+            ADVISOR_NAME: d.ADVISOR_NAME ?? '',
+            ADVISOR_TITLE: d.ADVISOR_TITLE ?? '',
+            ADVISOR_COMPANY: d.ADVISOR_COMPANY ?? '',
             ADVISOR_PHONE: d.ADVISOR_PHONE ?? '',
             WHATSAPP_MESSAGE: d.WHATSAPP_MESSAGE ?? '',
             REMINDER_MESSAGE: d.REMINDER_MESSAGE ?? '',
@@ -104,21 +110,27 @@ export default function Settings() {
       {/* Section 3 */}
       <h3 style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>📞 Advisor Details</h3>
       <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
-        Shown in the footer of every WhatsApp message sent to customers.
+        Your signature at the end of every WhatsApp message ({'{advisor_name}'}, {'{advisor_title}'}, {'{advisor_company}'}, {'{advisor_phone}'}).
       </p>
-      <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
-        <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Advisor Phone Number</label>
-        <input
-          className="input-field"
-          value={config.ADVISOR_PHONE}
-          onChange={e => handleChange('ADVISOR_PHONE', e.target.value)}
-        />
+      <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem', display: 'grid', gap: '1rem', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+        {([
+          ['ADVISOR_NAME', 'Name', 'N Shiva'],
+          ['ADVISOR_TITLE', 'Title', 'Senior Insurance Advisor'],
+          ['ADVISOR_COMPANY', 'Company line', 'LIC & Star Health Insurance'],
+          ['ADVISOR_PHONE', 'Phone number', '9876543210'],
+        ] as const).map(([key, label, example]) => (
+          <div key={key}>
+            <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>{label}</label>
+            <input className="input-field" value={config[key]} placeholder={`e.g. ${example}`}
+              onChange={e => handleChange(key, e.target.value)} />
+          </div>
+        ))}
       </div>
 
       {/* Message Templates */}
       <h3 style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>💬 Message Templates</h3>
       <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
-        Placeholders available: {`{name}, {policy_no}, {expiry_date}, {premium}, {product_type}, {sum_insured}, {advisor_phone}`}
+        Placeholders available: {`{name}, {policy_no}, {expiry_date}, {premium}, {product_type}, {sum_insured}, {advisor_name}, {advisor_title}, {advisor_company}, {advisor_phone}`}
       </p>
       <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
         <div style={{ marginBottom: '1.5rem' }}>

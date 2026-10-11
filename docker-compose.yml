@@ -9,7 +9,7 @@ services:
       - COOKIE_SECURE=1          # login cookie only over HTTPS
     volumes:
       - ./data:/data             # CSV, PDFs, send history, logged-in browser sessions
-    shm_size: "1gb"              # Chromium needs more shared memory than Docker's default
+    shm_size: "2gb"              # Chromium (one per advisor running) needs shared memory
     expose:
       - "8000"
 

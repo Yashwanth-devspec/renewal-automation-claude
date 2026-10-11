@@ -34,16 +34,22 @@ HEADLESS = os.environ.get("HEADLESS", "0") == "1"
 # ─────────────────────────────────────────────
 # WHATSAPP MESSAGE TEMPLATES
 # ─────────────────────────────────────────────
-# Available placeholders: {name}, {policy_no}, {expiry_date}, {premium}, {product_type}, {sum_insured}, {advisor_phone}
+# Available placeholders: {name}, {policy_no}, {expiry_date}, {premium}, {product_type}, {sum_insured},
+# {advisor_name}, {advisor_title}, {advisor_company}, {advisor_phone}
 # ({advisor_phone} is ADVISOR_PHONE below, shown as 9876543210)
 # ({sum_insured} is shown as 5,00,000; a line with it is left out when the amount is unknown)
 # Short, form-style format (like a standard LIC payment reminder) — a
 # greeting, the due date, a one-line action, "ignore if already paid",
 # and the signature. No paragraphs, nothing to read past a glance.
 
-# Phone number shown in messages for customers who need help — same number
-# this WhatsApp bot sends from.
-ADVISOR_PHONE = "9876543210"
+# The advisor's own details, used in the message signature. Each advisor sets
+# these in Settings (saved per advisor); these are only the starting values.
+ADVISOR_NAME    = "Advisor"
+ADVISOR_TITLE   = "Insurance Advisor"
+ADVISOR_COMPANY = "Star Health Insurance"
+# Phone number shown in messages for customers who need help — usually the
+# same number this WhatsApp sends from.
+ADVISOR_PHONE   = ""
 
 SIGNATURE = (
     "Regards,\n"
@@ -54,13 +60,13 @@ SIGNATURE = (
 )
 
 # Sent during "Send Renewal Notices" — includes the PDF attachment.
-WHATSAPP_MESSAGE = '🔔 *RENEWAL DUE — Star Health Insurance*\n\nDear *{name}*,\nyour health cover is due for renewal 👇\n\n📅 Due date: *{expiry_date}*\n💰 Premium: *₹{premium}*\n🏥 Cover: *₹{sum_insured}*\n🛡️ Plan: {product_type}\n📄 Policy No: {policy_no}\n\n📎 Your renewal notice is attached.\n✅ Renew before the due date to keep your cover and benefits running without a break.\n\nRegards,\n*N Shiva* · Senior Insurance Advisor\nLIC & Star Health Insurance · 📞 {advisor_phone}'
+WHATSAPP_MESSAGE = '🔔 *RENEWAL DUE — Star Health Insurance*\n\nDear *{name}*,\nyour health cover is due for renewal 👇\n\n📅 Due date: *{expiry_date}*\n💰 Premium: *₹{premium}*\n🏥 Cover: *₹{sum_insured}*\n🛡️ Plan: {product_type}\n📄 Policy No: {policy_no}\n\n📎 Your renewal notice is attached.\n✅ Renew before the due date to keep your cover and benefits running without a break.\n\nRegards,\n*{advisor_name}* · {advisor_title}\n{advisor_company} · 📞 {advisor_phone}'
 
 # Sent during "Send Reminders" (~15 days later) — text only, no attachment,
 # since the customer already received the renewal notice + PDF earlier.
 # Only sent to customers who still appear on the portal's renewal list
 # (i.e. haven't paid yet).
-REMINDER_MESSAGE = '⏰ Reminder, *{name}*\n\nYour Star Health policy expires on *{expiry_date}* — only a few days left!\n\n💰 Premium: *₹{premium}*\n📄 Policy: {policy_no}\n\nRenew now to keep your cover active 🛡️\nAlready paid? Please ignore this 🙏\n\n— N Shiva 📞 {advisor_phone}'
+REMINDER_MESSAGE = '⏰ Reminder, *{name}*\n\nYour Star Health policy expires on *{expiry_date}* — only a few days left!\n\n💰 Premium: *₹{premium}*\n📄 Policy: {policy_no}\n\nRenew now to keep your cover active 🛡️\nAlready paid? Please ignore this 🙏\n\n— {advisor_name} 📞 {advisor_phone}'
 
 # ─────────────────────────────────────────────
 # BEHAVIOUR FLAGS
@@ -84,7 +90,7 @@ SEND_DELAY_SECONDS = (3, 6)
 # The UI's log will print a loud warning on every run while this is True,
 # so you don't forget to turn it off.
 SAFE_TEST_MODE = True
-TEST_NUMBER    = "9876543210"
+TEST_NUMBER    = ""
 
 # ─────────────────────────────────────────────
 # SETTINGS SAVED FROM THE DASHBOARD
@@ -93,7 +99,8 @@ TEST_NUMBER    = "9876543210"
 # settings survive redeploys. Values there override the defaults above.
 import json as _json
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
-EDITABLE_SETTINGS = ("SAFE_TEST_MODE", "TEST_NUMBER", "ADVISOR_PHONE", "WHATSAPP_MESSAGE", "REMINDER_MESSAGE")
+EDITABLE_SETTINGS = ("SAFE_TEST_MODE", "TEST_NUMBER", "ADVISOR_NAME", "ADVISOR_TITLE", "ADVISOR_COMPANY",
+                     "ADVISOR_PHONE", "WHATSAPP_MESSAGE", "REMINDER_MESSAGE")
 try:
     with open(SETTINGS_PATH, encoding="utf-8") as _f:
         _saved = _json.load(_f)

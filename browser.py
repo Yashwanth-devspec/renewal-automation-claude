@@ -17,17 +17,23 @@ import urllib.request
 
 from config import PROFILES_DIR, CHROME_BINARY, HEADLESS
 
-PORTS = {"portal": 9222, "whatsapp": 9223}
+DEFAULT_PORTS = {"portal": 9222, "whatsapp": 9223}
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
-def cdp_url(name: str) -> str:
-    return f"http://127.0.0.1:{PORTS[name]}"
+def port_for(name: str, port: int = 0) -> int:
+    """The DevTools port: given, else PORTAL_PORT / WHATSAPP_PORT (set per advisor
+    by the backend, so advisors' browsers never collide), else the default."""
+    return port or int(os.environ.get(f"{name.upper()}_PORT", DEFAULT_PORTS[name]))
 
 
-def is_running(name: str) -> bool:
+def cdp_url(name: str, port: int = 0) -> str:
+    return f"http://127.0.0.1:{port_for(name, port)}"
+
+
+def is_running(name: str, port: int = 0) -> bool:
     try:
-        with urllib.request.urlopen(f"{cdp_url(name)}/json/version", timeout=1):
+        with urllib.request.urlopen(f"{cdp_url(name, port)}/json/version", timeout=1):
             return True
     except Exception:
         return False
@@ -72,24 +78,27 @@ def profile_dir(name: str) -> str:
     return os.environ.get(f"{name.upper()}_PROFILE_DIR") or os.path.join(PROFILES_DIR, name)
 
 
-def stop(name: str):
+def stop(name: str, port: int = 0):
     """Close a Chrome left running on this job's port."""
-    subprocess.run(["pkill", "-f", f"remote-debugging-port={PORTS[name]}"], capture_output=True)
+    port = port_for(name, port)
+    subprocess.run(["pkill", "-f", f"remote-debugging-port={port} "], capture_output=True)
+    subprocess.run(["pkill", "-f", f"remote-debugging-port={port}$"], capture_output=True)
     for _ in range(20):
-        if not is_running(name):
+        if not is_running(name, port):
             return
         time.sleep(0.25)
 
 
-def launch(name: str) -> subprocess.Popen:
+def launch(name: str, port: int = 0, profile: str = "") -> subprocess.Popen:
     """Start Chrome for 'portal' or 'whatsapp' with its saved profile; returns once it answers."""
-    stop(name)
-    profile = profile_dir(name)
+    port = port_for(name, port)
+    stop(name, port)
+    profile = profile or profile_dir(name)
     os.makedirs(profile, exist_ok=True)
     binary = find_chrome()
     args = [
         binary,
-        f"--remote-debugging-port={PORTS[name]}",
+        f"--remote-debugging-port={port}",
         f"--user-data-dir={profile}",
         "--no-first-run",
         "--no-default-browser-check",
@@ -106,7 +115,7 @@ def launch(name: str) -> subprocess.Popen:
             args += ["--no-sandbox"]                 # Chrome's sandbox can't run as root
     proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(80):
-        if is_running(name):
+        if is_running(name, port):
             return proc
         if proc.poll() is not None:
             break

@@ -11,12 +11,20 @@ export const API_BASE = import.meta.env.DEV ? 'http://localhost:8000' : ''
 
 export const LOGGED_OUT_EVENT = 'sr:logged-out'
 
+// The admin views one advisor's workspace at a time; every call says which.
+// (An advisor's own login always reaches only their own workspace.)
+let activeAdvisor = ''
+export const setActiveAdvisor = (id: string) => { activeAdvisor = id }
+export const eventsUrl = () =>
+  `${API_BASE}/api/events${activeAdvisor ? `?advisor=${encodeURIComponent(activeAdvisor)}` : ''}`
+
 export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      ...(activeAdvisor ? { 'X-Advisor': activeAdvisor } : {}),
       ...(options.headers as Record<string, string> | undefined),
     },
   })

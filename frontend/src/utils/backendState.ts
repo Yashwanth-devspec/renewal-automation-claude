@@ -50,7 +50,7 @@ export interface Status {
   // set while the portal login (OTP) or WhatsApp QR waits for a person
   attention: { screen: ScreenName, reason: string } | null
   screens: Record<ScreenName, boolean>   // is that server browser open right now?
-  user: string
+  advisor: { id: string, name: string }  // whose workspace this is
 }
 
 export type ScreenName = 'portal' | 'whatsapp'
