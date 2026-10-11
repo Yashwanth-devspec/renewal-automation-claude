@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
-import { RefreshCw, FolderOpen, FileSpreadsheet } from 'lucide-react'
-import { apiFetch, downloadCsv } from '../utils/api'
+import { RefreshCw, FileDown, FileSpreadsheet } from 'lucide-react'
+import { apiFetch, downloadCsv, downloadPdfs } from '../utils/api'
 import { useBackend } from '../utils/backendState'
 
 export default function DataTable() {
   const [rows, setRows] = useState<any[]>([])
+  const [error, setError] = useState('')
   const csvVersion = useBackend().status?.csv.version
 
   const fetchCSV = async () => {
@@ -21,14 +22,13 @@ export default function DataTable() {
     fetchCSV()
   }, [csvVersion])
 
-  const handleOpenDownloads = async () => {
-    await apiFetch('/api/open-downloads', { method: 'POST' })
-  }
-  const handleExportCSV = async () => {
+  // Files live on the server — these download them to this computer's Downloads folder
+  const download = (fn: () => Promise<void>) => async () => {
+    setError('')
     try {
-      await downloadCsv()
-    } catch (e) {
-      console.error('Export failed:', e)
+      await fn()
+    } catch (e: any) {
+      setError(e.message || 'Download failed')
     }
   }
 
@@ -39,17 +39,24 @@ export default function DataTable() {
           {rows.length} customer{rows.length !== 1 && 's'} in renewals.csv
         </div>
         <div style={{ display: 'flex', gap: '1rem' }}>
-          <button className="outline-btn" onClick={handleOpenDownloads} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
-            <FolderOpen size={16} /> Open PDFs
+          <button className="outline-btn" onClick={download(downloadPdfs)} disabled={!rows.length} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
+            <FileDown size={16} /> PDFs (zip)
           </button>
-          <button className="outline-btn" onClick={handleExportCSV} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
-            <FileSpreadsheet size={16} /> Open CSV
+          <button className="outline-btn" onClick={download(downloadCsv)} disabled={!rows.length} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
+            <FileSpreadsheet size={16} /> Download CSV
           </button>
           <button className="premium-btn" onClick={fetchCSV} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 1rem', fontSize: '0.85rem' }}>
             <RefreshCw size={16} /> Refresh
           </button>
         </div>
       </div>
+
+      {error && (
+        <div className="banner banner-warn" style={{ marginBottom: '1rem' }}>
+          <div className="grow"><div className="title" style={{ color: '#fbbf24' }}>{error}</div></div>
+          <button className="outline-btn btn-sm" onClick={() => setError('')}>OK</button>
+        </div>
+      )}
 
       <div className="glass-card" style={{ overflowX: 'auto', borderRadius: '12px', border: '1px solid var(--card-border)' }}>
         <table>
