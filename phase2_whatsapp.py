@@ -35,6 +35,7 @@ Set DRY_RUN_WHATSAPP=True in config.py to test without actually sending.
 
 import os
 import re
+import csv
 import sys
 import time
 import json
@@ -168,6 +169,9 @@ except ImportError:
 CHROME_BINARY = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 DEBUG_PORT    = 9223   # different port from phase1 to avoid conflicts
 STOP_FLAG     = os.path.join(BASE_DIR, ".stop_requested")
+SELF_CHECK_FAKE = "910000000000"   # can never be a real WhatsApp number
+MAX_FAILS_IN_A_ROW = 3              # then stop: WhatsApp has probably changed or logged out
+HISTORY_PATH  = os.path.join(BASE_DIR, "sent_history.csv")  # every real send, across runs
 
 # ── Mode: "notice" (PDF + caption) or "reminder" (text only, no attachment) ───
 RENEWAL_MODE  = os.environ.get("RENEWAL_MODE", "notice").strip().lower()
@@ -308,8 +312,7 @@ def run_whatsapp_sender() -> bool:
     time.sleep(3)
 
     try:
-        _run_sender_session(df, pending)
-        return True
+        return _run_sender_session(df, pending)
     except Exception as e:
         log(f"❌ Fatal error: {e}")
         import traceback; traceback.print_exc()
@@ -450,6 +453,15 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
         subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'])
         time.sleep(3)  # let the chat list finish settling
 
+        problem = _self_check(page)
+        if problem:
+            log(f"❌ WhatsApp self-check failed: {problem}")
+            log("   Nothing was sent. Check WhatsApp Web (logged in? page changed?) and run again.")
+            raise Exception(f"WhatsApp self-check failed: {problem}")
+        log("✅ WhatsApp self-check passed (search works) — starting to send.")
+
+        fails_in_a_row = 0
+        aborted = False
         for i, (idx, row) in enumerate(pending.iterrows()):
             if _stop_requested():
                 log("🛑 Stop requested — not starting any more customers.")
@@ -468,6 +480,7 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
             if status == "Sent":
                 df.loc[idx, TRACKING_COLUMN] = "Yes"
                 df.loc[idx, "send_status"] = "Sent"
+                _record_sent(row)
                 log(f"  ✅ Sent to {name}")
             else:
                 df.loc[idx, "send_status"] = f"{status}: {reason}" if reason else status
@@ -478,6 +491,14 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
             elapsed = time.time() - start
             remaining = len(pending) - i - 1
             log(f"  ⏱ done in {elapsed:.1f}s — {remaining} left")
+
+            # "Failed" = WhatsApp misbehaved (not a data issue like Not on WhatsApp)
+            fails_in_a_row = fails_in_a_row + 1 if status == "Failed" else 0
+            if fails_in_a_row >= MAX_FAILS_IN_A_ROW and remaining > 0:
+                log(f"❌ {MAX_FAILS_IN_A_ROW} sends failed in a row — stopping so WhatsApp can be checked.")
+                log("   Customers not reached are still pending — use Review & send to continue.")
+                aborted = True
+                break
 
             if remaining > 0 and status in ("Sent", "Failed") and not DRY_RUN_WHATSAPP:
                 pause = random.uniform(*SEND_DELAY_SECONDS)
@@ -501,6 +522,7 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
             for _, r in rows.iterrows():
                 log(f"      • {r['name']} ({r['mobile']}) — {r['send_status']}")
     log(f"{'='*50}\n")
+    return not aborted
 
 
 def _display_phone(raw: str) -> str:
@@ -661,6 +683,46 @@ def _paste_into(page, box_selector: str, message: str) -> bool:
     if _box_text(box):
         _clear_box(page, box)
     return False
+
+
+def _record_sent(row):
+    """
+    Append a real send to sent_history.csv. The review screen uses it to flag
+    customers who already got this notice/reminder for the same expiry (e.g.
+    when two months' date ranges overlap). Test-mode and dry-run sends never
+    reached the customer, so they are not recorded.
+    """
+    if SAFE_TEST_MODE or DRY_RUN_WHATSAPP:
+        return
+    new_file = not os.path.exists(HISTORY_PATH)
+    with open(HISTORY_PATH, "a", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        if new_file:
+            w.writerow(["sent_at", "mode", "policy_no", "expiry_date", "name", "mobile"])
+        w.writerow([datetime.now().strftime("%d-%m-%Y %H:%M"), RENEWAL_MODE,
+                    row["policy_no"], row["expiry_date"], row["name"], row["mobile"]])
+
+
+def _self_check(page) -> Optional[str]:
+    """
+    Before messaging anyone, prove WhatsApp search still behaves the way this
+    script expects: a number that can't exist must come back "not found", and
+    the test number (if set) must be found. Only searches — nothing is opened
+    or sent. Returns a problem description, or None when all is well.
+    """
+    try:
+        result, _, info = _search_new_chat(page, SELF_CHECK_FAKE)
+        if result != "not_found":
+            return f"a fake number wasn't reported as 'not found' ({result} {info})".strip()
+        test = re.sub(r"\D", "", TEST_NUMBER or "")
+        if len(test) == 12:
+            result, _, info = _search_new_chat(page, test)
+            if result != "found":
+                return f"the test number {TEST_NUMBER} wasn't found ({result} {info})".strip()
+        page.locator(DRAWER_SEARCH).first.fill("")
+        return None
+    except Exception as e:
+        return f"WhatsApp search didn't work ({e})"
 
 
 def _compose_label(page) -> str:

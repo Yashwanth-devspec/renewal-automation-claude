@@ -145,6 +145,11 @@ export default function Dashboard() {
               {' · '}{elapsed(status.started_at, now)}
               {status.stopping && ' · stopping after the current customer…'}
             </div>
+            {sending && !status.stopping && (
+              <div className="detail" style={{ color: '#fcd34d' }}>
+                Please don't use the keyboard or mouse until sending finishes — it pastes each message.
+              </div>
+            )}
             <div className="progress-track">
               <div className={`progress-bar ${sending && p.total ? '' : 'indeterminate'}`}
                 style={sending && p.total ? { width: `${Math.max(pct, 3)}%` } : undefined} />

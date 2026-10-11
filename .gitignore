@@ -5,6 +5,7 @@ __pycache__/
 # Data & PII (Do not upload real customer data!)
 renewals.csv
 renewals.csv.tmp
+sent_history.csv
 sent_log.json
 downloads/
 debug/

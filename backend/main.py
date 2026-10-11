@@ -24,6 +24,7 @@ PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
 DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
 STOP_FLAG = os.path.join(BASE_DIR, ".stop_requested")
 DASHBOARD_DIR = os.path.join(BASE_DIR, "frontend", "dist")  # built by `npm run build`
+HISTORY_PATH = os.path.join(BASE_DIR, "sent_history.csv")   # written by phase 2 on every real send
 
 app = FastAPI()
 
@@ -265,6 +266,23 @@ def get_csv():
         except Exception: pass
     return {"rows": rows}
 
+_history_cache = {"version": None, "value": {}}
+
+def _sent_history() -> dict:
+    """{(mode, policy_no, expiry_date): sent_at} for every real send so far."""
+    try:
+        version = os.path.getmtime(HISTORY_PATH)
+    except OSError:
+        return {}
+    if _history_cache["version"] != version:
+        value = {}
+        with open(HISTORY_PATH, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                value[(r["mode"], r["policy_no"], r["expiry_date"])] = r["sent_at"]
+        _history_cache.update(version=version, value=value)
+    return _history_cache["value"]
+
+
 def _pending_note(row: dict, mode: str):
     """(note shown in the review screen, ticked by default?) for one unsent customer."""
     mobile = (row.get("mobile") or "").strip()
@@ -274,6 +292,10 @@ def _pending_note(row: dict, mode: str):
         return "No mobile number", False
     if mode == "notice" and not (pdf and os.path.exists(pdf)):
         return "No renewal PDF", False
+    sent_before = _sent_history().get((mode, row.get("policy_no", ""), row.get("expiry_date", "")))
+    if sent_before:
+        what = "Reminder" if mode == "reminder" else "Notice"
+        return f"{what} already sent {sent_before}", False
     if (row.get("send_whatsapp") or "").strip().lower() == "no":
         return "Excluded earlier", False
     if status.startswith("Not on WhatsApp"):
@@ -526,6 +548,14 @@ def _run_script(path, env):
             # Unbuffered: each log line reaches the dashboard immediately, not in 8 KB bursts
             text=True, bufsize=1, env={**env, "PYTHONUNBUFFERED": "1"}, cwd=BASE_DIR,
         )
+        # Keep the Mac (and its display) awake while this script runs — a sleeping
+        # Mac or locked screen breaks scraping and WhatsApp pasting. caffeinate
+        # exits by itself when the script's process ends.
+        try:
+            subprocess.Popen(["caffeinate", "-dis", "-w", str(state.current_proc.pid)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
         for line in state.current_proc.stdout:
             line = line.rstrip()
             if line:
