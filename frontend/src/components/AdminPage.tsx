@@ -116,8 +116,8 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
                     <button className="outline-btn btn-sm" onClick={() => setResetFor('')}>Cancel</button>
                   </div>
                 ) : (
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button className="outline-btn btn-sm" onClick={() => onOpen(a.id)}><ExternalLink size={15} /> Open workspace</button>
+                  <div className="btn-row">
+                    <button className="premium-btn btn-sm" onClick={() => onOpen(a.id)} style={{ display: 'flex', alignItems: 'center', gap: 6 }}><ExternalLink size={15} /> Open workspace</button>
                     <button className="outline-btn btn-sm" onClick={() => { setResetFor(a.id); setNewPassword('') }}><KeyRound size={15} /> Password</button>
                     <button className="outline-btn btn-sm" onClick={() => remove(a)} disabled={a.running}
                       style={{ color: '#ff8a8d' }}><Trash2 size={15} /> Remove</button>

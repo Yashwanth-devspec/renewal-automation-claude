@@ -295,6 +295,7 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
   }
 
   const scraped = csv ? describeScrapedAt(csv.scraped_at).label : ''
+  const connectedAll = status?.connections?.portal?.state === 'logged_in' && status?.connections?.whatsapp?.state === 'linked'
 
   return (
     <>
@@ -349,70 +350,6 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
 
         {renderNow()}
 
-        {/* Numbers for the list currently in renewals.csv */}
-        <section>
-          <div className="section-head">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-              <span className="section-title">Current list</span>
-              {csv?.run_label && csv.total > 0 && (
-                <span className="badge badge-grey">{csv.run_label} run{scraped && ` · scraped ${scraped}`}</span>
-              )}
-            </div>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <button className="outline-btn btn-sm" onClick={pdfs} disabled={!csv?.total}><FileDown size={15} /> PDFs (zip)</button>
-              <button className="outline-btn btn-sm" onClick={download} disabled={!csv?.total}>
-                <Download size={15} /> Download CSV
-              </button>
-            </div>
-          </div>
-          <div className="stat-grid">
-            {[
-              { label: 'Customers', value: csv?.total ?? 0, color: '#f2f3f5', icon: <Users size={16} />, sub: 'in the current list' },
-              { label: 'Notices sent', value: csv?.notices ?? 0, color: '#a5b0ff', icon: <Send size={16} />, sub: 'message + PDF' },
-              { label: 'Reminders sent', value: csv?.reminders ?? 0, color: '#5ed48c', icon: <Bell size={16} />, sub: 'text reminder' },
-              {
-                label: 'Not sent yet', value: csv?.pending ?? 0, color: '#fcd34d', icon: <Clock size={16} />,
-                sub: csv?.not_sent ? `${csv.not_sent} skipped or failed` : 'waiting for review',
-              },
-            ].map(s => (
-              <div key={s.label} className="glass-card stat-card">
-                <div className="stat-header">{s.icon} {s.label}</div>
-                <div className="stat-value" style={{ color: s.color }}>{s.value}</div>
-                <div className="stat-sub">{s.sub}</div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Connections: the logged-in browsers on the server */}
-        <section>
-          <div className="section-head">
-            <span className="section-title">Connections</span>
-          </div>
-          <div className="action-grid">
-            {([
-              { name: 'portal' as ScreenName, title: 'Star Health portal', icon: <ShieldCheck size={18} color="#a5b0ff" />,
-                text: 'Log in with your user ID, OTP and security answer. The portal keeps you logged in for about a week — after that a run asks again (“Needs you”).' },
-              { name: 'whatsapp' as ScreenName, title: 'WhatsApp', icon: <MessageCircle size={18} color="#5ed48c" />,
-                text: 'Link once by scanning the QR code with your phone (Linked devices). Messages are sent from your own WhatsApp number.' },
-            ]).map(c => (
-              <div key={c.name} className="glass-card action-card">
-                <h4 style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>{c.icon} {c.title}
-                  <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
-                    {status?.screens?.[c.name] && <span className="badge badge-blue"><span className="dot pulse" /> open</span>}
-                    <ConnectionBadge state={status?.connections?.[c.name]?.state} checkedAt={status?.connections?.[c.name]?.checked_at} expires={status?.connections?.[c.name]?.expires} />
-                  </span>
-                </h4>
-                <p className="desc">{c.text}</p>
-                <button className="outline-btn" onClick={() => setScreenOpen(c.name)}
-                  disabled={running && !runUses(c.name)}>
-                  <Monitor size={17} /> Open {c.name === 'portal' ? 'portal' : 'WhatsApp'} screen
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
-
         {/* Start a run */}
         <section>
           <div className="section-head">
@@ -466,6 +403,87 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
             </div>
           </div>
         </section>
+
+        {/* Numbers for the list currently in renewals.csv */}
+        <section>
+          <div className="section-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+              <span className="section-title">Current list</span>
+              {csv?.run_label && csv.total > 0 && (
+                <span className="badge badge-grey">{csv.run_label} run{scraped && ` · scraped ${scraped}`}</span>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <button className="outline-btn btn-sm" onClick={pdfs} disabled={!csv?.total}><FileDown size={15} /> PDFs (zip)</button>
+              <button className="outline-btn btn-sm" onClick={download} disabled={!csv?.total}>
+                <Download size={15} /> Download CSV
+              </button>
+            </div>
+          </div>
+          <div className="stat-grid">
+            {[
+              { label: 'Customers', value: csv?.total ?? 0, color: '#f2f3f5', icon: <Users size={16} />, sub: 'in the current list' },
+              { label: 'Notices sent', value: csv?.notices ?? 0, color: '#a5b0ff', icon: <Send size={16} />, sub: 'message + PDF' },
+              { label: 'Reminders sent', value: csv?.reminders ?? 0, color: '#5ed48c', icon: <Bell size={16} />, sub: 'text reminder' },
+              {
+                label: 'Not sent yet', value: csv?.pending ?? 0, color: '#fcd34d', icon: <Clock size={16} />,
+                sub: csv?.not_sent ? `${csv.not_sent} skipped or failed` : 'waiting for review',
+              },
+            ].map(s => (
+              <div key={s.label} className="glass-card stat-card compact">
+                <div className="stat-header">{s.icon} {s.label}</div>
+                <div className="stat-value" style={{ color: s.color }}>{s.value}</div>
+                <div className="stat-sub">{s.sub}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Connections: the logged-in browsers on the server */}
+        {/* Once both are connected this is one slim row; full cards while setting up */}
+        {connectedAll ? (
+          <section className="glass-card" style={{ padding: '0.75rem 1.1rem', display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+            <span className="section-title">Connections</span>
+            {(['portal', 'whatsapp'] as ScreenName[]).map(n => (
+              <span key={n} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {n === 'portal' ? <ShieldCheck size={16} color="#a5b0ff" /> : <MessageCircle size={16} color="#5ed48c" />}
+                <span style={{ fontWeight: 500 }}>{n === 'portal' ? 'Star Health portal' : 'WhatsApp'}</span>
+                <ConnectionBadge state={status?.connections?.[n]?.state} checkedAt={status?.connections?.[n]?.checked_at} expires={status?.connections?.[n]?.expires} />
+                <button className="outline-btn btn-sm" onClick={() => setScreenOpen(n)} disabled={running && !runUses(n)}>
+                  <Monitor size={14} /> Open
+                </button>
+              </span>
+            ))}
+          </section>
+        ) : (
+        <section>
+          <div className="section-head">
+            <span className="section-title">Connections</span>
+          </div>
+          <div className="action-grid">
+            {([
+              { name: 'portal' as ScreenName, title: 'Star Health portal', icon: <ShieldCheck size={18} color="#a5b0ff" />,
+                text: 'Log in with your user ID, OTP and security answer. The portal keeps you logged in for about a week — after that a run asks again (“Needs you”).' },
+              { name: 'whatsapp' as ScreenName, title: 'WhatsApp', icon: <MessageCircle size={18} color="#5ed48c" />,
+                text: 'Link once by scanning the QR code with your phone (Linked devices). Messages are sent from your own WhatsApp number.' },
+            ]).map(c => (
+              <div key={c.name} className="glass-card action-card">
+                <h4 style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>{c.icon} {c.title}
+                  <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                    {status?.screens?.[c.name] && <span className="badge badge-blue"><span className="dot pulse" /> open</span>}
+                    <ConnectionBadge state={status?.connections?.[c.name]?.state} checkedAt={status?.connections?.[c.name]?.checked_at} expires={status?.connections?.[c.name]?.expires} />
+                  </span>
+                </h4>
+                <p className="desc">{c.text}</p>
+                <button className="outline-btn" onClick={() => setScreenOpen(c.name)}
+                  disabled={running && !runUses(c.name)}>
+                  <Monitor size={17} /> Open {c.name === 'portal' ? 'portal' : 'WhatsApp'} screen
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+        )}
 
         {/* Activity */}
         <section>

@@ -120,7 +120,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
         }}>
           <div>
             <h2 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#f2f3f5', marginBottom: '4px' }}>
-              {mode === 'reminder' ? '⏰' : '✅'} Review &amp; Confirm Before Sending
+              Review &amp; Confirm Before Sending
             </h2>
             <p style={{ color: '#b5bac1', fontSize: '0.9rem' }}>
               {mode === 'reminder'
@@ -214,10 +214,10 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
                           : <CheckSquare size={18} color="#23a559" />}
                       </td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f2f3f5', fontWeight: 500 }}>{c.name}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontFamily: 'monospace', fontSize: '0.85rem' }}>{c.policy_no}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1' }}>{c.mobile}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1' }}>{c.expiry_date}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f59e0b', fontWeight: 600 }}>{c.premium}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontFamily: 'monospace', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>{c.policy_no}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', whiteSpace: 'nowrap' }}>{c.mobile}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', whiteSpace: 'nowrap' }}>{c.expiry_date}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f59e0b', fontWeight: 600, whiteSpace: 'nowrap' }}>₹{c.premium}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontSize: '0.85rem' }}>{c.product_type}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f59e0b', fontSize: '0.82rem' }}>{c.note || ''}</td>
                     </tr>
