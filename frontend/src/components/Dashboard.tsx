@@ -9,7 +9,7 @@ import SendLog from './SendLog'
 import ConfirmClearModal from './ConfirmClearModal'
 import RemoteScreen from './RemoteScreen'
 import { apiFetch, downloadCsv, downloadPdfs } from '../utils/api'
-import { useBackend, type Mode, type LastEvent, type ScreenName } from '../utils/backendState'
+import { useBackend, type Mode, type LastEvent, type ScreenName, type ConnectionState } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 
 // Today as YYYY-MM-DD in the browser's local time (toISOString() would give the UTC date).
@@ -202,6 +202,35 @@ export default function Dashboard() {
       )
     }
 
+    // First-time setup: say plainly what's still missing before a run can work
+    const conn = status.connections
+    const needWa = conn?.whatsapp?.state !== 'linked'
+    const needPortal = conn?.portal?.state !== 'logged_in'
+    if (!status.attention && (needWa || needPortal)) {
+      out.push(
+        <div key="setup" className="banner banner-run">
+          <Monitor size={20} color="#a5b0ff" />
+          <div className="grow">
+            <div className="title">
+              {needWa && needPortal ? 'Before your first run: link your WhatsApp and log in to Star Health'
+                : needWa ? 'Link your WhatsApp before sending' : 'Log in to the Star Health portal before scraping'}
+            </div>
+            <div className="detail">Done once — it's remembered after that. (Already done? Open the screen once and it's confirmed.)</div>
+          </div>
+          {needWa && (
+            <button className="premium-btn btn-sm" onClick={() => setScreenOpen('whatsapp')} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <MessageCircle size={15} /> Link WhatsApp
+            </button>
+          )}
+          {needPortal && (
+            <button className="premium-btn btn-sm" onClick={() => setScreenOpen('portal')} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <ShieldCheck size={15} /> Log in to portal
+            </button>
+          )}
+        </div>
+      )
+    }
+
     const pendingCount = csv?.pending ?? 0
     if (ev?.type === 'send_done') {
       // Result of the send first; anyone still unsent can be reviewed from here
@@ -363,8 +392,11 @@ export default function Dashboard() {
                 text: 'Link once by scanning the QR code with your phone (Linked devices). Messages are sent from your own WhatsApp number.' },
             ]).map(c => (
               <div key={c.name} className="glass-card action-card">
-                <h4 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{c.icon} {c.title}
-                  {status?.screens?.[c.name] && <span className="badge badge-blue" style={{ marginLeft: 'auto' }}><span className="dot pulse" /> open</span>}
+                <h4 style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>{c.icon} {c.title}
+                  <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                    {status?.screens?.[c.name] && <span className="badge badge-blue"><span className="dot pulse" /> open</span>}
+                    <ConnectionBadge state={status?.connections?.[c.name]?.state} checkedAt={status?.connections?.[c.name]?.checked_at} />
+                  </span>
                 </h4>
                 <p className="desc">{c.text}</p>
                 <button className="outline-btn" onClick={() => setScreenOpen(c.name)}
@@ -460,4 +492,18 @@ export default function Dashboard() {
       </motion.div>
     </>
   )
+}
+
+const CONNECTION_LABELS: Record<ConnectionState, [string, string]> = {
+  linked: ['✓ Linked', 'badge-green'],
+  logged_in: ['✓ Logged in', 'badge-green'],
+  unlinked: ['Not linked yet', 'badge-amber'],
+  logged_out: ['Not logged in', 'badge-amber'],
+  unknown: ['Not checked yet', 'badge-grey'],
+}
+
+function ConnectionBadge({ state = 'unknown', checkedAt }: { state?: ConnectionState, checkedAt?: string }) {
+  const [text, cls] = CONNECTION_LABELS[state] || CONNECTION_LABELS.unknown
+  const when = checkedAt ? describeScrapedAt(checkedAt).label : ''
+  return <span className={`badge ${cls}`} title={when ? `Last checked ${when}` : undefined}>{text}</span>
 }

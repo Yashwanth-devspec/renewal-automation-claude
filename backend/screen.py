@@ -100,3 +100,23 @@ async def navigate(port: int, url: str):
 async def current_url(port: int) -> str:
     [res] = await _cdp(port, ("Runtime.evaluate", {"expression": "location.href", "returnByValue": True}))
     return res.get("result", {}).get("value", "")
+
+
+async def evaluate(port: int, expression: str):
+    [res] = await _cdp(port, ("Runtime.evaluate", {"expression": expression, "returnByValue": True}))
+    return res.get("result", {}).get("value")
+
+
+# What the page shows → connection state (checked whenever the remote screen refreshes)
+WHATSAPP_STATE_JS = """(() => {
+  if (document.querySelector('#pane-side')) return 'linked';
+  if (document.querySelector('canvas[aria-label*="Scan"], canvas[aria-label*="QR"], div[data-ref]')) return 'unlinked';
+  return 'unknown';
+})()"""
+
+PORTAL_STATE_JS = """(() => {
+  const t = (document.body ? document.body.innerText : '').slice(0, 4000);
+  if (/OTP Verification|Security Question|User ID\\*?\\s*\\n|^\\s*Login\\s*$/m.test(t) || /login|sso/i.test(location.pathname)) return 'logged_out';
+  if (/Renewals|Dashboard|Policy Number/i.test(t) && location.hostname.includes('starhealth')) return 'logged_in';
+  return 'unknown';
+})()"""

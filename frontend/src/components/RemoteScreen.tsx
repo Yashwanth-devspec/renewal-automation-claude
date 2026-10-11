@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { X, Monitor, CornerDownLeft, Delete, ArrowRightToLine, Send } from 'lucide-react'
 import { apiFetch } from '../utils/api'
-import type { ScreenName } from '../utils/backendState'
+import { useBackend, type ScreenName } from '../utils/backendState'
 
 const TITLES: Record<ScreenName, string> = {
   portal: 'Star Health portal',
@@ -30,6 +30,9 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
   const [opening, setOpening] = useState(true)
   const [text, setText] = useState('')
   const imgRef = useRef<HTMLImageElement>(null)
+  // Server notices when the chats appear / the portal home page loads
+  const state = useBackend().status?.connections?.[name]?.state
+  const done = state === 'linked' || state === 'logged_in'
 
   // Open the browser (no-op if a run already has it), then refresh the picture ~1×/s
   useEffect(() => {
@@ -109,6 +112,15 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
           </div>
           <button onClick={close} style={{ background: 'none', border: 'none', color: '#b5bac1', cursor: 'pointer' }}><X size={22} /></button>
         </div>
+
+        {done && (
+          <div className="banner banner-ok" style={{ borderRadius: 0, borderLeft: 0, borderRight: 0 }}>
+            <div className="grow"><div className="title">
+              {name === 'whatsapp' ? '✅ WhatsApp is linked — this is remembered. You can press Done.'
+                                   : '✅ Logged in to Star Health — this is remembered. You can press Done.'}
+            </div></div>
+          </div>
+        )}
 
         <div style={{ flex: 1, overflow: 'auto', background: '#111218', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 300 }}>
           {src ? (

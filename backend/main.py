@@ -66,6 +66,7 @@ class Workspace:
         self.history = os.path.join(self.dir, "sent_history.csv")
         self.settings_path = os.path.join(self.dir, "settings.json")
         self.stop_flag = os.path.join(self.dir, ".stop_requested")
+        self.connections_path = os.path.join(self.dir, "connections.json")
         # live run state — the single source of truth for this advisor's dashboard
         self.running = False
         self.stop_requested = False
@@ -81,6 +82,26 @@ class Workspace:
         self.log_seq = 0
         self.lock = threading.Lock()
         self._caches = {}
+        # Last known state of this advisor's logins: whatsapp linked/unlinked, portal logged_in/logged_out
+        try:
+            with open(self.connections_path, encoding="utf-8") as f:
+                self.connections = json.load(f)
+        except (FileNotFoundError, ValueError):
+            self.connections = {"whatsapp": {"state": "unknown", "checked_at": ""},
+                                "portal": {"state": "unknown", "checked_at": ""}}
+
+    def set_connection(self, name: str, state: str):
+        """Remember what we last saw (only real answers — 'unknown' never overwrites)."""
+        if state not in ("linked", "unlinked", "logged_in", "logged_out"):
+            return
+        current = self.connections.get(name, {})
+        if current.get("state") == state and current.get("checked_at"):
+            return
+        self.connections[name] = {"state": state, "checked_at": datetime.now().isoformat(timespec="seconds")}
+        tmp = self.connections_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.connections, f)
+        os.replace(tmp, self.connections_path)
 
     # Chrome: own ports and session folders per advisor
     def port(self, name: str) -> int:
@@ -167,10 +188,16 @@ def track_progress(ws: Workspace, line: str):
     if "ACTION REQUIRED — Please log in to Star Health portal" in line:
         ws.attention = {"screen": "portal",
                         "reason": "The Star Health portal needs you to log in (user ID, OTP, security question)."}
+        ws.set_connection("portal", "logged_out")
     elif "WhatsApp needs linking" in line:
         ws.attention = {"screen": "whatsapp", "reason": "WhatsApp needs linking — scan the QR code with your phone."}
-    elif "Login detected" in line or "WhatsApp Web ready" in line:
+        ws.set_connection("whatsapp", "unlinked")
+    elif "Login detected" in line or "Renewals page loaded" in line:
         ws.attention = None
+        ws.set_connection("portal", "logged_in")
+    elif "WhatsApp Web ready" in line:
+        ws.attention = None
+        ws.set_connection("whatsapp", "linked")
     m = _RE_CARD.search(line)
     if m:
         ws.progress = {"done": int(m.group(1)), "total": 0}
@@ -319,6 +346,7 @@ def status(ws: Workspace) -> dict:
         "test_number": str(s["TEST_NUMBER"]),
         "attention": ws.attention,
         "screens": {name: chrome.is_running(name, ws.port(name)) for name in SCREEN_URLS},
+        "connections": ws.connections,
         "advisor": advisor_info(ws),
     }
 
@@ -792,6 +820,11 @@ async def screen_shot(name: str, ws: Workspace = Depends(workspace_for)):
         img = await screen.screenshot(port)
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Screen not ready: {e}")
+    try:   # note whether WhatsApp is linked / the portal is logged in
+        js = screen.WHATSAPP_STATE_JS if name == "whatsapp" else screen.PORTAL_STATE_JS
+        ws.set_connection(name, await screen.evaluate(port, js))
+    except Exception:
+        pass
     return Response(img, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
