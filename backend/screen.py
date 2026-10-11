@@ -144,3 +144,13 @@ PORTAL_STATE_JS = """(() => {
   if (/Renewals|Dashboard|Policy Number/i.test(t) && location.hostname.includes('starhealth')) return 'logged_in';
   return 'unknown';
 })()"""
+
+
+async def cookie_expiry(port: int, url: str, name: str) -> str:
+    """ISO time a cookie expires ('' if absent / session-only) — e.g. the portal's login token."""
+    [res] = await _cdp(port, ("Network.getCookies", {"urls": [url]}))
+    for c in res.get("cookies", []):
+        if c.get("name") == name and c.get("expires", -1) > 0:
+            from datetime import datetime
+            return datetime.fromtimestamp(c["expires"]).isoformat(timespec="seconds")
+    return ""

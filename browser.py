@@ -78,9 +78,33 @@ def profile_dir(name: str) -> str:
     return os.environ.get(f"{name.upper()}_PROFILE_DIR") or os.path.join(PROFILES_DIR, name)
 
 
+def _close_gracefully(port: int) -> bool:
+    """Ask Chrome to quit normally (like Cmd+Q) so it saves cookies — a fresh
+    portal/WhatsApp login must survive. Returns True once Chrome has exited."""
+    try:
+        import json as _json
+        from websockets.sync.client import connect
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as r:
+            ws_url = _json.loads(r.read())["webSocketDebuggerUrl"]
+        with connect(ws_url, open_timeout=3) as ws:
+            ws.send(_json.dumps({"id": 1, "method": "Browser.close"}))
+    except Exception:
+        pass
+    for _ in range(40):              # up to ~10 s to write everything and exit
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=0.5):
+                pass
+        except Exception:
+            return True
+        time.sleep(0.25)
+    return False
+
+
 def stop(name: str, port: int = 0):
-    """Close a Chrome left running on this job's port."""
+    """Close the Chrome on this job's port — gracefully first, force-quit only if it hangs."""
     port = port_for(name, port)
+    if not is_running(name, port) or _close_gracefully(port):
+        return
     subprocess.run(["pkill", "-f", f"remote-debugging-port={port} "], capture_output=True)
     subprocess.run(["pkill", "-f", f"remote-debugging-port={port}$"], capture_output=True)
     for _ in range(20):

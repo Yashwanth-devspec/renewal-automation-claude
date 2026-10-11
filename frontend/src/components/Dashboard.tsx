@@ -392,7 +392,7 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
           <div className="action-grid">
             {([
               { name: 'portal' as ScreenName, title: 'Star Health portal', icon: <ShieldCheck size={18} color="#a5b0ff" />,
-                text: 'Log in once with your user ID, OTP and security answer — the login is remembered. Runs ask again only if the portal logs you out.' },
+                text: 'Log in with your user ID, OTP and security answer. The portal keeps you logged in for about a week — after that a run asks again (“Needs you”).' },
               { name: 'whatsapp' as ScreenName, title: 'WhatsApp', icon: <MessageCircle size={18} color="#5ed48c" />,
                 text: 'Link once by scanning the QR code with your phone (Linked devices). Messages are sent from your own WhatsApp number.' },
             ]).map(c => (
@@ -400,7 +400,7 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
                 <h4 style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>{c.icon} {c.title}
                   <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
                     {status?.screens?.[c.name] && <span className="badge badge-blue"><span className="dot pulse" /> open</span>}
-                    <ConnectionBadge state={status?.connections?.[c.name]?.state} checkedAt={status?.connections?.[c.name]?.checked_at} />
+                    <ConnectionBadge state={status?.connections?.[c.name]?.state} checkedAt={status?.connections?.[c.name]?.checked_at} expires={status?.connections?.[c.name]?.expires} />
                   </span>
                 </h4>
                 <p className="desc">{c.text}</p>
@@ -504,11 +504,19 @@ const CONNECTION_LABELS: Record<ConnectionState, [string, string]> = {
   logged_in: ['✓ Logged in', 'badge-green'],
   unlinked: ['Not linked yet', 'badge-amber'],
   logged_out: ['Not logged in', 'badge-amber'],
+  not_setup: ['Not set up yet', 'badge-amber'],
   unknown: ['Not checked yet', 'badge-grey'],
 }
 
-function ConnectionBadge({ state = 'unknown', checkedAt }: { state?: ConnectionState, checkedAt?: string }) {
+function ConnectionBadge({ state = 'unknown', checkedAt, expires }: { state?: ConnectionState, checkedAt?: string, expires?: string }) {
   const [text, cls] = CONNECTION_LABELS[state] || CONNECTION_LABELS.unknown
   const when = checkedAt ? describeScrapedAt(checkedAt).label : ''
-  return <span className={`badge ${cls}`} title={when ? `Last checked ${when}` : undefined}>{text}</span>
+  // The portal's login lasts ~7 days — show until when, so a lapse isn't a surprise
+  const until = state === 'logged_in' && expires
+    ? new Date(expires).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : ''
+  return (
+    <span className={`badge ${cls}`} title={when ? `Last checked ${when}` : undefined}>
+      {text}{until && ` · until ${until}`}
+    </span>
+  )
 }

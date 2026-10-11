@@ -210,7 +210,7 @@ def run_whatsapp_sender() -> bool:
         return False
     finally:
         try:
-            chrome_proc.terminate()
+            chrome.stop("whatsapp")   # graceful quit, so the login is saved
         except Exception:
             pass
 

@@ -52,11 +52,11 @@ export interface Status {
   screens: Record<ScreenName, boolean>   // is that server browser open right now?
   advisor: { id: string, name: string }  // whose workspace this is
   // last known login state, checked by the remote screen and by runs
-  connections: Record<ScreenName, { state: ConnectionState, checked_at: string }>
+  connections: Record<ScreenName, { state: ConnectionState, checked_at: string, expires?: string }>
   details_ready: boolean                 // name, phone and (in test mode) a test number are set
 }
 
-export type ConnectionState = 'linked' | 'unlinked' | 'logged_in' | 'logged_out' | 'unknown'
+export type ConnectionState = 'linked' | 'unlinked' | 'logged_in' | 'logged_out' | 'not_setup' | 'unknown'
 
 export type ScreenName = 'portal' | 'whatsapp'
 

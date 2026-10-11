@@ -90,14 +90,17 @@ class Workspace:
             self.connections = {"whatsapp": {"state": "unknown", "checked_at": ""},
                                 "portal": {"state": "unknown", "checked_at": ""}}
 
-    def set_connection(self, name: str, state: str):
-        """Remember what we last saw (only real answers — 'unknown' never overwrites)."""
+    def set_connection(self, name: str, state: str, expires: str = ""):
+        """Remember what we last saw (only real answers — 'unknown' never overwrites).
+        expires: until when the portal login is valid (its token cookie lasts ~7 days)."""
         if state not in ("linked", "unlinked", "logged_in", "logged_out"):
             return
         current = self.connections.get(name, {})
-        if current.get("state") == state and current.get("checked_at"):
+        expires = expires if state == "logged_in" else ""
+        if current.get("state") == state and current.get("checked_at") and (not expires or current.get("expires") == expires):
             return
-        self.connections[name] = {"state": state, "checked_at": datetime.now().isoformat(timespec="seconds")}
+        self.connections[name] = {"state": state, "checked_at": datetime.now().isoformat(timespec="seconds"),
+                                  **({"expires": expires or current.get("expires", "")} if state == "logged_in" else {})}
         tmp = self.connections_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.connections, f)
@@ -181,6 +184,7 @@ def finish(ws: Workspace, kind: str, message: str, **extra):
 
 
 _RE_CARD = re.compile(r"Processing card #(\d+)")
+_RE_LOGIN_UNTIL = re.compile(r"Portal login valid until (\S+)")
 _RE_SEND = re.compile(r"→ \[(\d+)/(\d+)\]")
 
 def track_progress(ws: Workspace, line: str):
@@ -198,6 +202,9 @@ def track_progress(ws: Workspace, line: str):
     elif "WhatsApp Web ready" in line:
         ws.attention = None
         ws.set_connection("whatsapp", "linked")
+    m = _RE_LOGIN_UNTIL.search(line)
+    if m:
+        ws.set_connection("portal", "logged_in", m.group(1))
     m = _RE_CARD.search(line)
     if m:
         ws.progress = {"done": int(m.group(1)), "total": 0}
@@ -339,6 +346,18 @@ def sent_history(ws: Workspace) -> dict:
     return ws.cached("history", ws.history, compute)
 
 
+def connections_view(ws: Workspace) -> dict:
+    """Connection states for the dashboard; a never-used browser profile means 'not set up yet'."""
+    view = {}
+    for name in SCREEN_URLS:
+        c = dict(ws.connections.get(name) or {"state": "unknown", "checked_at": ""})
+        profile = ws.profile(name)
+        if c.get("state") == "unknown" and not (os.path.isdir(profile) and os.listdir(profile)):
+            c["state"] = "not_setup"
+        view[name] = c
+    return view
+
+
 def advisor_info(ws: Workspace) -> dict:
     acc = accounts.get(ws.id) or {}
     return {"id": ws.id, "name": acc.get("name", ws.id)}
@@ -362,7 +381,7 @@ def status(ws: Workspace) -> dict:
         "test_number": _show_phone(s["TEST_NUMBER"]),
         "attention": ws.attention,
         "screens": {name: chrome.is_running(name, ws.port(name)) for name in SCREEN_URLS},
-        "connections": ws.connections,
+        "connections": connections_view(ws),
         # first-time setup step 1: signature filled in, and a test number while in test mode
         "details_ready": bool(str(s["ADVISOR_NAME"]).strip() and len(re.sub(r"\D", "", str(s["ADVISOR_PHONE"]))) >= 10
                               and (not s["SAFE_TEST_MODE"] or _show_phone(s["TEST_NUMBER"]))),
@@ -850,7 +869,15 @@ async def screen_shot(name: str, ws: Workspace = Depends(workspace_for)):
     try:   # note whether WhatsApp is linked / the portal is logged in
         js = screen.WHATSAPP_STATE_JS if name == "whatsapp" else screen.PORTAL_STATE_JS
         state = await screen.evaluate(port, js)
-        ws.set_connection(name, state)
+        expires = ""
+        if name == "portal" and state == "logged_in":
+            expires = await screen.cookie_expiry(port, config.STARHEALTH_URL, "partner_accessToken")
+        # The portal passes through its login address while it signs in with a
+        # saved login — only believe "logged out" when seen twice in a row
+        previous = ws._caches.get(f"seen_{name}")
+        ws._caches[f"seen_{name}"] = state
+        if not (name == "portal" and state == "logged_out" and previous != "logged_out"):
+            ws.set_connection(name, state, expires)
         # Freshly linked WhatsApp often greets with "What's new" — close it (a run does this itself)
         if name == "whatsapp" and state == "linked" and not ws.uses(name):
             await screen.evaluate(port, chrome.WHATSAPP_DISMISS_POPUP_JS)

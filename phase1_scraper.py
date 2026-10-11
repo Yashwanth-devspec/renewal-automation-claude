@@ -228,7 +228,7 @@ def run_scraper() -> bool:
         import traceback; traceback.print_exc()
     finally:
         try:
-            chrome_proc.terminate()
+            chrome.stop("portal")   # graceful quit, so the login is saved
             time.sleep(2)  # Give Chrome time to fully exit before Phase 2 starts
         except Exception:
             pass
@@ -765,6 +765,8 @@ def _navigate_to_renewals(page):
 
     log(f"  Renewals page loaded: {page.url}")
     _wait_for_page_ready(page, timeout_ms=12_000)
+    _dismiss_portal_popups(page)
+    _report_login_expiry(page)
 
     if IS_GRACE:
         # Grace mode: click the 'Grace' tab — no date filter needed
@@ -832,6 +834,42 @@ def _navigate_to_renewals(page):
             log("  ✅ Selected 'Next 30 days' filter to reveal all upcoming customers")
         except Exception as e:
             log(f"  ⚠️ Could not apply 'Next 30 days' filter: {e}")
+
+def _dismiss_portal_popups(page):
+    """
+    Close promo popups (e.g. 'Launch Bonanza') the portal shows after login.
+    Called right after the renewals page loads, before the scraper opens any
+    menu of its own, so it never closes something the scraper needs.
+    """
+    for _ in range(3):
+        try:
+            dialogs = page.locator(".MuiDialog-root, [role='dialog'], [aria-modal='true']").filter(visible=True)
+            if not dialogs.count():
+                return
+            close = dialogs.first.locator(
+                "button[aria-label*='close' i], [aria-label*='close' i], "
+                "button:has(svg[data-testid*='Close']), [class*='close' i]").filter(visible=True)
+            if close.count():
+                close.first.click(timeout=2000)
+            else:
+                page.keyboard.press("Escape")
+            log("  ℹ️  Closed a portal pop-up")
+            time.sleep(0.8)
+        except Exception:
+            return
+
+
+def _report_login_expiry(page):
+    """Log until when the portal login stays valid (the dashboard shows it)."""
+    try:
+        for c in page.context.cookies(STARHEALTH_URL):
+            if c.get("name") == "partner_accessToken" and c.get("expires", -1) > 0:
+                until = datetime.fromtimestamp(c["expires"]).isoformat(timespec="seconds")
+                log(f"  Portal login valid until {until}")
+                return
+    except Exception:
+        pass
+
 
 def _apply_date_filter(page, start_date: str, end_date: str) -> bool:
     """

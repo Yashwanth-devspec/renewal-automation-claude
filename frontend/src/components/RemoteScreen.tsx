@@ -125,7 +125,7 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
           <div className="banner banner-ok" style={{ borderRadius: 0, borderLeft: 0, borderRight: 0 }}>
             <div className="grow"><div className="title">
               {name === 'whatsapp' ? '✅ WhatsApp is linked — this is remembered. You can press Done.'
-                                   : '✅ Logged in to Star Health — this is remembered. You can press Done.'}
+                                   : '✅ Logged in to Star Health — saved for about a week. You can press Done.'}
             </div></div>
           </div>
         )}
