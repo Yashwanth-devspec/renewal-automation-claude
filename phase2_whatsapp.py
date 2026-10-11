@@ -154,6 +154,11 @@ def run_whatsapp_sender() -> bool:
 
     log(f"Mode: {RENEWAL_MODE}")
 
+    if SAFE_TEST_MODE and len(re.sub(r"\D", "", TEST_NUMBER or "")) not in (10, 12):
+        log("❌ Test mode is on but no valid test number is set — nothing was sent.")
+        log("   Set the test number in Settings (or turn test mode off for real customers).")
+        return False
+
     if SAFE_TEST_MODE:
         log("")
         log("🟡" * 20)
