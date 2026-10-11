@@ -35,7 +35,7 @@ HEADLESS = os.environ.get("HEADLESS", "0") == "1"
 # ─────────────────────────────────────────────
 # Available placeholders: {name}, {policy_no}, {expiry_date}, {premium}, {product_type}, {sum_insured},
 # {advisor_name}, {advisor_title}, {advisor_company}, {advisor_phone}
-# ({advisor_phone} is ADVISOR_PHONE below, shown as 9876543210)
+# ({advisor_phone} is ADVISOR_PHONE below, shown as +91 98765 43210)
 # ({sum_insured} is shown as 5,00,000; a line with it is left out when the amount is unknown)
 # Short, form-style format (like a standard LIC payment reminder) — a
 # greeting, the due date, a one-line action, "ignore if already paid",

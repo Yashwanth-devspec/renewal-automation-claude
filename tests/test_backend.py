@@ -82,7 +82,7 @@ class BackendRules(unittest.TestCase):
         cls.admin = login("boss", "boss-password-1")
         for uid, name in (("dad", "N Shiva"), ("uncle", "K Uncle")):
             r = cls.admin.post("/api/admin/advisors", json={"id": uid, "name": name, "password": f"{uid}-pass-1",
-                                                            "phone": "9876543210"})
+                                                            "phone": "+91 98765-43210"})
             assert r.status_code == 200, r.text
         cls.dad = login("dad", "dad-pass-1")
         cls.uncle = login("uncle", "uncle-pass-1")
@@ -125,7 +125,7 @@ class BackendRules(unittest.TestCase):
 
     def test_phone_numbers_must_be_10_digits(self):
         self.assertEqual(self.cfg(ADVISOR_PHONE="98454")["status"], "error")
-        self.assertEqual(self.cfg(ADVISOR_PHONE="9876543210")["status"], "ok")
+        self.assertEqual(self.cfg(ADVISOR_PHONE="919876543210")["status"], "ok")
         self.assertEqual(self.dad.get("/api/config").json()["ADVISOR_PHONE"], "9876543210")
 
     def test_bad_advisor_phone_creates_nothing(self):
