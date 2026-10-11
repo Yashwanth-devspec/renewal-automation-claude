@@ -87,6 +87,7 @@ linked device used in two places gets logged out. Always link the server with it
 ```bash
 cd star-renewal-automation
 git pull
+python3 -m unittest discover tests     # backend checks — all must pass (no Chrome/portal needed)
 docker compose up -d --build
 ```
 

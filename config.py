@@ -8,7 +8,6 @@ import os
 # PORTAL SETTINGS
 # ─────────────────────────────────────────────
 STARHEALTH_URL = "https://atompro.starhealth.in"
-RENEWAL_DAYS_AHEAD = 30        # scrape renewals due within this many days
 
 # ─────────────────────────────────────────────
 # DATA & BROWSER (hosted)
@@ -51,13 +50,6 @@ ADVISOR_COMPANY = "Star Health Insurance"
 # same number this WhatsApp sends from.
 ADVISOR_PHONE   = ""
 
-SIGNATURE = (
-    "Regards,\n"
-    "N SHIVA\n"
-    "Senior Insurance Advisor\n"
-    "LIC & Star Health Insurance\n"
-    f"📞 +91 {ADVISOR_PHONE}"
-)
 
 # Sent during "Send Renewal Notices" — includes the PDF attachment.
 WHATSAPP_MESSAGE = '🔔 *RENEWAL DUE — Star Health Insurance*\n\nDear *{name}*,\nyour health cover is due for renewal 👇\n\n📅 Due date: *{expiry_date}*\n💰 Premium: *₹{premium}*\n🏥 Cover: *₹{sum_insured}*\n🛡️ Plan: {product_type}\n📄 Policy No: {policy_no}\n\n📎 Your renewal notice is attached.\n✅ Renew before the due date to keep your cover and benefits running without a break.\n\nRegards,\n*{advisor_name}* · {advisor_title}\n{advisor_company} · 📞 {advisor_phone}'

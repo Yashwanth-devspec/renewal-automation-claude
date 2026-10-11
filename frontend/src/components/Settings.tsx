@@ -113,7 +113,13 @@ export default function Settings() {
           onFocus={() => setLastBox(key)} onChange={e => set(key, e.target.value)} />
       </div>
       <div>
-        <label className="field-label">Preview (sample customer)</label>
+        <label className="field-label" style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <span>Preview (sample customer)</span>
+          {key === 'WHATSAPP_MESSAGE' && (() => {
+            const n = preview(config[key], config).length
+            return <span style={{ color: n > 1024 ? '#ff8a8d' : '#8b929c' }}>{n} / 1024 characters{n > 1024 && ' — too long for WhatsApp'}</span>
+          })()}
+        </label>
         <div style={{ background: '#0b141a', borderRadius: 10, padding: '1rem', height: 'calc(100% - 1.9rem)', minHeight: 200 }}>
           <div style={{
             background: '#005c4b', color: '#e9edef', borderRadius: '8px 0 8px 8px', padding: '0.6rem 0.75rem',

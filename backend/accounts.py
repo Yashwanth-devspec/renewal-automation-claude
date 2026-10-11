@@ -31,12 +31,19 @@ def _hash(password: str, salt: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 200_000).hex()
 
 
+_cache = {"mtime": None, "data": None}
+
 def _load() -> dict:
+    """accounts.json — re-read only when the file changes (it's checked on every request).
+    Returns a fresh copy, so callers may modify it before _save()."""
     try:
-        with open(PATH, encoding="utf-8") as f:
-            return json.load(f)
+        mtime = os.path.getmtime(PATH)
     except FileNotFoundError:
         return {"users": {}}
+    if _cache["mtime"] != mtime:
+        with open(PATH, encoding="utf-8") as f:
+            _cache.update(mtime=mtime, data=json.load(f))
+    return json.loads(json.dumps(_cache["data"]))
 
 
 def _save(data: dict):
@@ -50,6 +57,11 @@ def _save(data: dict):
 def get(uid: str) -> Optional[dict]:
     user = _load()["users"].get((uid or "").lower())
     return {**user, "id": uid.lower()} if user else None
+
+
+def session_stamp(user: dict) -> str:
+    """Changes whenever the password changes (new salt) → older logins stop working."""
+    return user["salt"][:12]
 
 
 def advisors() -> list:

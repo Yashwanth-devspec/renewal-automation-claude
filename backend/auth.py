@@ -37,17 +37,19 @@ def _sign(payload: str) -> str:
     return hmac.new(SECRET, payload.encode(), hashlib.sha256).hexdigest()
 
 
-def make_token(uid: str) -> str:
-    payload = f"{uid}.{int(time.time()) + MAX_AGE}"
+def make_token(uid: str, stamp: str) -> str:
+    """stamp ties the login to the account's current password (see accounts.session_stamp):
+    changing the password makes every older login on every device invalid."""
+    payload = f"{uid}.{stamp}.{int(time.time()) + MAX_AGE}"
     return f"{payload}.{_sign(payload)}"
 
 
-def user_from_token(token: str) -> Optional[str]:
-    """The account id in a valid, unexpired cookie — else None."""
+def read_token(token: str) -> Optional[tuple]:
+    """(account id, stamp) from a valid, unexpired cookie — else None."""
     try:
-        uid, expiry, sig = token.rsplit(".", 2)
-        if hmac.compare_digest(sig, _sign(f"{uid}.{expiry}")) and int(expiry) > time.time():
-            return uid
+        uid, stamp, expiry, sig = token.rsplit(".", 3)
+        if hmac.compare_digest(sig, _sign(f"{uid}.{stamp}.{expiry}")) and int(expiry) > time.time():
+            return uid, stamp
     except (ValueError, AttributeError):
         pass
     return None

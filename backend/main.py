@@ -17,6 +17,7 @@ import threading
 import subprocess
 import asyncio
 import io
+import time
 import zipfile
 import shutil
 import pandas as pd
@@ -82,7 +83,9 @@ class Workspace:
         self.last_error = ""         # the running script's latest "❌ …" line — the real reason a run failed
         self.log_seq = 0
         self.lock = threading.Lock()
+        self.start_lock = threading.Lock()   # "is it running?" + "start" as one step (two people, one workspace)
         self._caches = {}
+        self.screen_seen = {}                # name → last time the dashboard showed that screen
         # Last known state of this advisor's logins: whatsapp linked/unlinked, portal logged_in/logged_out
         try:
             with open(self.connections_path, encoding="utf-8") as f:
@@ -161,6 +164,16 @@ def log_append(ws: Workspace, msg: str, tag: str = "dim"):
         ws.log_seq += 1
         ws.logs.append({"id": ws.log_seq, "tag": tag, "text": f"[{ts}]  {msg}"})
         del ws.logs[:-MAX_LOG_LINES]
+
+
+def try_begin(ws: Workspace, phase: str, mode: str) -> bool:
+    """Start a phase unless one is already running — atomically, so two clicks
+    (e.g. the advisor and the admin at the same moment) can't start two runs."""
+    with ws.start_lock:
+        if ws.running:
+            return False
+        begin(ws, phase, mode)
+        return True
 
 
 def begin(ws: Workspace, phase: str, mode: str):
@@ -242,6 +255,7 @@ def run_script(ws: Workspace, path: str, env: dict) -> bool:
                 track_progress(ws, line)
                 log_append(ws, line, _tag_for(line))
         ws.current_proc.wait()
+        ws.current_proc.stdout.close()
         ok = ws.current_proc.returncode == 0
         ws.current_proc = None
         return ok
@@ -275,6 +289,27 @@ def ten_digits(number: str, field: str) -> str:
     if digits and len(digits) != 10:
         raise HTTPException(status_code=400, detail=f"{field} must be a 10-digit mobile number")
     return digits
+
+
+TEMPLATE_FIELDS = ("name", "policy_no", "expiry_date", "premium", "product_type", "sum_insured",
+                   "advisor_name", "advisor_title", "advisor_company", "advisor_phone")
+CAPTION_LIMIT = 1024   # WhatsApp's limit for a document caption (the renewal notice message)
+
+
+def template_problem(template: str, label: str, limit: int = 0) -> str:
+    """Why this message template would fail for every customer — or '' if it's fine."""
+    # long-ish sample values, so the length check is realistic
+    sample = {k: "X" * 20 for k in TEMPLATE_FIELDS}
+    try:
+        text = template.format(**sample)
+    except KeyError as e:
+        return (f"{label}: {{{e.args[0]}}} isn't a field. Use one of: "
+                + ", ".join("{" + f + "}" for f in TEMPLATE_FIELDS))
+    except (ValueError, IndexError):
+        return f"{label}: a stray {{ or }} — remove it (only fields like {{name}} may use braces)"
+    if limit and len(text) > limit:
+        return f"{label} is too long for WhatsApp ({len(text)} of {limit} characters) — please shorten it"
+    return ""
 
 
 def save_settings(ws: Workspace, values: dict):
@@ -394,9 +429,17 @@ def status(ws: Workspace) -> dict:
 
 
 # ── Who is asking, and which workspace they may use ──────────────────────────
+def account_from_request(request: Request):
+    """The logged-in account — None if not logged in, removed, or the password was changed since."""
+    parsed = auth.read_token(request.cookies.get(auth.COOKIE, ""))
+    if not parsed:
+        return None
+    acc = accounts.get(parsed[0])
+    return acc if acc and accounts.session_stamp(acc) == parsed[1] else None
+
+
 def current_account(request: Request) -> dict:
-    uid = auth.user_from_token(request.cookies.get(auth.COOKIE, ""))
-    acc = accounts.get(uid) if uid else None
+    acc = account_from_request(request)
     if not acc:
         raise HTTPException(status_code=401, detail="Please log in")
     return acc
@@ -427,16 +470,38 @@ OPEN_PATHS = {"/api/auth/login", "/api/auth/status", "/api/auth/logout"}
 async def require_login(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/") and path not in OPEN_PATHS and request.method != "OPTIONS":
-        uid = auth.user_from_token(request.cookies.get(auth.COOKIE, ""))
-        if not uid or not accounts.get(uid):
+        if not account_from_request(request):
             return JSONResponse({"detail": "Please log in"}, status_code=401)
     return await call_next(request)
 
 
+SCREEN_IDLE_SECONDS = 10 * 60
+
+async def _close_idle_screens():
+    """
+    A remote screen whose dashboard tab was simply closed (no Done) would leave
+    its Chrome running forever, using memory parallel runs need. Close any
+    portal / WhatsApp browser that no run is using and nobody has looked at for
+    10 minutes — including ones left over from before a server restart.
+    """
+    started = time.time()
+    while True:
+        await asyncio.sleep(60)
+        for a in accounts.advisors():
+            ws = get_workspace(a["id"])
+            for name in SCREEN_URLS:
+                last = ws.screen_seen.get(name, started)
+                if (not ws.uses(name) and time.time() - last > SCREEN_IDLE_SECONDS
+                        and chrome.is_running(name, ws.port(name))):
+                    await asyncio.to_thread(chrome.stop, name, ws.port(name))
+                    ws.screen_seen.pop(name, None)
+
+
 @app.on_event("startup")
-def _startup():
+async def _startup():
     os.makedirs(ADVISORS_DIR, exist_ok=True)
     accounts.bootstrap_admin()
+    asyncio.create_task(_close_idle_screens())
 
 
 @app.get("/health")
@@ -457,7 +522,7 @@ def login(req: LoginRequest, response: Response):
     if not accounts.verify(uid, req.password):
         auth.record_failure(uid)
         raise HTTPException(status_code=401, detail="Wrong name or password")
-    response.set_cookie(auth.COOKIE, auth.make_token(uid), max_age=auth.MAX_AGE, httponly=True,
+    response.set_cookie(auth.COOKIE, auth.make_token(uid, accounts.session_stamp(accounts.get(uid))), max_age=auth.MAX_AGE, httponly=True,
                         samesite="lax", secure=auth.COOKIE_SECURE)
     return {"status": "ok"}
 
@@ -470,8 +535,7 @@ def logout(response: Response):
 
 @app.get("/api/auth/status")
 def auth_status(request: Request):
-    uid = auth.user_from_token(request.cookies.get(auth.COOKIE, ""))
-    acc = accounts.get(uid) if uid else None
+    acc = account_from_request(request)
     if not acc:
         return {"authenticated": False}
     out = {"authenticated": True, "user": acc["id"], "name": acc["name"], "role": acc["role"]}
@@ -683,6 +747,12 @@ def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
         values["ADVISOR_PHONE"] = ten_digits(values["ADVISOR_PHONE"], "Phone number")
     except HTTPException as e:
         return {"status": "error", "errors": [e.detail]}
+    problems = [p for p in (
+        template_problem(values.get("WHATSAPP_MESSAGE", settings(ws)["WHATSAPP_MESSAGE"]), "Renewal notice", CAPTION_LIMIT),
+        template_problem(values.get("REMINDER_MESSAGE", settings(ws)["REMINDER_MESSAGE"]), "Reminder"),
+    ) if p]
+    if problems:
+        return {"status": "error", "errors": problems}
     if values["SAFE_TEST_MODE"] and not values["TEST_NUMBER"]:
         return {"status": "error", "errors": ["Test mode needs a test number (10 digits) — or turn test mode off"]}
     try:
@@ -698,13 +768,28 @@ class RunRequest(BaseModel):
     from_date: str
     to_date: str
 
+
+def check_dates(req: RunRequest):
+    """Expiry range must be real dates, 'from' not after 'to' (grace scrapes the whole tab)."""
+    if req.mode == "grace":
+        return
+    try:
+        start = datetime.strptime(req.from_date, "%Y-%m-%d")
+        end = datetime.strptime(req.to_date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Pick both expiry dates")
+    if start > end:
+        raise HTTPException(status_code=400, detail="'Expiry from' is after 'Expiry to' — swap the dates")
+    if (end - start).days > 92:
+        raise HTTPException(status_code=400, detail="That's more than 3 months of renewals at once — pick a shorter range")
+
 @app.post("/api/run")
 def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
-    if ws.running:
-        return {"status": "error", "message": "Already running"}
     if req.mode not in ("notice", "reminder", "grace"):
         raise HTTPException(status_code=400, detail="Unknown mode")
-    begin(ws, "scrape", req.mode)
+    check_dates(req)
+    if not try_begin(ws, "scrape", req.mode):
+        return {"status": "error", "message": "Already running"}
     env = ws.script_env(RENEWAL_MODE=req.mode, RENEWAL_FROM=req.from_date, RENEWAL_TO=req.to_date)
     if req.mode == "grace":
         log_append(ws, "=== Grace Period scrape (whole Grace tab) ===")
@@ -784,13 +869,12 @@ class Phase2Request(BaseModel):
 @app.post("/api/run-phase2")
 def start_phase2(req: Phase2Request, ws: Workspace = Depends(workspace_for)):
     """Send WhatsApp messages for the reviewed customers, in the background."""
-    if ws.running:
-        return {"status": "error", "message": "Already running"}
     s = settings(ws)
     if s["SAFE_TEST_MODE"] and not _show_phone(s["TEST_NUMBER"]):
         return {"status": "error", "message": "Test mode is on but there's no test number — add it in Settings "
                                               "(or turn test mode off for real customers). Nothing was sent."}
-    begin(ws, "send", req.mode)
+    if not try_begin(ws, "send", req.mode):
+        return {"status": "error", "message": "Already running"}
     env = ws.script_env(RENEWAL_MODE=req.mode, RENEWAL_FROM=req.from_date, RENEWAL_TO=req.to_date)
     log_append(ws, "▶ Phase 2: Sending WhatsApp messages…")
 
@@ -854,6 +938,7 @@ async def screen_open(name: str, ws: Workspace = Depends(workspace_for)):
             return {"status": "ok"}   # the run already has it open
         raise HTTPException(status_code=409, detail="A run is in progress — wait for it to finish")
     port = ws.port(name)
+    ws.screen_seen[name] = time.time()
     if not chrome.is_running(name, port):
         await asyncio.to_thread(chrome.launch, name, port, ws.profile(name))
         await asyncio.sleep(1)
@@ -872,6 +957,7 @@ async def screen_close(name: str, ws: Workspace = Depends(workspace_for)):
 @app.get("/api/screen/{name}/shot")
 async def screen_shot(name: str, ws: Workspace = Depends(workspace_for)):
     port = _screen_port(ws, name)
+    ws.screen_seen[name] = time.time()
     try:
         img = await screen.screenshot(port)
     except Exception as e:

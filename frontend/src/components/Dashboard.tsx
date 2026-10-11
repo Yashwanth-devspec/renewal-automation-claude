@@ -93,6 +93,10 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
 
   const handleRun = (mode: Mode) => {
     setActionError('')
+    if (mode !== 'grace' && fromDate > toDate) {   // YYYY-MM-DD strings compare like dates
+      setActionError("'Expiry from' is after 'Expiry to' — swap the dates and try again.")
+      return
+    }
     // Every run starts by clearing renewals.csv — offer to download it first
     if ((csv?.total ?? 0) > 0) setConfirmRun(mode)
     else startRun(mode)
@@ -110,7 +114,7 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
         body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate }),
       })
       const data = await res.json()
-      if (data.status !== 'started') throw new Error(data.message || 'Could not start the run.')
+      if (data.status !== 'started') throw new Error(data.message || data.detail || 'Could not start the run.')
     } catch (e: any) {
       setStarting(null)
       setActionError(e.message || 'Could not reach the backend.')
