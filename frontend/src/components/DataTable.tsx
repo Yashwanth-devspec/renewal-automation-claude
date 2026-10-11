@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { RefreshCw, FolderOpen, FileSpreadsheet } from 'lucide-react'
-import { apiFetch } from '../utils/api'
+import { apiFetch, downloadCsv } from '../utils/api'
+import { useBackend } from '../utils/backendState'
 
 export default function DataTable() {
   const [rows, setRows] = useState<any[]>([])
+  const csvVersion = useBackend().status?.csv.version
 
   const fetchCSV = async () => {
     try {
@@ -14,27 +16,21 @@ export default function DataTable() {
     } catch (e) {}
   }
 
+  // Live: re-read whenever renewals.csv changes (fills in during a scrape)
   useEffect(() => {
     fetchCSV()
-  }, [])
+  }, [csvVersion])
 
   const handleOpenDownloads = async () => {
     await apiFetch('/api/open-downloads', { method: 'POST' })
   }
   const handleExportCSV = async () => {
     try {
-      const response = await fetch('http://localhost:8000/api/renewals/export');
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `renewals_export_${new Date().toISOString().slice(0,10)}.csv`;
-      a.click();
-      window.URL.revokeObjectURL(url);
+      await downloadCsv()
     } catch (e) {
-      console.error('Export failed:', e);
+      console.error('Export failed:', e)
     }
-  };
+  }
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
@@ -66,6 +62,7 @@ export default function DataTable() {
               <th>Premium</th>
               <th>Notice</th>
               <th>Reminder</th>
+              <th>Status</th>
             </tr>
           </thead>
           <tbody>
@@ -78,27 +75,28 @@ export default function DataTable() {
                 <td>{row.premium}</td>
                 <td>
                   <span style={{ 
-                    background: row.notice_sent === 'yes' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(255,255,255,0.05)', 
-                    color: row.notice_sent === 'yes' ? '#10b981' : 'var(--text-muted)',
+                    background: row.notice_sent?.toLowerCase() === 'yes' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(255,255,255,0.05)', 
+                    color: row.notice_sent?.toLowerCase() === 'yes' ? '#10b981' : 'var(--text-muted)',
                     padding: '4px 8px', borderRadius: '4px', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase'
                   }}>
-                    {row.notice_sent || 'NO'}
+                    {row.notice_sent || '—'}
                   </span>
                 </td>
                 <td>
                   <span style={{ 
-                    background: row.reminder_sent === 'yes' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(255,255,255,0.05)', 
-                    color: row.reminder_sent === 'yes' ? '#10b981' : 'var(--text-muted)',
+                    background: row.reminder_sent?.toLowerCase() === 'yes' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(255,255,255,0.05)', 
+                    color: row.reminder_sent?.toLowerCase() === 'yes' ? '#10b981' : 'var(--text-muted)',
                     padding: '4px 8px', borderRadius: '4px', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase'
                   }}>
-                    {row.reminder_sent || 'NO'}
+                    {row.reminder_sent || '—'}
                   </span>
                 </td>
+                <td style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{row.send_status || '—'}</td>
               </tr>
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '3rem 1rem' }}>
+                <td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '3rem 1rem' }}>
                   No data found. Run Step 1 first.
                 </td>
               </tr>

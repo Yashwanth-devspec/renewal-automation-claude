@@ -1,430 +1,397 @@
 import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { Send, Bell, StopCircle, FileText, Download, AlertTriangle } from 'lucide-react'
+import {
+  Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
+  CalendarRange, FolderOpen, XCircle,
+} from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
+import ConfirmClearModal from './ConfirmClearModal'
+import { apiFetch, downloadCsv } from '../utils/api'
+import { useBackend, type Mode, type LastEvent } from '../utils/backendState'
+import { describeScrapedAt } from '../utils/format'
+
+// Today as YYYY-MM-DD in the browser's local time (toISOString() would give the UTC date).
+const todayLocal = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+const RUN_LABELS: Record<Mode, string> = {
+  notice: 'Send Renewal Notices',
+  reminder: 'Send Reminders',
+  grace: 'Scrape Grace Period',
+}
+const MODE_NAMES: Record<Mode, string> = {
+  notice: 'Renewal notices',
+  reminder: 'Reminders',
+  grace: 'Grace period',
+}
+const LOG_COLORS: Record<string, string> = {
+  ok: '#23a559',
+  err: '#da373c',
+  warn: '#f59e0b',
+}
+
+const elapsed = (iso: string | null, now: number) => {
+  if (!iso) return ''
+  const s = Math.max(0, Math.floor((now - new Date(iso).getTime()) / 1000))
+  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+}
+
+// Remember which finished run was already reacted to, so a refresh doesn't
+// pop the review screen up again (storage can be unavailable — that's fine).
+const eventKey = (ev: LastEvent) => `${ev.at}|${ev.id}`
+const seenEvent = () => { try { return localStorage.getItem('lastSeenEvent') || '' } catch { return '' } }
+const markSeen = (k: string) => { try { localStorage.setItem('lastSeenEvent', k) } catch { /* ignore */ } }
 
 export default function Dashboard() {
-  const [error, setError] = useState<string | null>(null)
-  const [stats, setStats] = useState({ total: 0, notices: 0, reminders: 0, pending: 0, running: false })
-  const [fromDate, setFromDate] = useState(new Date().toISOString().split('T')[0])
-  const [toDate, setToDate] = useState(new Date().toISOString().split('T')[0])
-  const [logs, setLogs] = useState<string[]>([])
-  const [showReviewModal, setShowReviewModal] = useState(false)
-  const [showPendingModal, setShowPendingModal] = useState(false)
-  const [pendingCount, setPendingCount] = useState(0)
-  const [pendingCustomers, setPendingCustomers] = useState<any[]>([])
-  const [showSendLog, setShowSendLog] = useState(false)
-  const [sendingPhase2, setSendingPhase2] = useState(false)
-  const [sendDone, setSendDone] = useState(false)
-  const [stopping, setStopping] = useState(false)
-  const [graceDone, setGraceDone] = useState(false)   // shown after grace scrape
-  // isRunning is set to true IMMEDIATELY when the user clicks a run button.
-  // stats.running comes from polling (5s lag) — too slow to show the Stop button instantly.
-  const [isRunning, setIsRunning] = useState(false)
-  // Store the dates AND mode that triggered scraping so the modal can pass them to phase2
-  const pendingDates = useRef({ from: fromDate, to: toDate })
-  const pendingMode  = useRef<'notice' | 'reminder'>('notice')
+  const { status, logs, clearLogs, connected } = useBackend()
+  const [fromDate, setFromDate] = useState(todayLocal())
+  const [toDate, setToDate] = useState(todayLocal())
+  const [starting, setStarting] = useState<Mode | null>(null)  // clicked, waiting for the backend to confirm
+  const [confirmRun, setConfirmRun] = useState<Mode | null>(null)
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const [tab, setTab] = useState<'log' | 'results'>('log')
+  const [now, setNow] = useState(Date.now())
+  const [actionError, setActionError] = useState('')
+  const runDates = useRef({ from: fromDate, to: toDate })
+  const consoleRef = useRef<HTMLDivElement>(null)
 
-  const logsEndRef = useRef<HTMLDivElement>(null)
+  const running = !!status?.running
+  const csv = status?.csv
+  const busy = running || starting !== null || reviewOpen
 
-  const fetchStats = async () => {
-    try {
-      const res = await fetch('http://localhost:8000/api/stats')
-      const data = await res.json()
-      setStats(data)
-      setError(null)
-    } catch (e) {
-      setError("Cannot reach backend. Make sure the Python server is running on port 8000.")
-    }
+  // The backend confirmed the run → drop the local "starting" state
+  useEffect(() => { if (running) setStarting(null) }, [running])
+
+  // Tick the elapsed timer while something runs
+  useEffect(() => {
+    if (!running) return
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [running])
+
+  // React once to each finished run: open the review screen / show the results
+  const lastEvent = status?.last_event
+  useEffect(() => {
+    if (!lastEvent) return
+    const key = eventKey(lastEvent)
+    if (key === seenEvent()) return
+    markSeen(key)
+    if (lastEvent.type === 'scrape_done' && (lastEvent.count ?? 0) > 0) setReviewOpen(true)
+    if (lastEvent.phase === 'send') setTab('results')
+  }, [lastEvent])
+
+  // Keep the console pinned to the newest line — scrolls the console only, never the page
+  useEffect(() => {
+    const el = consoleRef.current
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight
+  }, [logs, tab])
+
+  const handleRun = (mode: Mode) => {
+    setActionError('')
+    // Every run starts by clearing renewals.csv — offer to download it first
+    if ((csv?.total ?? 0) > 0) setConfirmRun(mode)
+    else startRun(mode)
   }
 
-  const checkPending = async () => {
+  const startRun = async (mode: Mode) => {
+    setConfirmRun(null)
+    setStarting(mode)
+    setTab('log')
+    runDates.current = { from: fromDate, to: toDate }
     try {
-      const res = await fetch('http://localhost:8000/api/renewals/pending')
-      const data = await res.json()
-      setPendingCount(data.count || 0)
-      setPendingCustomers(data.customers || [])
-    } catch (e) {
-      console.error('Failed to check pending:', e)
-    }
-  }
-
-  useEffect(() => {
-    fetchStats()
-    const interval = setInterval(fetchStats, 5000)
-    return () => clearInterval(interval)
-  }, [])
-
-  useEffect(() => {
-    // Check immediately on mount
-    checkPending()
-
-    // Poll every 30 seconds
-    const interval = setInterval(checkPending, 30000)
-    return () => clearInterval(interval)
-  }, [])
-
-  useEffect(() => {
-    const eventSource = new EventSource('http://localhost:8000/api/logs')
-    eventSource.onmessage = (e) => {
-      const raw: string = e.data
-
-      // Detect SCRAPE_DONE signal from backend
-      if (raw.includes('SCRAPE_DONE:')) {
-        const match = raw.match(/SCRAPE_DONE:\d+:(notice|reminder)/)
-        if (match && match[1]) {
-          pendingMode.current = match[1] as 'notice' | 'reminder'
-        }
-        setIsRunning(false)
-        setStopping(false)
-        setShowReviewModal(true)
-        checkPending()
-        return
-      }
-
-      // Detect GRACE_DONE signal — scrape only, show Download CSV button
-      if (raw.includes('GRACE_DONE:')) {
-        setIsRunning(false)
-        setStopping(false)
-        setGraceDone(true)
-        return
-      }
-
-      // Detect SEND_DONE signal from backend
-      if (raw.includes('SEND_DONE')) {
-        setIsRunning(false)
-        setSendingPhase2(false)
-        setSendDone(true)
-        setStopping(false)
-        setShowSendLog(true)
-        setPendingCount(0)
-        setPendingCustomers([])
-        setShowPendingModal(false)
-        fetchStats()
-        setTimeout(checkPending, 2000)
-        return
-      }
-
-      setLogs(prev => [...prev, raw])
-    }
-    return () => eventSource.close()
-  }, [])
-
-  useEffect(() => {
-    logsEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [logs])
-
-  const handleRun = async (mode: 'notice' | 'reminder' | 'grace') => {
-    setSendDone(false)
-    setShowSendLog(false)
-    setStopping(false)
-    setGraceDone(false)
-    setIsRunning(true)
-    pendingDates.current = { from: fromDate, to: toDate }
-    if (mode !== 'grace') pendingMode.current = mode as 'notice' | 'reminder'
-    try {
-      await fetch('http://localhost:8000/api/run', {
+      const res = await apiFetch('/api/run', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        // Grace mode sends dummy dates — backend ignores them for grace
-        body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate })
+        // Grace ignores the dates — it scrapes the whole Grace tab
+        body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate }),
       })
-      fetchStats()
-    } catch (e) {
-      setIsRunning(false)
-      console.error('Run request failed', e)
+      const data = await res.json()
+      if (data.status !== 'started') throw new Error(data.message || 'Could not start the run.')
+    } catch (e: any) {
+      setStarting(null)
+      setActionError(e.message || 'Could not reach the backend.')
     }
   }
 
   const handleStop = async () => {
-    setStopping(true)
-    try {
-      await fetch('http://localhost:8000/api/stop', { method: 'POST' })
-    } catch (e) {
-      console.error('Stop request failed', e)
+    try { await apiFetch('/api/stop', { method: 'POST' }) } catch { /* the status stream shows the outcome */ }
+  }
+
+  const download = () => { downloadCsv().catch(e => setActionError(e.message)) }
+  const openPdfs = () => { apiFetch('/api/open-downloads', { method: 'POST' }).catch(() => {}) }
+
+  // ── What's happening now / what to do next ───────────────────
+  const renderNow = () => {
+    if (!status) return null
+    const out = []
+
+    if (running) {
+      const p = status.progress
+      const sending = status.phase === 'send'
+      const pct = sending && p.total ? Math.round(((p.done - 1) / p.total) * 100) : 0
+      out.push(
+        <div key="run" className="banner banner-run">
+          <div className="spinner" />
+          <div className="grow">
+            <div className="title">
+              {sending ? 'Sending on WhatsApp' : 'Scraping the Star Health portal'} · {MODE_NAMES[status.mode || 'notice']}
+            </div>
+            <div className="detail">
+              {sending
+                ? (p.total ? `Customer ${p.done} of ${p.total}` : 'Opening WhatsApp Web…')
+                : (p.done ? `${p.done} customer${p.done !== 1 ? 's' : ''} found so far` : 'Opening the portal…')}
+              {' · '}{elapsed(status.started_at, now)}
+              {status.stopping && ' · stopping after the current customer…'}
+            </div>
+            <div className="progress-track">
+              <div className={`progress-bar ${sending && p.total ? '' : 'indeterminate'}`}
+                style={sending && p.total ? { width: `${Math.max(pct, 3)}%` } : undefined} />
+            </div>
+          </div>
+          <button className="btn-stop btn-sm" onClick={handleStop} disabled={status.stopping}
+            style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <StopCircle size={16} /> {status.stopping ? 'Stopping…' : 'Stop'}
+          </button>
+        </div>
+      )
+      return out
     }
-    fetchStats()
+
+    const ev = status.last_event
+    if (ev && (ev.type === 'failed' || ev.type === 'stopped')) {
+      out.push(
+        <div key="bad" className={`banner ${ev.type === 'failed' ? 'banner-err' : 'banner-warn'}`}>
+          {ev.type === 'failed' ? <XCircle size={20} color="#ff8a8d" /> : <StopCircle size={20} color="#fcd34d" />}
+          <div className="grow">
+            <div className="title">{ev.type === 'failed' ? 'Last run failed' : 'Last run was stopped'}</div>
+            <div className="detail">{ev.message}</div>
+          </div>
+          <button className="outline-btn btn-sm" onClick={() => setTab('log')}>See log</button>
+        </div>
+      )
+    }
+
+    const pendingCount = csv?.pending ?? 0
+    if (ev?.type === 'send_done') {
+      // Result of the send first; anyone still unsent can be reviewed from here
+      out.push(
+        <div key="sent" className="banner banner-ok">
+          <CheckCircle2 size={20} color="#5ed48c" />
+          <div className="grow">
+            <div className="title">{ev.message}</div>
+            <div className="detail">{describeScrapedAt(ev.at).label}</div>
+          </div>
+          <button className="outline-btn btn-sm" onClick={() => setTab('results')}>View results</button>
+          {pendingCount > 0 && (
+            <button className="btn-warn btn-sm" onClick={() => setReviewOpen(true)}
+              style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Send size={15} /> Review {pendingCount} not sent
+            </button>
+          )}
+        </div>
+      )
+    } else if (csv && pendingCount > 0) {
+      const what = csv.pending_mode === 'reminder' ? 'reminders' : 'renewal notices'
+      const { label, daysAgo } = describeScrapedAt(csv.pending_scraped_at)
+      out.push(
+        <div key="pending" className="banner banner-warn">
+          <AlertTriangle size={20} color="#fbbf24" />
+          <div className="grow">
+            <div className="title" style={{ color: '#fbbf24' }}>
+              {pendingCount} customer{pendingCount !== 1 && 's'} waiting — {what} not sent yet
+            </div>
+            {label && (
+              <div className="detail" style={daysAgo >= 2 ? { color: '#f59e0b' } : undefined}>
+                Scraped {label}{daysAgo >= 2 && ` · ${daysAgo} days ago — re-scrape if customers may have paid since`}
+              </div>
+            )}
+          </div>
+          <button className="btn-warn btn-sm" onClick={() => setReviewOpen(true)}
+            style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Send size={15} /> Review &amp; send
+          </button>
+        </div>
+      )
+    } else if (ev && (ev.type === 'grace_done' || ev.type === 'scrape_done')) {
+      out.push(
+        <div key="ok" className="banner banner-ok">
+          <CheckCircle2 size={20} color="#5ed48c" />
+          <div className="grow">
+            <div className="title">{ev.message}</div>
+            <div className="detail">{describeScrapedAt(ev.at).label}</div>
+          </div>
+          {(csv?.total ?? 0) > 0 && (
+            <button className="outline-btn btn-sm" onClick={download}><Download size={15} /> Download CSV</button>
+          )}
+        </div>
+      )
+    }
+    return out
   }
 
-  // Called by ReviewModal after phase2 has been kicked off
-  const handleSendStarted = () => {
-    setShowReviewModal(false)
-    setSendingPhase2(true)
-    fetchStats()
-  }
-
-  const getLogColor = (tag: string) => {
-    if (tag === 'ok') return '#23a559'
-    if (tag === 'err') return '#da373c'
-    if (tag === 'warn') return '#f59e0b'
-    if (tag === 'scrape_done') return '#5865f2'
-    if (tag === 'grace_done') return '#f97316'
-    if (tag === 'send_done') return '#23a559'
-    return '#8b949e'
-  }
+  const scraped = csv ? describeScrapedAt(csv.scraped_at).label : ''
 
   return (
     <>
-      {error && (
-        <div style={{
-          background: "#fee2e2",
-          border: "1px solid #ef4444",
-          borderRadius: "8px",
-          padding: "12px 16px",
-          marginBottom: "16px",
-          color: "#991b1b",
-          fontWeight: 500
-        }}>
-          ⚠️ {error}
-        </div>
-      )}
-
-      {/* Review Modal — shown after SCRAPE_DONE event or when Send Pending Notices is clicked */}
-      {(showReviewModal || showPendingModal) && (
-        <ReviewModal
-          fromDate={pendingDates.current.from}
-          toDate={pendingDates.current.to}
-          mode={pendingMode.current}     // P1 FIX: pass the actual mode
-          initialCustomers={showPendingModal ? pendingCustomers : undefined}
-          onClose={() => {
-            setShowReviewModal(false)
-            setShowPendingModal(false)
-          }}
-          onSendStarted={() => {
-            setShowReviewModal(false)
-            setShowPendingModal(false)
-            handleSendStarted()
-          }}
+      {confirmRun && csv && (
+        <ConfirmClearModal
+          total={csv.total}
+          unsent={csv.pending}
+          lastRun={csv.run_label || 'Renewals'}
+          nextRun={RUN_LABELS[confirmRun]}
+          onContinue={() => startRun(confirmRun)}
+          onCancel={() => setConfirmRun(null)}
         />
       )}
 
-      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
+      {reviewOpen && (
+        <ReviewModal
+          fromDate={runDates.current.from}
+          toDate={runDates.current.to}
+          onClose={() => setReviewOpen(false)}
+          onSendStarted={() => { setReviewOpen(false); setTab('log') }}
+        />
+      )}
 
-        {/* Stats Row */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '1.25rem', marginBottom: '2.5rem' }}>
-          {[
-            { label: 'Total', value: stats.total, color: '#f2f3f5', icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg> },
-            { label: 'Notices sent', value: stats.notices, color: '#5865f2', icon: <Send size={16} /> },
-            { label: 'Reminders sent', value: stats.reminders, color: '#23a559', icon: <Bell size={16} /> },
-            { label: 'Pending', value: stats.pending, color: '#f59e0b', icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> },
-          ].map(s => (
-            <div key={s.label} className="glass-card stat-card">
-              <div className="stat-header">
-                {s.icon} {s.label}
-              </div>
-              <div className="stat-value" style={{ color: s.color }}>{s.value}</div>
+      <motion.div className="stack" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
+
+        {!connected && (
+          <div className="banner banner-err">
+            <XCircle size={20} color="#ff8a8d" />
+            <div className="grow">
+              <div className="title">Not connected to the backend</div>
+              <div className="detail">Start the Python server (port 8000) — this page reconnects by itself.</div>
             </div>
-          ))}
-        </div>
-
-        {/* Renewal Period */}
-        <h3 style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>RENEWAL PERIOD</h3>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem', marginBottom: '2.5rem' }}>
-          <div>
-            <label style={{ display: 'block', marginBottom: '0.5rem', color: 'var(--text-main)', fontSize: '0.9rem', fontWeight: 500 }}>From date</label>
-            <input type="date" className="input-field" value={fromDate} onChange={e => setFromDate(e.target.value)} />
           </div>
-          <div>
-            <label style={{ display: 'block', marginBottom: '0.5rem', color: 'var(--text-main)', fontSize: '0.9rem', fontWeight: 500 }}>To date</label>
-            <input type="date" className="input-field" value={toDate} onChange={e => setToDate(e.target.value)} />
+        )}
+        {actionError && (
+          <div className="banner banner-err">
+            <XCircle size={20} color="#ff8a8d" />
+            <div className="grow"><div className="title">{actionError}</div></div>
+            <button className="outline-btn btn-sm" onClick={() => setActionError('')}>Dismiss</button>
           </div>
-        </div>
+        )}
 
-        {/* Workflows */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-          <h3 style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', margin: 0 }}>RUN WORKFLOW</h3>
-          <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
-            {sendDone && (
-              <button
-                className="outline-btn"
-                style={{ fontSize: '0.82rem', padding: '0.4rem 1rem', display: 'flex', alignItems: 'center', gap: '6px' }}
-                onClick={() => setShowSendLog(v => !v)}
-              >
-                <FileText size={15} /> {showSendLog ? 'Hide' : 'View'} Send Log
+        {renderNow()}
+
+        {/* Numbers for the list currently in renewals.csv */}
+        <section>
+          <div className="section-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+              <span className="section-title">Current list</span>
+              {csv?.run_label && csv.total > 0 && (
+                <span className="badge badge-grey">{csv.run_label} run{scraped && ` · scraped ${scraped}`}</span>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <button className="outline-btn btn-sm" onClick={openPdfs}><FolderOpen size={15} /> PDFs folder</button>
+              <button className="outline-btn btn-sm" onClick={download} disabled={!csv?.total}>
+                <Download size={15} /> Download CSV
               </button>
-            )}
-          </div>
-        </div>
-
-        {/* Sending-in-progress banner */}
-        {sendingPhase2 && !stats.running && (
-          <div style={{ background: 'rgba(88,101,242,0.12)', border: '1px solid #5865f240', borderRadius: '8px', padding: '0.75rem 1.25rem', marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '10px', color: '#93a4f8', fontSize: '0.9rem' }}>
-            <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#5865f2', animation: 'pulse 1.5s infinite' }} />
-            WhatsApp sending in progress… check the Live Log below.
-          </div>
-        )}
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1.5rem', marginBottom: '2.5rem' }}>
-
-          {/* Step 1: Send Renewal Notices */}
-          <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column' }}>
-            <div style={{ display: 'inline-block', background: '#e0e7ff', color: '#4338ca', padding: '4px 12px', borderRadius: '16px', fontSize: '0.8rem', fontWeight: 600, marginBottom: '1rem', alignSelf: 'flex-start' }}>
-              Step 1 · once a month
             </div>
-            <h4 style={{ fontSize: '1.15rem', marginBottom: '0.75rem', fontWeight: 600 }}>Send Renewal Notices</h4>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', marginBottom: '0.75rem', lineHeight: 1.5, flex: 1 }}>
-              Scrapes the portal, downloads PDFs. You'll review and confirm each customer before sending.
-            </p>
-            <div style={{ color: '#5865f2', fontSize: '0.8rem', marginBottom: '1.25rem', display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <span style={{ background: '#5865f220', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>✋ Review gate before WhatsApp</span>
-            </div>
-            <button className="outline-btn" disabled={isRunning || stats.running || sendingPhase2} onClick={() => handleRun('notice')}>
-              <Send size={18} /> Send Renewal Notices
-            </button>
-
-            {pendingCount > 0 && !isRunning && (
-              <div style={{
-                marginTop: "16px",
-                padding: "16px",
-                background: "#1a1200",
-                border: "2px solid #d97706",
-                borderRadius: "12px",
-              }}>
-                <p style={{
-                  color: "#fbbf24", 
-                  margin: "0 0 12px 0", 
-                  fontWeight: 600,
-                  fontSize: "15px"
-                }}>
-                  📋 {pendingCount} customer(s) scraped but notices not sent yet
-                </p>
-                <button
-                  onClick={() => setShowPendingModal(true)}
-                  style={{
-                    background: "#d97706",
-                    color: "white",
-                    border: "none",
-                    borderRadius: "8px",
-                    padding: "12px 20px",
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    width: "100%",
-                    fontSize: "14px"
-                  }}
-                >
-                  📤 Send Pending Notices ({pendingCount})
-                </button>
+          </div>
+          <div className="stat-grid">
+            {[
+              { label: 'Customers', value: csv?.total ?? 0, color: '#f2f3f5', icon: <Users size={16} />, sub: 'in the current list' },
+              { label: 'Notices sent', value: csv?.notices ?? 0, color: '#a5b0ff', icon: <Send size={16} />, sub: 'message + PDF' },
+              { label: 'Reminders sent', value: csv?.reminders ?? 0, color: '#5ed48c', icon: <Bell size={16} />, sub: 'text reminder' },
+              {
+                label: 'Not sent yet', value: csv?.pending ?? 0, color: '#fcd34d', icon: <Clock size={16} />,
+                sub: csv?.not_sent ? `${csv.not_sent} skipped or failed` : 'waiting for review',
+              },
+            ].map(s => (
+              <div key={s.label} className="glass-card stat-card">
+                <div className="stat-header">{s.icon} {s.label}</div>
+                <div className="stat-value" style={{ color: s.color }}>{s.value}</div>
+                <div className="stat-sub">{s.sub}</div>
               </div>
-            )}
+            ))}
           </div>
+        </section>
 
-          {/* Step 2: Send Reminders */}
-          <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column' }}>
-            <div style={{ display: 'inline-block', background: '#dcfce7', color: '#166534', padding: '4px 12px', borderRadius: '16px', fontSize: '0.8rem', fontWeight: 600, marginBottom: '1rem', alignSelf: 'flex-start' }}>
-              Step 2 · ~15 days later
+        {/* Start a run */}
+        <section>
+          <div className="section-head">
+            <span className="section-title">Start a run</span>
+          </div>
+          <div className="glass-card" style={{ padding: '1rem 1.25rem', marginBottom: '1rem', display: 'flex', alignItems: 'flex-end', gap: '1rem', flexWrap: 'wrap' }}>
+            <CalendarRange size={20} color="#b5bac1" style={{ marginBottom: 12 }} />
+            <label style={{ flex: '1 1 170px' }}>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: 6 }}>Expiry from</div>
+              <input type="date" className="input-field" value={fromDate} onChange={e => setFromDate(e.target.value)} />
+            </label>
+            <label style={{ flex: '1 1 170px' }}>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: 6 }}>Expiry to</div>
+              <input type="date" className="input-field" value={toDate} onChange={e => setToDate(e.target.value)} />
+            </label>
+            <div style={{ flex: '2 1 220px', color: '#8b929c', fontSize: '0.82rem', paddingBottom: 12 }}>
+              Used by Renewal notices and Reminders. Grace scrapes the whole Grace tab.
             </div>
-            <h4 style={{ fontSize: '1.15rem', marginBottom: '0.75rem', fontWeight: 600 }}>Send Reminders</h4>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', marginBottom: '2rem', lineHeight: 1.5, flex: 1 }}>
-              Re-checks the portal for unpaid policies and sends a text-only reminder to customers who haven't renewed.
-            </p>
-            <button className="outline-btn" disabled={isRunning || stats.running || sendingPhase2} onClick={() => handleRun('reminder')}>
-              <Bell size={18} /> Send Reminders
-            </button>
           </div>
 
-          {/* Grace Period: scrape-only, no WhatsApp */}
-          <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', border: graceDone ? '1px solid #f9731640' : undefined }}>
-            <div style={{ display: 'inline-block', background: '#fff7ed', color: '#c2410c', padding: '4px 12px', borderRadius: '16px', fontSize: '0.8rem', fontWeight: 600, marginBottom: '1rem', alignSelf: 'flex-start' }}>
-              Grace Period · scrape only
+          <div className="action-grid">
+            <div className="glass-card action-card accent-blue">
+              <span className="badge badge-blue" style={{ alignSelf: 'flex-start' }}>Monthly</span>
+              <h4>Renewal notices</h4>
+              <p className="desc">Scrapes customers expiring in the date range and downloads each renewal notice. You review, then WhatsApp sends message + PDF.</p>
+              <div className="meta">Date range · message + PDF · review first</div>
+              <button className="outline-btn" disabled={busy} onClick={() => handleRun('notice')}>
+                <Send size={17} /> {starting === 'notice' ? 'Starting…' : 'Send Renewal Notices'}
+              </button>
             </div>
-            <h4 style={{ fontSize: '1.15rem', marginBottom: '0.75rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <AlertTriangle size={16} color="#f97316" /> Grace Period Policies
-            </h4>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', marginBottom: '1.25rem', lineHeight: 1.5, flex: 1 }}>
-              Scrapes all policies on the Grace tab — no date range needed. Downloads a CSV with expiry, grace expiry, premium, DOB, and mobile. No WhatsApp sending.
-            </p>
-            <button
-              className="outline-btn"
-              style={{ borderColor: '#f97316', color: '#f97316' }}
-              disabled={isRunning || stats.running || sendingPhase2}
-              onClick={() => handleRun('grace')}
-            >
-              <AlertTriangle size={18} /> Scrape Grace Period
-            </button>
 
-            {/* Download CSV button — shown after grace scrape completes */}
-            {graceDone && (
-              <a
-                href="http://localhost:8000/api/renewals/export"
-                download
-                style={{
-                  marginTop: '12px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '8px',
-                  background: '#f97316',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '8px',
-                  padding: '10px 16px',
-                  fontWeight: 700,
-                  fontSize: '0.9rem',
-                  textDecoration: 'none',
-                  cursor: 'pointer',
-                }}
-              >
-                <Download size={16} /> Download Grace Period CSV
-              </a>
-            )}
+            <div className="glass-card action-card accent-green">
+              <span className="badge badge-green" style={{ alignSelf: 'flex-start' }}>~5 days before expiry</span>
+              <h4>Reminders</h4>
+              <p className="desc">Re-checks the portal — customers who paid drop off the list — and sends a short text reminder to the rest.</p>
+              <div className="meta">Date range · text only · review first</div>
+              <button className="outline-btn" disabled={busy} onClick={() => handleRun('reminder')}>
+                <Bell size={17} /> {starting === 'reminder' ? 'Starting…' : 'Send Reminders'}
+              </button>
+            </div>
+
+            <div className="glass-card action-card accent-orange">
+              <span className="badge badge-orange" style={{ alignSelf: 'flex-start' }}>Scrape only</span>
+              <h4>Grace period</h4>
+              <p className="desc">Scrapes every policy on the portal's Grace tab with its grace expiry date. Nothing is sent — download the CSV.</p>
+              <div className="meta">Whole Grace tab · no WhatsApp</div>
+              <button className="outline-btn" disabled={busy} onClick={() => handleRun('grace')}
+                style={busy ? undefined : { borderColor: '#f97316', color: '#fdba74' }}>
+                <AlertTriangle size={17} /> {starting === 'grace' ? 'Starting…' : 'Scrape Grace Period'}
+              </button>
+            </div>
           </div>
+        </section>
 
-        </div>
-
-        {/* Full-width Stop button — shown whenever automation is active */}
-        {(isRunning || stats.running || sendingPhase2) && (
-          <button
-            onClick={handleStop}
-            disabled={stopping}
-            style={{
-              width: '100%',
-              marginTop: '8px',
-              marginBottom: '1.5rem',
-              padding: '12px',
-              background: stopping ? '#6b7280' : '#dc2626',
-              color: 'white',
-              border: 'none',
-              borderRadius: '8px',
-              fontSize: '14px',
-              fontWeight: 700,
-              cursor: stopping ? 'not-allowed' : 'pointer',
-              letterSpacing: '0.5px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '8px',
-              transition: 'background 0.2s',
-            }}
-          >
-            <StopCircle size={18} />
-            {stopping ? '⏳ Stopping after current customer...' : '⛔ STOP AUTOMATION'}
-          </button>
-        )}
-
-        {/* Send Log (shown after send completes) */}
-        {showSendLog && <SendLog />}
-
-        {/* Console */}
-        <h3 style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>LIVE LOG</h3>
-        <div className="console-container">
-          <div className="console-header">
-            <div style={{ color: '#f2f3f5', fontSize: '0.9rem', fontWeight: 500 }}>{'>'}_  Output console</div>
-            <button style={{ background: 'transparent', border: 'none', color: '#b5bac1', cursor: 'pointer', fontSize: '0.85rem' }} onClick={() => setLogs([])}>
-              Clear
+        {/* Activity */}
+        <section>
+          <div className="tabs">
+            <button className={`tab ${tab === 'log' ? 'active' : ''}`} onClick={() => setTab('log')}>Live log</button>
+            <button className={`tab ${tab === 'results' ? 'active' : ''}`} onClick={() => setTab('results')}>
+              Send results{csv && csv.sent + csv.not_sent > 0 ? ` (${csv.sent + csv.not_sent})` : ''}
             </button>
           </div>
-          <div className="console-body">
-            {logs.length === 0 && <div style={{ color: '#4f545c' }}>[00:00:00] Ready. Pick a date range, then choose Send Renewal Notices or Send Reminders.</div>}
-            {logs.map((log, i) => {
-              const [tag, ...rest] = log.split('|')
-              const content = rest.join('|')
-              return <div key={i} style={{ color: getLogColor(tag), marginBottom: '2px' }}>{content}</div>
-            })}
-            <div ref={logsEndRef} />
-          </div>
-        </div>
 
+          {tab === 'log' ? (
+            <div className="console-container">
+              <div className="console-header">
+                <div style={{ color: '#f2f3f5', fontSize: '0.9rem', fontWeight: 500 }}>{'>'}_ Output</div>
+                <button style={{ background: 'transparent', border: 'none', color: '#b5bac1', cursor: 'pointer', fontSize: '0.85rem' }}
+                  onClick={clearLogs}>Clear</button>
+              </div>
+              <div className="console-body" ref={consoleRef}>
+                {logs.length === 0 && <div style={{ color: '#4f545c' }}>Ready. Start a run above — its progress appears here.</div>}
+                {logs.map(l => (
+                  <div key={l.id} style={{ color: LOG_COLORS[l.tag] || '#8b949e', marginBottom: 2 }}>{l.text}</div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <SendLog />
+          )}
+        </section>
       </motion.div>
     </>
   )

@@ -36,7 +36,9 @@ CSV_PATH = os.path.join(BASE_DIR, "renewals.csv")         # master data file
 # ─────────────────────────────────────────────
 # WHATSAPP MESSAGE TEMPLATES
 # ─────────────────────────────────────────────
-# Available placeholders: {name}, {policy_no}, {expiry_date}, {premium}
+# Available placeholders: {name}, {policy_no}, {expiry_date}, {premium}, {product_type}, {sum_insured}, {advisor_phone}
+# ({advisor_phone} is ADVISOR_PHONE below, shown as 9876543210)
+# ({sum_insured} is shown as 5,00,000; a line with it is left out when the amount is unknown)
 # Short, form-style format (like a standard LIC payment reminder) — a
 # greeting, the due date, a one-line action, "ignore if already paid",
 # and the signature. No paragraphs, nothing to read past a glance.
@@ -54,13 +56,13 @@ SIGNATURE = (
 )
 
 # Sent during "Send Renewal Notices" — includes the PDF attachment.
-WHATSAPP_MESSAGE = 'Dear *{name}*,\n\n🔔 Your Star Health Insurance policy is due for renewal.\n\n📄 Policy No: {policy_no}\n🛡️ Product: *{product_type}*\n💰 Premium: *{premium}*\n📅 Due Date: *{expiry_date}*\n\n📎 Your renewal notice is attached.\n\nKindly renew your policy on or before the due date to avoid a break in coverage and ensure uninterrupted policy benefits.\n\n📞 For any assistance, feel free to call or WhatsApp us.\n\nRegards,\nN SHIVA\nSenior Insurance Advisor\nLIC & Star Health Insurance\n📞 9876543210'
+WHATSAPP_MESSAGE = '🔔 *RENEWAL DUE — Star Health Insurance*\n\nDear *{name}*,\nyour health cover is due for renewal 👇\n\n📅 Due date: *{expiry_date}*\n💰 Premium: *₹{premium}*\n🏥 Cover: *₹{sum_insured}*\n🛡️ Plan: {product_type}\n📄 Policy No: {policy_no}\n\n📎 Your renewal notice is attached.\n✅ Renew before the due date to keep your cover and benefits running without a break.\n\nRegards,\n*N Shiva* · Senior Insurance Advisor\nLIC & Star Health Insurance · 📞 {advisor_phone}'
 
 # Sent during "Send Reminders" (~15 days later) — text only, no attachment,
 # since the customer already received the renewal notice + PDF earlier.
 # Only sent to customers who still appear on the portal's renewal list
 # (i.e. haven't paid yet).
-REMINDER_MESSAGE = '⏰ {name} 👋\n⚠️ Your Star Health policy expires on *{expiry_date}*\n\n💰 *{premium}* pending\n📋 {policy_no}\n\n❌ Lapsed = *No claims covered*\n✅ Renewed = *Full protection* 🛡️\n\nReply *DONE* if already paid 👍'
+REMINDER_MESSAGE = '⏰ Reminder, *{name}*\n\nYour Star Health policy expires on *{expiry_date}* — only a few days left!\n\n💰 Premium: *₹{premium}*\n📄 Policy: {policy_no}\n\nRenew now to keep your cover active 🛡️\nAlready paid? Please ignore this 🙏\n\n— N Shiva 📞 {advisor_phone}'
 
 # ─────────────────────────────────────────────
 # BEHAVIOUR FLAGS
@@ -68,6 +70,17 @@ REMINDER_MESSAGE = '⏰ {name} 👋\n⚠️ Your Star Health policy expires on *
 HEADLESS = False          # False = you can watch the browser; True = invisible
 SLOW_MO_MS = 200          # ms pause between actions (helps avoid bot detection)
 DRY_RUN_WHATSAPP = False  # True = go through motions but don't actually send
+
+# Random pause (seconds) between customers while sending on WhatsApp.
+# Keeps the pace human-like so the free WhatsApp number isn't flagged as spam.
+SEND_DELAY_SECONDS = (3, 6)
+
+# How the renewal PDF is picked after Attach → Document:
+#   False = hand the file straight to WhatsApp's file picker (no Finder window,
+#           does not depend on keyboard focus — recommended)
+#   True  = open the macOS Finder dialog, Cmd+Shift+G, paste the path, Return
+# WhatsApp receives the same file either way.
+ATTACH_WITH_FINDER = False
 
 # ─────────────────────────────────────────────
 # SAFE TESTING — redirect every WhatsApp send to your own number
@@ -81,5 +94,5 @@ DRY_RUN_WHATSAPP = False  # True = go through motions but don't actually send
 # ⚠️  Before going live with real customers, you MUST set this back to False.
 # The UI's log will print a loud warning on every run while this is True,
 # so you don't forget to turn it off.
-SAFE_TEST_MODE = False
+SAFE_TEST_MODE = True
 TEST_NUMBER    = "9876543210"

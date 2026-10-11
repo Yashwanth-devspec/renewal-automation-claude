@@ -2,8 +2,7 @@ import os
 import sys
 import csv
 import re
-import glob
-import queue
+import json
 import threading
 import subprocess
 import asyncio
@@ -13,6 +12,7 @@ from pydantic import BaseModel
 from typing import List
 from fastapi import FastAPI, Request, HTTPException, Response
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
 # Setup paths
@@ -22,39 +22,78 @@ CONFIG_PATH = os.path.join(BASE_DIR, "config.py")
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
 DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
+STOP_FLAG = os.path.join(BASE_DIR, ".stop_requested")
+DASHBOARD_DIR = os.path.join(BASE_DIR, "frontend", "dist")  # built by `npm run build`
 
 app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5174",
-        "http://localhost:5175",
-        "http://127.0.0.1:5175",
-        "http://localhost:3000",
-        "https://star-health-renewal.netlify.app",
-    ],
     allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],  # lets the UI read the download file name
 )
 
-# Global State
+# ── Global state — the backend is the single source of truth for the UI ──────
+# Everything the dashboard shows (log, run status, progress, counts) comes from
+# here through /api/events, so a refresh or a second tab always sees the same.
 class WorkflowState:
     running = False
     stop_requested = False
     current_proc = None
-    log_q = queue.Queue()
+    phase = None            # "scrape" | "send" while running
+    mode = None             # "notice" | "reminder" | "grace"
+    started_at = None       # ISO time the current phase started
+    progress = {"done": 0, "total": 0}
+    last_event = None       # how the last phase ended (see _finish)
+    event_seq = 0
+    logs = []               # [{"id", "tag", "text"}], newest last
+    log_seq = 0
+    lock = threading.Lock()
 
 state = WorkflowState()
+MAX_LOG_LINES = 2000
 
 def _log_append(msg, tag="dim"):
     ts = datetime.now().strftime("%H:%M:%S")
-    state.log_q.put(f"data: {tag}|[{ts}]  {msg}\n\n")
+    with state.lock:
+        state.log_seq += 1
+        state.logs.append({"id": state.log_seq, "tag": tag, "text": f"[{ts}]  {msg}"})
+        del state.logs[:-MAX_LOG_LINES]
+
+
+def _begin(phase: str, mode: str):
+    state.running, state.stop_requested = True, False
+    state.phase, state.mode = phase, mode
+    state.started_at = datetime.now().isoformat(timespec="seconds")
+    state.progress = {"done": 0, "total": 0}
+
+
+def _finish(kind: str, message: str, **extra):
+    """
+    End the current phase. kind: scrape_done | grace_done | send_done | failed | stopped.
+    The UI reacts to a new last_event id (e.g. opens the review screen after scrape_done).
+    """
+    state.event_seq += 1
+    state.last_event = {"id": state.event_seq, "type": kind, "mode": state.mode, "phase": state.phase,
+                        "message": message, "at": datetime.now().isoformat(timespec="seconds"), **extra}
+    state.running, state.phase, state.current_proc = False, None, None
+
+
+# Progress parsed from the scripts' own log lines
+_RE_CARD = re.compile(r"Processing card #(\d+)")
+_RE_SEND = re.compile(r"→ \[(\d+)/(\d+)\]")
+
+def _track_progress(line: str):
+    m = _RE_CARD.search(line)
+    if m:
+        state.progress = {"done": int(m.group(1)), "total": 0}
+        return
+    m = _RE_SEND.search(line)
+    if m:
+        state.progress = {"done": int(m.group(1)), "total": int(m.group(2))}
 
 def _tag_for(line):
     ll = line.lower()
@@ -132,21 +171,89 @@ def health_check():
     return {"status": "ok"}
 
 
+def _run_label(rows) -> str:
+    """Which button produced renewals.csv — read from the flags phase 1 writes."""
+    def has(col):
+        return any(str(r.get(col) or "").strip() for r in rows)
+    # reminder_sent first: CSVs from older versions also set notice_sent in reminder runs
+    if has("reminder_sent"): return "Reminder"
+    if has("notice_sent"):   return "Renewal"
+    if has("grace_expiry"):  return "Grace"
+    return "Renewals"
+
+
+def _read_rows():
+    if not os.path.exists(CSV_PATH):
+        return []
+    try:
+        with open(CSV_PATH, newline="", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+    except Exception:
+        return []
+
+
+def _csv_version() -> float:
+    try:
+        return os.path.getmtime(CSV_PATH)
+    except OSError:
+        return 0.0
+
+
+_summary_cache = {"version": None, "value": None}
+
+def _csv_summary() -> dict:
+    """Counts shown on the dashboard — recomputed only when renewals.csv changes."""
+    version = _csv_version()
+    if _summary_cache["version"] == version:
+        return _summary_cache["value"]
+    rows = _read_rows()
+    notices = reminders = pending = sent = not_sent = 0
+    for row in rows:
+        nv = str(row.get("notice_sent", row.get("whatsapp_sent", "")) or "").strip().lower()
+        rv = str(row.get("reminder_sent", "") or "").strip().lower()
+        if nv == "yes": notices += 1
+        if rv == "yes": reminders += 1
+        # "No" = still to be sent in this run's mode ("" = not applicable)
+        if "no" in (nv, rv): pending += 1
+        st = (row.get("send_status") or "").strip()
+        if st == "Sent": sent += 1
+        elif st: not_sent += 1
+    pend_mode = "reminder" if any((r.get("reminder_sent") or "").strip().lower() == "no" for r in rows) else "notice"
+    flag = "reminder_sent" if pend_mode == "reminder" else "notice_sent"
+    scraped = [r.get("scraped_at") or "" for r in rows if (r.get(flag) or "").strip().lower() == "no"]
+    value = {
+        "total": len(rows), "notices": notices, "reminders": reminders, "pending": pending,
+        "sent": sent, "not_sent": not_sent,
+        "run_label": _run_label(rows) if rows else "",
+        "scraped_at": max((r.get("scraped_at") or "" for r in rows), default=""),
+        "pending_mode": pend_mode, "pending_scraped_at": max(scraped, default=""),
+        "version": version,
+    }
+    _summary_cache.update(version=version, value=value)
+    return value
+
+
+def _status() -> dict:
+    """Everything the dashboard needs, pushed to the page by /api/events."""
+    return {
+        "running": state.running, "phase": state.phase, "mode": state.mode,
+        "started_at": state.started_at, "progress": state.progress,
+        "stopping": state.stop_requested and state.running,
+        "last_event": state.last_event,
+        "csv": _csv_summary(),
+        "safe_test_mode": "True" in _cfg_read_raw("SAFE_TEST_MODE"),
+        "test_number": _cfg_clean(_cfg_read_raw("TEST_NUMBER")),
+    }
+
+
+@app.get("/api/status")
+def get_status():
+    return _status()
+
+
 @app.get("/api/stats")
 def get_stats():
-    total = notices = reminders = pending = 0
-    if os.path.exists(CSV_PATH):
-        try:
-            with open(CSV_PATH, newline="", encoding="utf-8") as f:
-                for row in csv.DictReader(f):
-                    total += 1
-                    nv = str(row.get("notice_sent", row.get("whatsapp_sent", ""))).strip().lower()
-                    rv = str(row.get("reminder_sent", "")).strip().lower()
-                    if nv == "yes": notices += 1
-                    if rv == "yes": reminders += 1
-                    if nv != "yes": pending += 1
-        except Exception: pass
-    return {"total": total, "notices": notices, "reminders": reminders, "pending": pending, "running": state.running}
+    return {**_csv_summary(), "running": state.running}
 
 @app.get("/api/csv")
 def get_csv():
@@ -158,33 +265,57 @@ def get_csv():
         except Exception: pass
     return {"rows": rows}
 
+def _pending_note(row: dict, mode: str):
+    """(note shown in the review screen, ticked by default?) for one unsent customer."""
+    mobile = (row.get("mobile") or "").strip()
+    pdf = (row.get("pdf_path") or "").strip()
+    status = (row.get("send_status") or "").strip()
+    if not mobile:
+        return "No mobile number", False
+    if mode == "notice" and not (pdf and os.path.exists(pdf)):
+        return "No renewal PDF", False
+    if (row.get("send_whatsapp") or "").strip().lower() == "no":
+        return "Excluded earlier", False
+    if status.startswith("Not on WhatsApp"):
+        return "Not on WhatsApp last time", False
+    if status.startswith("Failed"):
+        return "Failed last time — will retry", True
+    return "", True
+
+
 @app.get("/api/renewals/pending")
 def get_pending_renewals():
-    """Returns customers scraped but not yet sent."""
+    """
+    Customers scraped but not sent yet — feeds the review screen both right
+    after a scrape and later via "Send Pending …". Mode comes from the CSV.
+    """
+    rows = _read_rows()  # csv module → every value stays text (policy numbers, mobiles)
+    mode = "reminder" if any((r.get("reminder_sent") or "").strip().lower() == "no" for r in rows) else "notice"
+    flag = "reminder_sent" if mode == "reminder" else "notice_sent"
+    customers = []
+    for r in rows:
+        if (r.get(flag) or "").strip().lower() != "no":
+            continue
+        note, ticked = _pending_note(r, mode)
+        customers.append({**r, "note": note, "preselected": ticked})
+    scraped_at = max((c.get("scraped_at") or "" for c in customers), default="")
+    return {"mode": mode, "count": len(customers), "scraped_at": scraped_at, "customers": customers}
+
+
+def _build_export_df():
+    """renewals.csv → user-facing columns only (what dad reads). None if no data."""
     if not os.path.exists(CSV_PATH):
-        return {"count": 0, "customers": []}
+        return None
+    # dtype=str keeps mobile / policy numbers exact (no 9876543210.0)
     try:
-        df = pd.read_csv(CSV_PATH)
-        if len(df) == 0:
-            return {"count": 0, "customers": []}
-        notice_sent = df["notice_sent"].fillna("No").astype(str).str.strip().str.lower()
-        pending = df[notice_sent.isin(["no", ""])]
-        return {
-            "count": len(pending),
-            "customers": pending.fillna("").to_dict(orient="records")
-        }
-    except Exception as e:
-        return {"count": 0, "customers": [], "error": str(e)}
+        df = pd.read_csv(CSV_PATH, dtype=str).fillna("")
+    except pd.errors.EmptyDataError:
+        return None
+    if df.empty:
+        # Header only (a scrape just started) — nothing to format
+        return pd.DataFrame(columns=["sl_no", "name", "expiry_date", "premium", "mobile",
+                                     "product_type", "sum_insured", "policy_no"])
 
-
-@app.get("/api/renewals/export")
-def export_renewals_clean():
-    """Export clean CSV with only user-facing columns."""
-    if not os.path.exists(CSV_PATH):
-        raise HTTPException(status_code=404, detail="No renewals data")
-    
-    df = pd.read_csv(CSV_PATH)
-    
     # Auto-fill missing DOB from PDF if available
     if "dob" in df.columns and "pdf_path" in df.columns:
         def fill_dob(row):
@@ -213,15 +344,19 @@ def export_renewals_clean():
         df["dob"] = df.apply(fill_dob, axis=1)
 
     # Only keep user-facing columns in correct order
-    # grace_expiry is included when present (grace mode CSV will have it)
     export_cols = [
         "sl_no", "name", "expiry_date", "grace_expiry",
         "premium", "mobile", "product_type", "sum_insured",
-        "policy_no", "dob"
+        "policy_no", "dob", "send_status", "sent_at",
     ]
-    
-    # Keep only columns that exist
-    available = [c for c in export_cols if c in df.columns]
+    # Columns that only some modes fill (grace_expiry: grace, dob: notice,
+    # send_status/sent_at: after WhatsApp) are dropped when entirely empty.
+    optional_cols = {"grace_expiry", "dob", "send_status", "sent_at"}
+
+    available = [
+        c for c in export_cols
+        if c in df.columns and not (c in optional_cols and (df[c].str.strip() == "").all())
+    ]
     export_df = df[available].copy()
     
     # Format sum_insured nicely in Indian number format (e.g. 10 lakhs -> 10,00,000)
@@ -246,13 +381,21 @@ def export_renewals_clean():
             except Exception:
                 return str(val)
         export_df["sum_insured"] = export_df["sum_insured"].apply(format_sum)
-    
+    return export_df
+
+
+@app.get("/api/renewals/export")
+def export_renewals_clean():
+    """Export clean CSV with only user-facing columns."""
+    export_df = _build_export_df()
+    if export_df is None:
+        raise HTTPException(status_code=404, detail="No renewals data")
     csv_content = export_df.to_csv(index=False)
     return Response(
         content=csv_content,
         media_type="text/csv",
         headers={
-            "Content-Disposition": f"attachment; filename=renewals_export_{datetime.now().strftime('%Y%m%d')}.csv"
+            "Content-Disposition": f'attachment; filename="{_run_label(_read_rows())}_{datetime.now().strftime("%Y-%m-%d")}.csv"'
         }
     )
 
@@ -291,7 +434,7 @@ def update_config(data: ConfigUpdate):
         if k == "SAFE_TEST_MODE":
             literal = "True" if val else "False"
         else:
-            literal = f'"{val}"'
+            literal = repr(val)  # a quote typed in Settings can't break config.py
         r = _cfg_write(k, literal)
         if r is not True: errors.append(f"{k}: {r}")
 
@@ -312,32 +455,28 @@ class RunRequest(BaseModel):
 
 @app.post("/api/run")
 def start_run(req: RunRequest):
-    # Clear any stale stop flag from previous runs
-    stop_flag = os.path.join(BASE_DIR, ".stop_requested")
-    if os.path.exists(stop_flag):
-        os.remove(stop_flag)
-        print("🧹 Cleared stale stop flag from previous run")
-
     if state.running: return {"status": "error", "message": "Already running"}
-    
-    state.running = True
-    state.stop_requested = False
-    
+    _clear_stop_flag()
+    _begin("scrape", req.mode)
+
     env = os.environ.copy()
     env.update({"RENEWAL_MODE": req.mode, "RENEWAL_FROM": req.from_date, "RENEWAL_TO": req.to_date})
     
-    label = "Send Renewal Notices" if req.mode == "notice" else "Send Reminders"
-    _log_append(f"=== {label}: {req.from_date} → {req.to_date} ===", "dim")
+    if req.mode == "grace":
+        _log_append("=== Grace Period scrape (whole Grace tab) ===", "dim")
+    else:
+        label = "Send Renewal Notices" if req.mode == "notice" else "Send Reminders"
+        _log_append(f"=== {label}: {req.from_date} → {req.to_date} ===", "dim")
     
     def worker():
         _log_append("▶ Phase 1: Scraping Star Health portal…", "dim")
         p1_ok = _run_script(PHASE1_SCRIPT, env)
-        
+
         if state.stop_requested:
-            _log_append("🛑 Automation stopped by user.", "err")
-            _on_done()
+            _log_append("🛑 Scrape stopped by user.", "err")
+            _finish("stopped", "Scrape stopped — customers scraped so far are kept.")
             return
-            
+
         csv_has_rows = False
         csv_row_count = 0
         if os.path.exists(CSV_PATH):
@@ -349,26 +488,29 @@ def start_run(req: RunRequest):
             except Exception: pass
             
         if not csv_has_rows:
-            _log_append("❌ No customer data scraped — nothing to send.", "err")
-            _on_done()
+            if p1_ok:
+                msg = "No customers found for this date range — nothing to send."
+                _log_append("ℹ️  " + msg, "warn")
+                _finish("scrape_done", msg, count=0)
+            else:
+                msg = "Scraping failed — see the log (portal login timed out, Chrome or the portal not reachable…)."
+                _log_append("❌ " + msg, "err")
+                _finish("failed", msg)
             return
             
         if not p1_ok:
             _log_append("⚠  Phase 1 had errors — review data before sending.", "warn")
 
         if req.mode == "grace":
-            # Grace mode: scrape only — no WhatsApp, no review modal.
-            _log_append(f"GRACE_DONE:{csv_row_count}", "grace_done")
-            _log_append(
-                f"✅ Grace period scrape complete — {csv_row_count} customer(s) found. "
-                f"Download the CSV using the button above.", "ok"
-            )
+            # Grace mode: scrape only — no WhatsApp, no review screen.
+            msg = f"Grace period scrape complete — {csv_row_count} customer(s). Download the CSV."
+            _log_append("✅ " + msg, "ok")
+            _finish("grace_done", msg, count=csv_row_count)
         else:
-            # Notice / Reminder: show Review modal → Phase 2
-            _log_append(f"SCRAPE_DONE:{csv_row_count}:{req.mode}", "scrape_done")
-            _log_append(f"✅ Scraping complete — {csv_row_count} customer(s) found. "
-                        f"Please review and confirm sending in the UI.", "ok")
-        _on_done()
+            # Notice / Reminder: the UI opens the review screen on scrape_done
+            msg = f"Scraping complete — {csv_row_count} customer(s). Review and confirm sending."
+            _log_append("✅ " + msg, "ok")
+            _finish("scrape_done", msg, count=csv_row_count)
 
     threading.Thread(target=worker, daemon=True).start()
     return {"status": "started"}
@@ -381,11 +523,13 @@ def _run_script(path, env):
         state.current_proc = subprocess.Popen(
             [sys.executable, path],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1, env=env, cwd=BASE_DIR,
+            # Unbuffered: each log line reaches the dashboard immediately, not in 8 KB bursts
+            text=True, bufsize=1, env={**env, "PYTHONUNBUFFERED": "1"}, cwd=BASE_DIR,
         )
         for line in state.current_proc.stdout:
             line = line.rstrip()
             if line:
+                _track_progress(line)
                 _log_append(line, _tag_for(line))
         state.current_proc.wait()
         ret = state.current_proc.returncode
@@ -397,13 +541,9 @@ def _run_script(path, env):
             _log_append(f"Error: {ex}", "err")
         return False
 
-def _on_done():
-    state.running = False
-    state.current_proc = None
-
-
-# ── New: store the last-run env so Phase 2 can reuse it ────────────────────────────────
-_last_run_env: dict = {}
+def _clear_stop_flag():
+    if os.path.exists(STOP_FLAG):
+        os.remove(STOP_FLAG)
 
 
 class ConfirmSendRequest(BaseModel):
@@ -464,17 +604,10 @@ class Phase2Request(BaseModel):
 @app.post("/api/run-phase2")
 def start_phase2(req: Phase2Request):
     """Trigger Phase 2 (WhatsApp sender) as a background task."""
-    # Clear any stale stop flag from previous runs
-    stop_flag = os.path.join(BASE_DIR, ".stop_requested")
-    if os.path.exists(stop_flag):
-        os.remove(stop_flag)
-        print("🧹 Cleared stale stop flag from previous run")
-
     if state.running:
         return {"status": "error", "message": "Already running"}
-
-    state.running = True
-    state.stop_requested = False
+    _clear_stop_flag()
+    _begin("send", req.mode)
 
     env = os.environ.copy()
     env.update({"RENEWAL_MODE": req.mode, "RENEWAL_FROM": req.from_date, "RENEWAL_TO": req.to_date})
@@ -483,57 +616,44 @@ def start_phase2(req: Phase2Request):
 
     def worker():
         p2_ok = _run_script(PHASE2_SCRIPT, env)
+        summary = _csv_summary()
+        counts = {"sent": summary["sent"], "not_sent": summary["not_sent"]}
         if state.stop_requested:
             _log_append("🛑 Sending stopped by user.", "err")
+            _finish("stopped", "Sending stopped — customers not reached yet are still pending.", **counts)
+        elif p2_ok:
+            msg = f"WhatsApp sending complete — {counts['sent']} sent, {counts['not_sent']} not sent."
+            _log_append("✅ " + msg, "ok")
+            _finish("send_done", msg, **counts)
         else:
-            tag = "ok" if p2_ok else "err"
-            msg = "✅ WhatsApp sending complete." if p2_ok else "❌ WhatsApp sending stopped early."
-            _log_append(msg, tag)
-            if p2_ok:
-                _log_append("SEND_DONE", "send_done")
-        _on_done()
+            msg = "WhatsApp sending failed — see the log (WhatsApp Web didn't load, session expired…)."
+            _log_append("❌ " + msg, "err")
+            _finish("failed", msg, **counts)
 
     threading.Thread(target=worker, daemon=True).start()
     return {"status": "started"}
 
-
-@app.get("/api/latest-log")
-def get_latest_log():
-    """Return the most recent renewal_log_*.csv as a JSON array of row dicts."""
-    pattern = os.path.join(BASE_DIR, "renewal_log_*.csv")
-    log_files = sorted(glob.glob(pattern))
-    if not log_files:
-        return {"rows": [], "filename": None}
-
-    latest = log_files[-1]  # sorted alphabetically = chronologically
-    rows = []
-    try:
-        with open(latest, newline="", encoding="utf-8") as f:
-            rows = list(csv.DictReader(f))
-    except Exception as e:
-        return {"rows": [], "error": str(e), "filename": os.path.basename(latest)}
-
-    return {"rows": rows, "filename": os.path.basename(latest)}
 
 @app.post("/api/stop")
 def stop_run():
     if not state.running: return {"status": "not_running"}
     state.stop_requested = True
     _log_append("⛔ Stop requested — automation will halt after current customer…", "warn")
-    # Write a file flag that phase1/phase2 subprocesses can detect.
-    # Shared memory (state.stop_requested) is NOT visible to subprocesses —
-    # they run in a separate Python interpreter. The file flag is the only
-    # reliable cross-process signal.
-    import pathlib
-    pathlib.Path(os.path.join(BASE_DIR, ".stop_requested")).touch()
-    if state.current_proc:
-        # For phase1: also terminate the subprocess so the scraper stops
-        # immediately if it is blocked waiting for a long Playwright operation.
-        # phase2 will see the file flag at the top of its next iteration.
-        try:
-            state.current_proc.terminate()
-        except Exception:
-            pass
+    # The scripts run in separate processes, so a file flag is the signal.
+    # Both check it before each customer and exit cleanly (closing Chrome).
+    open(STOP_FLAG, "a").close()
+
+    proc = state.current_proc
+    if proc:
+        def force_stop_if_stuck():
+            # Still running after 90s (e.g. stuck on a portal login wait) → terminate.
+            # The scripts turn SIGTERM into a normal exit so Chrome is still closed.
+            try:
+                proc.wait(timeout=90)
+            except subprocess.TimeoutExpired:
+                _log_append("⛔ Still running after 90s — forcing stop.", "warn")
+                proc.terminate()
+        threading.Thread(target=force_stop_if_stuck, daemon=True).start()
     return {"status": "stop_requested"}
 
 @app.post("/api/open-downloads")
@@ -549,19 +669,44 @@ def open_csv():
         subprocess.Popen(["open", "-R", CSV_PATH])
     return {"status": "ok"}
 
-@app.get("/api/logs")
-async def stream_logs(request: Request):
-    async def log_generator():
-        while True:
-            if await request.is_disconnected():
-                break
-            try:
-                # get_nowait wouldn't block, allowing us to yield
-                msg = state.log_q.get_nowait()
-                yield msg
-            except queue.Empty:
-                await asyncio.sleep(0.1)
-    return StreamingResponse(log_generator(), media_type="text/event-stream")
+@app.get("/api/events")
+async def stream_events(request: Request):
+    """
+    Live stream for the dashboard (Server-Sent Events):
+      event: log    — one log line (with id, so a reconnect resumes after the last one)
+      event: status — the full _status() whenever anything changes
+    A fresh page gets the whole recent log, so a refresh never loses it, and any
+    number of tabs see the same thing.
+    """
+    last = request.headers.get("last-event-id", "")
+    after = int(last) if last.isdigit() else 0
+
+    async def gen():
+        nonlocal after
+        sent_status, idle_ticks = None, 0
+        while not await request.is_disconnected():
+            status = json.dumps(_status(), sort_keys=True)
+            if status != sent_status:
+                sent_status = status
+                yield f"event: status\ndata: {status}\n\n"
+            with state.lock:
+                new = [l for l in state.logs if l["id"] > after]
+            for line in new:
+                after = line["id"]
+                yield f"id: {line['id']}\nevent: log\ndata: {json.dumps(line)}\n\n"
+            idle_ticks = 0 if new else idle_ticks + 1
+            if idle_ticks and idle_ticks % 75 == 0:
+                yield ": keep-alive\n\n"
+            await asyncio.sleep(0.2)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+# The built dashboard is served from here too, so one server runs everything
+# (http://localhost:8000). Mounted last so it never shadows an /api route.
+if os.path.isdir(DASHBOARD_DIR):
+    app.mount("/", StaticFiles(directory=DASHBOARD_DIR, html=True), name="dashboard")
+
 
 if __name__ == "__main__":
     import uvicorn

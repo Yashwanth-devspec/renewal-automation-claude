@@ -57,7 +57,6 @@ export default function Settings() {
         setStatus({ type: 'error', msg: (data.errors || []).join(' | ') })
       }
     } catch (e) {
-      if (e instanceof Error && e.message.includes('Session expired')) return
       setStatus({ type: 'error', msg: 'Failed to connect to backend' })
     }
   }
@@ -138,7 +137,7 @@ export default function Settings() {
       {/* Message Templates */}
       <h3 style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>💬 Message Templates</h3>
       <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
-        Placeholders available: {`{name}, {policy_no}, {expiry_date}, {premium}, {product_type}`}
+        Placeholders available: {`{name}, {policy_no}, {expiry_date}, {premium}, {product_type}, {sum_insured}, {advisor_phone}`}
       </p>
       <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
         <div style={{ marginBottom: '1.5rem' }}>

@@ -4,8 +4,13 @@ __pycache__/
 
 # Data & PII (Do not upload real customer data!)
 renewals.csv
+renewals.csv.tmp
 sent_log.json
 downloads/
+debug/
+
+# Runtime flags
+.stop_requested
 
 # Chrome Temp Profiles (Huge files)
 temp_chrome_profile/

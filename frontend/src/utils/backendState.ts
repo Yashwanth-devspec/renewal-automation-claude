@@ -1,0 +1,67 @@
+/**
+ * backend.tsx — one live connection to the backend, shared by every screen.
+ *
+ * The backend pushes two kinds of events on /api/events:
+ *   status — run state, progress, counts, test mode (the single source of truth)
+ *   log    — one log line; the browser resumes after the last id on reconnect
+ * A refresh or a second tab therefore always shows the same state and log.
+ */
+import { createContext, useContext } from 'react'
+
+export type Mode = 'notice' | 'reminder' | 'grace'
+
+export interface LastEvent {
+  id: number
+  type: 'scrape_done' | 'grace_done' | 'send_done' | 'failed' | 'stopped'
+  mode: Mode
+  phase: 'scrape' | 'send'
+  message: string
+  at: string
+  count?: number
+  sent?: number
+  not_sent?: number
+}
+
+export interface CsvSummary {
+  total: number
+  notices: number
+  reminders: number
+  pending: number
+  sent: number
+  not_sent: number
+  run_label: string
+  scraped_at: string
+  pending_mode: 'notice' | 'reminder'
+  pending_scraped_at: string
+  version: number
+}
+
+export interface Status {
+  running: boolean
+  phase: 'scrape' | 'send' | null
+  mode: Mode | null
+  started_at: string | null
+  progress: { done: number, total: number }
+  stopping: boolean
+  last_event: LastEvent | null
+  csv: CsvSummary
+  safe_test_mode: boolean
+  test_number: string
+}
+
+export interface LogLine {
+  id: number
+  tag: string
+  text: string
+}
+
+export interface Backend {
+  connected: boolean
+  status: Status | null
+  logs: LogLine[]
+  clearLogs: () => void
+}
+
+export const BackendContext = createContext<Backend>({ connected: false, status: null, logs: [], clearLogs: () => {} })
+
+export const useBackend = () => useContext(BackendContext)

@@ -1,19 +1,27 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { LayoutDashboard, FileText, Settings, Star } from 'lucide-react'
 import Dashboard from './components/Dashboard'
 import DataTable from './components/DataTable'
 import SettingsPage from './components/Settings'
+import { BackendProvider } from './utils/BackendProvider'
+import { useBackend } from './utils/backendState'
 
-function App() {
+const TABS = [
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'notices', label: 'Renewals CSV', icon: FileText },
+  { id: 'settings', label: 'Settings', icon: Settings },
+]
+
+function Shell() {
   const [activeTab, setActiveTab] = useState('dashboard')
-  const [config, setConfig] = useState({ SAFE_TEST_MODE: false, TEST_NUMBER: '' })
+  const { connected, status } = useBackend()
 
-  useEffect(() => {
-    fetch('http://localhost:8000/api/config')
-      .then(r => r.json())
-      .then(d => setConfig(d))
-      .catch(() => {})
-  }, [activeTab]) // refresh when tab changes
+  // One-line run state for the sidebar, from the live backend status
+  const runState = !connected
+    ? { text: 'Backend offline', cls: 'badge-red', pulse: false }
+    : status?.running
+      ? { text: status.phase === 'send' ? 'Sending on WhatsApp…' : 'Scraping portal…', cls: 'badge-blue', pulse: true }
+      : { text: 'Idle', cls: 'badge-green', pulse: false }
 
   return (
     <>
@@ -29,52 +37,32 @@ function App() {
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <div 
-              className={`sidebar-nav-item ${activeTab === 'dashboard' ? 'active' : ''}`}
-              onClick={() => setActiveTab('dashboard')}
-            >
-              <LayoutDashboard size={20} /> Dashboard
-            </div>
-            <div 
-              className={`sidebar-nav-item ${activeTab === 'notices' ? 'active' : ''}`}
-              onClick={() => setActiveTab('notices')}
-            >
-              <FileText size={20} /> Renewals CSV
-            </div>
-            <div 
-              className={`sidebar-nav-item ${activeTab === 'settings' ? 'active' : ''}`}
-              onClick={() => setActiveTab('settings')}
-            >
-              <Settings size={20} /> Settings
-            </div>
+            {TABS.map(({ id, label, icon: Icon }) => (
+              <div key={id} className={`sidebar-nav-item ${activeTab === id ? 'active' : ''}`} onClick={() => setActiveTab(id)}>
+                <Icon size={20} /> {label}
+              </div>
+            ))}
           </div>
         </div>
-        
-        {/* Safe Test Mode Badge at Bottom */}
-        {config.SAFE_TEST_MODE && (
-          <div style={{ margin: '1rem', padding: '1rem', background: '#3d280e', border: '1px solid #784814', borderRadius: '8px' }}>
-            <div style={{ color: '#f59e0b', fontSize: '0.85rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
-              <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#f59e0b' }} /> TEST MODE
-            </div>
-            <div style={{ color: '#d97706', fontSize: '0.8rem' }}>→ {config.TEST_NUMBER}</div>
-          </div>
-        )}
+
+        <div style={{ margin: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <span className={`badge ${runState.cls}`} style={{ alignSelf: 'flex-start' }}>
+            <span className={`dot ${runState.pulse ? 'pulse' : ''}`} /> {runState.text}
+          </span>
+        </div>
       </div>
 
       {/* Main Content */}
       <div className="main-content">
         <div className="topbar">
           <h2 style={{ fontSize: '1.5rem', fontWeight: 600 }}>
-            {activeTab === 'dashboard' && 'Dashboard'}
-            {activeTab === 'notices' && 'Renewals CSV'}
-            {activeTab === 'settings' && 'Settings'}
+            {TABS.find(t => t.id === activeTab)?.label}
           </h2>
-          
-          {config.SAFE_TEST_MODE && (
-            <div style={{ background: '#fef3c7', border: '1px solid #fcd34d', color: '#92400e', padding: '6px 12px', borderRadius: '20px', fontSize: '0.85rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#d97706' }} />
-              TEST MODE — all messages → {config.TEST_NUMBER}
-            </div>
+
+          {status?.safe_test_mode && (
+            <span className="badge badge-amber" style={{ fontSize: '0.85rem', padding: '6px 12px' }}>
+              <span className="dot" /> TEST MODE — every message goes to {status.test_number}
+            </span>
           )}
         </div>
 
@@ -88,4 +76,10 @@ function App() {
   )
 }
 
-export default App
+export default function App() {
+  return (
+    <BackendProvider>
+      <Shell />
+    </BackendProvider>
+  )
+}

@@ -15,7 +15,7 @@ You can combine --reminder with --scrape-only or --send-only, e.g.:
     python3 run_all.py --reminder --send-only
 
 Date range: set RENEWAL_FROM / RENEWAL_TO environment variables before
-running, the same way renewal_ui.py does, e.g.:
+running, the same way the dashboard backend does, e.g.:
     RENEWAL_FROM=2026-06-18 RENEWAL_TO=2026-07-01 python3 run_all.py --reminder
 """
 

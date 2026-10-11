@@ -3,47 +3,63 @@ phase2_whatsapp.py
 ──────────────────
 Reads renewals.csv produced by phase1_scraper.py,
 opens WhatsApp Web in your existing Chrome profile,
-and sends each customer their renewal notice PDF.
+and sends each customer their renewal notice / reminder.
 
 Run:
     python3 phase2_whatsapp.py
 
 Modes (set via RENEWAL_MODE env var, defaults to "notice"):
-    notice    → send the full renewal notice message + PDF attachment.
-                Skips anyone already marked notice_sent=Yes.
-    reminder  → send a short text-only reminder (NO attachment), since the
-                customer already received the PDF during the notice run.
-                Skips anyone already marked reminder_sent=Yes or "Paid"
-                (Phase 1 marks a customer "Paid" automatically once they
-                drop off the portal's renewal list, meaning they've already paid).
+    notice    → ONE message per customer: the renewal notice PDF with the
+                renewal message as its caption. Sends to rows with notice_sent=No.
+    reminder  → short text-only reminder (NO attachment). Sends to rows with
+                reminder_sent=No.
 
-Safe to re-run — already-sent customers are skipped based on the mode above.
+Per-customer flow (same steps a person would do on free WhatsApp):
+    New chat → type number → wait for WhatsApp's lookup → pick the result
+    → (notice) Attach → Document → pick PDF → paste message as caption → Send
+    → (reminder) paste message → Send
+
+Safety checks — a message is only sent when:
+    • the search result is unambiguous (one row, or one row showing the number)
+    • the opened chat is the one that was clicked
+    • (notice) the preview shows THIS customer's PDF file name
+    • the pasted text actually landed in the caption / message box
+Anything else is recorded as failed in the CSV and nothing is sent.
+
+Every row gets a send_status + sent_at in renewals.csv, so the final CSV
+shows exactly what happened to each customer.
+
+Safe to re-run — rows already marked Yes are skipped.
 Set DRY_RUN_WHATSAPP=True in config.py to test without actually sending.
 """
 
 import os
 import re
+import sys
 import time
 import json
+import random
 import shutil
+import signal
 import subprocess
 import pyautogui
 import pyperclip
-import urllib.parse
-from typing import Optional
+from typing import Optional, Tuple
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
-from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+from playwright.sync_api import sync_playwright
 from playwright._impl._errors import TargetClosedError
 
 from config import (
     CHROME_USER_DATA_DIR, PROFILE_DIR,
     BASE_DIR, CSV_PATH, WHATSAPP_MESSAGE,
-    HEADLESS, SLOW_MO_MS,
-    DRY_RUN_WHATSAPP,
+    DRY_RUN_WHATSAPP, ADVISOR_PHONE,
 )
+
+# Let the backend's terminate() unwind through `finally` so Chrome is closed.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 
 
 # ─────────────────────────────────────────────────────────────
@@ -123,24 +139,37 @@ try:
 except ImportError:
     REMINDER_MESSAGE = (
         "Dear {name}, this is a reminder that your Star Health policy "
-        "(No: {policy_no}, Product: {product_type}) expired on {expiry_date} and is still pending renewal. "
-        "Please renew at the earliest to stay covered. "
-        "Reply here if you'd like help completing the payment."
+        "(No: {policy_no}, Product: {product_type}) expires on {expiry_date} and is still pending renewal. "
+        "Please renew at the earliest to stay covered."
     )
 
 # Optional safety switch: redirect every send to your own number for testing.
-# Defaults to OFF (False) if not defined in config.py, so existing setups
-# behave exactly as before unless this is explicitly added.
 try:
     from config import SAFE_TEST_MODE, TEST_NUMBER
 except ImportError:
     SAFE_TEST_MODE = False
     TEST_NUMBER    = ""
 
+# Random pause between customers (seconds) — keeps the pace human-like so the
+# free WhatsApp number is less likely to be flagged for spam.
+try:
+    from config import SEND_DELAY_SECONDS
+except ImportError:
+    SEND_DELAY_SECONDS = (3, 6)
+
+# True = pick the PDF through the macOS Finder dialog (Cmd+Shift+G + paste path).
+# False = hand the file straight to WhatsApp's file picker (no Finder window).
+# WhatsApp sees the same thing either way; False does not depend on keyboard focus.
+try:
+    from config import ATTACH_WITH_FINDER
+except ImportError:
+    ATTACH_WITH_FINDER = False
+
 CHROME_BINARY = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 DEBUG_PORT    = 9223   # different port from phase1 to avoid conflicts
+STOP_FLAG     = os.path.join(BASE_DIR, ".stop_requested")
 
-# ── Mode: "notice" (PDF + message) or "reminder" (text only, no attachment) ───
+# ── Mode: "notice" (PDF + caption) or "reminder" (text only, no attachment) ───
 RENEWAL_MODE  = os.environ.get("RENEWAL_MODE", "notice").strip().lower()
 IS_REMINDER   = (RENEWAL_MODE == "reminder")
 
@@ -148,40 +177,58 @@ IS_REMINDER   = (RENEWAL_MODE == "reminder")
 LEGACY_COLUMN_MAP = {"whatsapp_sent": "notice_sent"}
 TRACKING_COLUMN = "reminder_sent" if IS_REMINDER else "notice_sent"
 
+# ── WhatsApp Web selectors (verified against the live page, Oct 2026) ────────
+NEW_CHAT_BTN    = "[aria-label='New chat']"
+DRAWER          = "[data-testid='new-chat-drawer']"
+DRAWER_SEARCH   = f"{DRAWER} input[role='textbox']"
+DRAWER_SPINNER  = f"{DRAWER} [data-testid='loading-spinner']"
+DRAWER_ROWS     = f"{DRAWER} [data-testid='cell-frame-container']"
+DRAWER_NO_RESULT = f"{DRAWER} [data-testid^='search-no-results'], {DRAWER} :text('No results found')"
+DRAWER_NEW_GROUP = f"{DRAWER} [data-testid='new-chat-drawer-new-group-cell']"  # hidden once a search is applied
+DRAWER_OUTSIDE  = f"{DRAWER} [data-testid='section-header']:text('Not in your contacts')"
+COMPOSE_BOX     = "#main [data-testid='conversation-compose-box-input']"
+ATTACH_BTN      = "#main button[aria-label='Attach']"
+CAPTION_BOX     = "[data-testid='media-caption-input-container']"
+PREVIEW_SEND    = "div[role='button'][aria-label^='Send']"
+
 
 def log(msg: str):
     ts = datetime.now().strftime("%H:%M:%S")
-    print(f"[{ts}] {msg}")
+    print(f"[{ts}] {msg}", flush=True)
+
+
+def _stop_requested() -> bool:
+    return os.path.exists(STOP_FLAG)
 
 
 # ─────────────────────────────────────────────────────────────
 # Main sender
 # ─────────────────────────────────────────────────────────────
 
-def run_whatsapp_sender():
+def run_whatsapp_sender() -> bool:
+    """Returns False when sending could not run (WhatsApp didn't load, profile error…)."""
     if not os.path.exists(CSV_PATH) or os.path.getsize(CSV_PATH) == 0:
         log(f"❌ {CSV_PATH} not found or empty.")
         log("   This usually means no customers were found for the selected "
             "date range in Phase 1 — nothing to send.")
-        return
+        return True
 
     try:
         df = pd.read_csv(CSV_PATH, dtype=str).fillna("")
     except pd.errors.EmptyDataError:
         log(f"❌ {CSV_PATH} has no data — nothing to send.")
-        return
+        return True
 
     if df.empty:
         log("✅ No customers in the CSV for this run — nothing to send.")
-        return
+        return True
 
     # Migrate legacy column name if present
     for old, new in LEGACY_COLUMN_MAP.items():
         if old in df.columns and new not in df.columns:
             df = df.rename(columns={old: new})
 
-    # Ensure both tracking columns exist regardless of mode
-    for col in ("notice_sent", "reminder_sent"):
+    for col in ("notice_sent", "reminder_sent", "send_whatsapp", "send_status", "sent_at"):
         if col not in df.columns:
             df[col] = ""
 
@@ -197,27 +244,28 @@ def run_whatsapp_sender():
         log("🟡" * 20)
         log("")
 
-    if IS_REMINDER:
-        already_done = df["reminder_sent"].str.strip().str.lower().isin(["yes", "paid"])
-        pending = df[~already_done]
-        log(f"Reminders to send: {len(pending)}  "
-            f"(skipping {len(df) - len(pending)} already reminded or already paid)")
-    else:
-        pending = df[df["notice_sent"].str.strip().str.lower() != "yes"]
-        log(f"Customers to notify: {len(pending)}  "
-            f"(skipping {len(df) - len(pending)} already sent)")
+    # Rows this mode still has to send (phase 1 sets the flag to "No").
+    todo = df[df[TRACKING_COLUMN].str.strip().str.lower() == "no"]
+    log(f"Customers to message: {len(todo)}  "
+        f"(skipping {len(df) - len(todo)} already sent or not part of this mode)")
 
-    # Filter out customers explicitly excluded in the UI confirmation modal
-    if "send_whatsapp" in df.columns:
-        excluded_in_ui = pending["send_whatsapp"].str.strip().str.lower() == "no"
-        num_excluded = excluded_in_ui.sum()
-        if num_excluded > 0:
-            pending = pending[~excluded_in_ui]
-            log(f"Skipping {num_excluded} customer(s) you manually excluded in the UI.")
+    # Customers unticked in the UI review screen
+    excluded_mask = todo["send_whatsapp"].str.strip().str.lower() == "no"
+    if excluded_mask.any():
+        for idx, r in todo[excluded_mask].iterrows():
+            # Keep the real reason (No mobile / PDF missing / last attempt's result)
+            problem = _cannot_send(r["mobile"].strip(), r.get("pdf_path", "").strip())
+            if problem:
+                df.loc[idx, "send_status"] = f"{problem[0]}: {problem[1]}" if problem[1] else problem[0]
+            elif not r["send_status"].strip():
+                df.loc[idx, "send_status"] = "Excluded in review"
+        log(f"Skipping {excluded_mask.sum()} customer(s) unticked in the review screen.")
+    pending = todo[~excluded_mask]
+    _save(df)
 
     if pending.empty:
         log("✅ Nothing to send — everyone is up to date!")
-        return
+        return True
 
     if DRY_RUN_WHATSAPP:
         log("🔵 DRY RUN mode — messages will NOT actually be sent.")
@@ -226,7 +274,7 @@ def run_whatsapp_sender():
         TEMP_DIR = _build_wa_profile()
     except Exception as e:
         log(f"❌ Could not build WhatsApp Chrome profile: {e}")
-        return
+        return False
 
     # Kill any existing Chrome on the debug port
     try:
@@ -260,15 +308,23 @@ def run_whatsapp_sender():
     time.sleep(3)
 
     try:
-        _run_sender_session(chrome_proc, df, pending)
+        _run_sender_session(df, pending)
+        return True
     except Exception as e:
         log(f"❌ Fatal error: {e}")
         import traceback; traceback.print_exc()
+        return False
     finally:
         try:
             chrome_proc.terminate()
         except Exception:
             pass
+
+
+def _save(df: pd.DataFrame):
+    tmp = f"{CSV_PATH}.tmp"
+    df.to_csv(tmp, index=False)
+    os.replace(tmp, CSV_PATH)
 
 
 def _print_whatsapp_load_error():
@@ -355,29 +411,20 @@ def _wait_for_whatsapp_ready(page, max_wait_seconds: int = 180) -> bool:
 
 
 def _preflight_check(page) -> bool:
-    """
-    Verify WhatsApp Web is properly loaded and functional
-    before starting to send messages.
-    """
+    """Verify the New chat button is there before starting to send."""
     try:
-        # Try clicking the search bar to confirm UI is interactive
-        search = page.locator(
-            "[data-testid='chat-list-search'],"
-            "button[aria-label='New chat']"
-        ).first
-
-        if search.count() > 0 and search.is_visible():
+        btn = page.locator(NEW_CHAT_BTN).first
+        if btn.count() > 0 and btn.is_visible():
             print("  ✅ Pre-flight: WhatsApp UI is interactive")
             return True
-        else:
-            print("  ⚠️  Pre-flight: Search bar not found")
-            return False
+        print("  ⚠️  Pre-flight: New chat button not found")
+        return False
     except Exception as e:
         print(f"  ⚠️  Pre-flight check failed: {e}")
         return False
 
 
-def _run_sender_session(chrome_proc, df: pd.DataFrame, pending: pd.DataFrame):
+def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
     with sync_playwright() as p:
         cdp_url = f"http://127.0.0.1:{DEBUG_PORT}"
         browser, page = _connect_with_retry(p, cdp_url, max_attempts=3)
@@ -398,337 +445,413 @@ def _run_sender_session(chrome_proc, df: pd.DataFrame, pending: pd.DataFrame):
                 raise Exception("WhatsApp UI not ready after extended wait")
 
         log("✅ WhatsApp Web ready.")
-
-        # Track results for end-of-run summary
-        # ── FIX 1: Track skipped (not on WhatsApp) for final log ─
-        skipped_no_whatsapp = []
-        failed_customers = []
+        # Give Chrome keyboard focus now, so the first customer's paste lands
+        # first time (the very first paste after launch used to go nowhere)
+        subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'])
+        time.sleep(3)  # let the chat list finish settling
 
         for i, (idx, row) in enumerate(pending.iterrows()):
-            try:
-                start = time.time()
-                name         = row["name"]
-                policy_no    = row["policy_no"]
-                expiry_date  = row["expiry_date"]
-                mobile       = row["mobile"].strip()
-                pdf_path     = row.get("pdf_path", "").strip()
-                premium      = row.get("premium", "").strip()
-                product_type = row.get("product_type", "").strip()
+            if _stop_requested():
+                log("🛑 Stop requested — not starting any more customers.")
+                break
 
-                log(f"\n→ [{i+1}/{len(pending)}] {name} ({mobile}) — Policy {policy_no}")
+            start = time.time()
+            name         = row["name"]
+            policy_no    = row["policy_no"]
+            mobile       = row["mobile"].strip()
+            pdf_path     = row.get("pdf_path", "").strip()
 
-                if not mobile:
-                    log(f"  ⚠️  No mobile number — skipping.")
-                    skipped_no_whatsapp.append(f"{name} — no mobile number")
-                    continue
+            log(f"\n→ [{i+1}/{len(pending)}] {name} ({mobile}) — Policy {policy_no}")
 
-                clean_mobile = re.sub(r'\D', '', mobile)
-                if len(clean_mobile) not in (10, 12):
-                    log(f"  ⚠️  Mobile '{mobile}' looks invalid — skipping.")
-                    skipped_no_whatsapp.append(f"{name} — invalid number ({mobile})")
-                    continue
+            status, reason = _process_customer(page, row, mobile, pdf_path)
 
-                if SAFE_TEST_MODE:
-                    log(f"  🟡 [SAFE TEST] Redirecting {clean_mobile} → {TEST_NUMBER}")
-                    clean_mobile = TEST_NUMBER
+            if status == "Sent":
+                df.loc[idx, TRACKING_COLUMN] = "Yes"
+                df.loc[idx, "send_status"] = "Sent"
+                log(f"  ✅ Sent to {name}")
+            else:
+                df.loc[idx, "send_status"] = f"{status}: {reason}" if reason else status
+                log(f"  ⚠️  {name} — {status}{': ' + reason if reason else ''}")
+            df.loc[idx, "sent_at"] = datetime.now().strftime("%d-%m-%Y %H:%M")
+            _save(df)
 
-                if IS_REMINDER:
-                    message = REMINDER_MESSAGE.format(
-                        name=name,
-                        policy_no=policy_no,
-                        expiry_date=expiry_date,
-                        premium=premium,
-                        product_type=product_type,
-                    )
-                    result = _send_whatsapp_message(
-                        page,
-                        mobile=clean_mobile,
-                        message=message,
-                        pdf_path=None,
-                    )
-                else:
-                    has_pdf = pdf_path and os.path.exists(pdf_path)
-                    if not has_pdf:
-                        log(f"  ⚠️  PDF not found at {pdf_path} — skipping.")
-                        failed_customers.append(f"{name} — PDF not found")
-                        continue
+            elapsed = time.time() - start
+            remaining = len(pending) - i - 1
+            log(f"  ⏱ done in {elapsed:.1f}s — {remaining} left")
 
-                    message = WHATSAPP_MESSAGE.format(
-                        name=name,
-                        policy_no=policy_no,
-                        expiry_date=expiry_date,
-                        premium=premium,
-                        product_type=product_type,
-                    )
-                    result = _send_whatsapp_message(
-                        page,
-                        mobile=clean_mobile,
-                        message=message,
-                        pdf_path=pdf_path,
-                    )
+            if remaining > 0 and status in ("Sent", "Failed") and not DRY_RUN_WHATSAPP:
+                pause = random.uniform(*SEND_DELAY_SECONDS)
+                log(f"  ⏸  waiting {pause:.0f}s before next customer")
+                time.sleep(pause)
 
-                # result is either True (sent), False (failed), or "not_on_whatsapp"
-                if result == "not_on_whatsapp":
-                    log(f"  ⚠️  {name} — not on WhatsApp, skipped.")
-                    skipped_no_whatsapp.append(f"{name} ({mobile}) — not on WhatsApp")
-                elif result is True:
-                    df.loc[idx, TRACKING_COLUMN] = "Yes"
-                    df.to_csv(CSV_PATH, index=False)
-                    log(f"  ✅ Sent to {name}")
-                else:
-                    log(f"  ❌ Failed to send to {name}")
-                    failed_customers.append(f"{name} ({mobile}) — send failed")
-
-                elapsed = time.time() - start
-                log(f"  ⏱ {name} done in {elapsed:.1f}s")
-
-                remaining = len(pending) - i - 1
-                if remaining > 0:
-                    eta = remaining * elapsed
-                    log(f"  📊 {remaining} left — ETA {eta:.0f}s")
-
-                time.sleep(3)
-
-            except TargetClosedError as e:
-                log(f"  ⚠️  Browser target closed for {row['name']}: {e}")
-                continue
-
-        browser.close()
+        try:
+            browser.close()
+        except Exception:
+            pass
 
     # ── End of run summary ────────────────────────────────────
+    statuses = df.loc[pending.index, "send_status"].fillna("")
     log(f"\n{'='*50}")
     log(f"✅ Phase 2 complete! ({RENEWAL_MODE} mode)")
-    sent_count = (df[TRACKING_COLUMN].str.strip().str.lower() == "yes").sum()
-    log(f"   ✅ Successfully sent : {sent_count} / {len(df)}")
-
-    if skipped_no_whatsapp:
-        log(f"\n   ⚠️  Not on WhatsApp ({len(skipped_no_whatsapp)} customers):")
-        for entry in skipped_no_whatsapp:
-            log(f"      • {entry}")
-
-    if failed_customers:
-        log(f"\n   ❌ Failed to send ({len(failed_customers)} customers):")
-        for entry in failed_customers:
-            log(f"      • {entry}")
-
+    log(f"   ✅ Sent            : {(statuses == 'Sent').sum()} / {len(pending)}")
+    for label in ("Not on WhatsApp", "No mobile", "Invalid number", "PDF missing", "Failed"):
+        rows = df.loc[pending.index][statuses.str.startswith(label)]
+        if not rows.empty:
+            log(f"\n   ⚠️  {label} ({len(rows)}):")
+            for _, r in rows.iterrows():
+                log(f"      • {r['name']} ({r['mobile']}) — {r['send_status']}")
     log(f"{'='*50}\n")
 
 
-def _whatsapp_needs_login(page) -> bool:
-    """Return True if WhatsApp Web is showing the QR code screen."""
+def _display_phone(raw: str) -> str:
+    """'9876543210' → '9876543210' (left as typed if it isn't a 10-digit mobile)."""
+    digits = re.sub(r"\D", "", raw)[-10:]
+    return f"+91 {digits[:5]} {digits[5:]}" if len(digits) == 10 else raw
+
+
+def _indian_number(raw: str) -> str:
+    """500000 → '5,00,000'; '' for missing / zero."""
     try:
-        return page.is_visible(
-            "canvas[aria-label*='Scan'], "
-            "div[data-testid='qrcode'], "
-            "div[aria-label*='QR']",
-            timeout=5_000
+        n = int(float(str(raw).replace(",", "").replace("₹", "").strip()))
+    except ValueError:
+        return ""
+    if n <= 0:
+        return ""
+    s = str(n)
+    if len(s) <= 3:
+        return s
+    head, tail = s[:-3], s[-3:]
+    groups = []
+    while len(head) > 2:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    return ",".join([head] + groups + [tail]) if head else ",".join(groups + [tail])
+
+
+def _normalise_phone(mobile: str) -> str:
+    phone = re.sub(r"\D", "", mobile)
+    return "91" + phone if len(phone) == 10 else phone
+
+
+def _cannot_send(mobile: str, pdf_path: str) -> Optional[Tuple[str, str]]:
+    """(status, reason) when this row can never be sent as it stands, else None."""
+    if not mobile:
+        return "No mobile", ""
+    phone = _normalise_phone(mobile)
+    if not (len(phone) == 12 and phone.startswith("91")):
+        return "Invalid number", mobile
+    if not IS_REMINDER and not (pdf_path and os.path.exists(pdf_path)):
+        return "PDF missing", os.path.basename(pdf_path) if pdf_path else "not downloaded"
+    return None
+
+
+def _process_customer(page, row, mobile: str, pdf_path: str) -> Tuple[str, str]:
+    """Validate the row, then send. Returns (status, reason)."""
+    problem = _cannot_send(mobile, pdf_path)
+    if problem:
+        return problem
+    phone = _normalise_phone(mobile)
+
+    if SAFE_TEST_MODE:
+        log(f"  🟡 [SAFE TEST] Redirecting {phone} → {TEST_NUMBER}")
+        phone = re.sub(r"\D", "", TEST_NUMBER)
+
+    template = REMINDER_MESSAGE if IS_REMINDER else WHATSAPP_MESSAGE
+    sum_insured = _indian_number(row.get("sum_insured", ""))
+    if not sum_insured:
+        # Unknown cover amount — leave out the line instead of showing "₹"
+        template = "\n".join(l for l in template.split("\n") if "{sum_insured}" not in l)
+    try:
+        message = template.format(
+            name=row["name"],
+            policy_no=row["policy_no"],
+            expiry_date=row["expiry_date"],
+            premium=row.get("premium", "").strip(),
+            product_type=row.get("product_type", "").strip(),
+            sum_insured=sum_insured,
+            advisor_phone=_display_phone(ADVISOR_PHONE),
         )
-    except Exception:
-        return False
+    except (KeyError, IndexError, ValueError) as e:
+        return "Failed", f"message template error ({e})"
+
+    if DRY_RUN_WHATSAPP:
+        log(f"  [DRY RUN] Would send to +{phone}" + (f" with {os.path.basename(pdf_path)}" if not IS_REMINDER else ""))
+        return "Sent", ""
+
+    try:
+        return _send_whatsapp_message(page, phone, message, None if IS_REMINDER else pdf_path)
+    except TargetClosedError as e:
+        return "Failed", f"browser closed ({e})"
+    except Exception as e:
+        _reset_ui(page)
+        return "Failed", f"unexpected error ({e})"
 
 
 # ─────────────────────────────────────────────────────────────
 # WhatsApp send logic
 # ─────────────────────────────────────────────────────────────
 
-def _attach_pdf(page, pdf_path: str) -> bool:
+def _reset_ui(page):
+    """Close a stuck document preview / dialog so the next customer starts clean."""
     try:
-        with open(pdf_path, "rb") as f:
-            header = f.read(4)
-        if header != b"%PDF":
-            log(f"CORRUPT PDF: {pdf_path}")
-            return False
+        if page.locator(CAPTION_BOX).count() > 0:
+            page.keyboard.press("Escape")
+            time.sleep(1)
+        discard = page.get_by_role("button", name="Discard")
+        if discard.count() > 0 and discard.first.is_visible():
+            discard.first.click(timeout=3000)
+            time.sleep(1)
+    except Exception:
+        pass
 
-        abs_path = os.path.abspath(pdf_path)
-        log(f"Attaching: {abs_path}")
 
-        page.locator("button[aria-label='Attach']").click(timeout=10000)
-        page.get_by_text("Document", exact=True).click(timeout=10000)
-        time.sleep(2.5)
+def _box_text(box) -> str:
+    try:
+        return box.inner_text(timeout=2000).replace("*", "").strip()
+    except Exception:
+        return ""
 
-        pyperclip.copy(abs_path)
-        pyautogui.hotkey("command", "shift", "g")
-        time.sleep(0.5)
-        pyautogui.hotkey("command", "v")
-        time.sleep(0.5)
-        pyautogui.press("return")
-        time.sleep(0.5)
-        pyautogui.press("return")
-        time.sleep(2.5)
 
-        sent = False
-        for selector in [
-            "button[aria-label='Send']",
-            "div[aria-label='Send']",
-            "span[data-icon='send']",
-        ]:
-            try:
-                el = page.locator(selector).last
-                if el.is_visible(timeout=3000):
-                    el.click()
-                    log(f"Send clicked: {selector}")
-                    sent = True
-                    try:
-                        el.wait_for(state="hidden", timeout=10000)
-                    except Exception:
-                        pass
-                    break
-            except:
-                continue
+def _clear_box(page, box):
+    """Empty a WhatsApp message/caption box (select all + delete inside it)."""
+    try:
+        box.click(timeout=3000)
+        page.keyboard.press("Meta+A")
+        page.keyboard.press("Backspace")
+        time.sleep(0.2)
+    except Exception:
+        pass
 
-        if not sent:
-            pyautogui.press("return")
-            log("Send via PyAutoGUI Enter")
 
-        time.sleep(2)
-        return True
+def _paste_into(page, box_selector: str, message: str) -> bool:
+    """
+    Paste the message into the box with Cmd+V (keeps WhatsApp's line breaks and
+    *bold* exactly as in the template) and confirm it actually landed there.
 
-    except Exception as e:
-        log(f"PDF attach error: {e}")
+    Never appends to an old draft, retries once if the paste went nowhere (the
+    first paste after Chrome opens can arrive before macOS has given Chrome
+    keyboard focus), and leaves the box empty if it still fails — so nothing
+    half-pasted can be sent later.
+    """
+    box = page.locator(box_selector).first
+    first_line = next((l for l in message.splitlines() if l.strip()), "").replace("*", "").strip()
+    expected = first_line[:20]
+    if not expected:
         return False
+    pyperclip.copy(message)
 
-
-def _send_whatsapp_message(page, mobile: str, message: str, pdf_path: Optional[str]):
-    """
-    Open a chat, send the text, and (if pdf_path is given) attach the PDF.
-
-    Returns:
-        True              — message (and PDF if required) sent successfully
-        "not_on_whatsapp" — number not found on WhatsApp, cleanly skipped
-        False             — unexpected failure
-    """
-    try:
-        phone = mobile.replace(" ", "").replace("-", "").replace("+", "")
-        if len(phone) == 10:
-            phone = "91" + phone
-
-        log(f"  Searching for: +{phone}")
-
-        if DRY_RUN_WHATSAPP:
-            log(f"  [DRY RUN] Would send to +{phone}")
-            if pdf_path:
-                log(f"  [DRY RUN] Would attach: {pdf_path}")
-            return True
-
-        # Click new chat / search button
-        try:
-            page.locator(
-                "[data-testid='chat-list-search'],"
-                "button[aria-label='New chat'],"
-                "button[aria-label='Search'],"
-                "div[contenteditable='true'][data-tab='3']"
-            ).first.click(timeout=15000)
-            time.sleep(1)
-        except Exception as e:
-            log(f"  ⚠️  Search box not found via click: {e}")
-
-        # Type the number into the search box
-        page.keyboard.type(phone)
-
-        # Wait for WhatsApp to render results or "No results found"
-        time.sleep(2.5)
-
-        # Check if WhatsApp shows "No results found for '...'"
-        try:
-            no_result_visible = page.is_visible(
-                f"text=No results found",
-                timeout=1000
-            )
-        except Exception:
-            no_result_visible = False
-
-        if no_result_visible:
-            log(f"  ⚠️  No results found for +{phone} — not on WhatsApp.")
-            # Clear search and go back to chat list cleanly
-            try:
-                # Click the X button in search bar to clear
-                page.locator(
-                    "button[aria-label='Cancel search'], "
-                    "button[aria-label='Back'], "
-                    "span[data-icon='x-alt'], "
-                    "span[data-icon='back']"
-                ).first.click(timeout=3000)
-            except Exception:
-                # Fallback: press Escape to close search
-                page.keyboard.press("Escape")
-            time.sleep(1)
-            return "not_on_whatsapp"
-
-        # Try to click the first search result
-        clicked = False
-        for selector in [
-            "[data-testid='cell-frame-container']",
-            "div[aria-label='Search results.'] >> div[role='listitem']",
-            "div[role='listitem']",
-            "#pane-side div[role='grid'] div[role='row']",
-        ]:
-            try:
-                el = page.locator(selector).first
-                if el.is_visible(timeout=3_000):
-                    el.click(timeout=5_000)
-                    clicked = True
-                    log(f"  Clicked search result via: {selector}")
-                    break
-            except Exception:
-                continue
-
-        if not clicked:
-            # Never navigate to send?phone= URL — that reloads WhatsApp entirely.
-            # Treat any unclickable result as "not on WhatsApp" and move on cleanly.
-            log(f"  ⚠️  Could not click any result for +{phone} — skipping (not on WhatsApp).")
-            try:
-                page.keyboard.press("Escape")
-                time.sleep(0.5)
-            except Exception:
-                pass
-            return "not_on_whatsapp"
-
-        time.sleep(2)
-
-        # ── Paste message into chat input ──────────────────────────────
-        pyperclip.copy(message)
-
-        try:
-            page.wait_for_selector(
-                "div[contenteditable='true'][data-tab='10']",
-                timeout=8_000
-            )
-        except Exception:
-            log("  ⚠️  Message input not found — trying to send anyway")
-
-        # Step 1: Playwright DOM click — focuses the input inside the page
-        page.locator("div[contenteditable='true'][data-tab='10']").first.click()
-        time.sleep(0.5)
-
-        # Step 2: osascript AFTER click — brings Chrome to OS foreground.
-        # Must come AFTER click() so the URL bar doesn’t re-steal focus when
-        # Chrome activates. Without this, cmd+v pastes into the URL bar instead.
+    for attempt in (1, 2):
+        if _box_text(box):
+            _clear_box(page, box)
+        box.click(timeout=5000)
+        time.sleep(0.3)
+        # Activate AFTER the click so the URL bar doesn't steal focus
         subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'])
-        time.sleep(0.5)
-
-        # Step 3: paste and send
+        time.sleep(0.6 if attempt == 1 else 1.5)
+        box.click(timeout=5000)  # DOM focus back on the box after activation
         pyautogui.hotkey("command", "v")
-        time.sleep(0.5)
+
+        deadline = time.time() + 2.5
+        while time.time() < deadline:
+            if expected in _box_text(box):
+                return True
+            time.sleep(0.25)
+        log(f"  ⚠️  Paste didn't land (attempt {attempt}/2)" + (" — retrying" if attempt == 1 else ""))
+
+    if _box_text(box):
+        _clear_box(page, box)
+    return False
+
+
+def _compose_label(page) -> str:
+    try:
+        box = page.locator(COMPOSE_BOX)
+        return (box.first.get_attribute("aria-label", timeout=1000) or "") if box.count() else ""
+    except Exception:
+        return ""
+
+
+def _search_new_chat(page, phone: str):
+    """
+    Open New chat, enter the number, and wait until the result is certain:
+      • saved contact  → one contact row, steady for a moment (no need to wait
+                         for "Looking outside your contacts…" — that lookup can't
+                         turn up a different person for the same number)
+      • unsaved number → WhatsApp's outside-contacts lookup finishes
+      • not on WhatsApp → "No results found"
+
+    Returns ("found", row_locator, title) | ("not_found", None, "") |
+            ("ambiguous", None, reason)
+    """
+    if page.locator(DRAWER_SEARCH).count() == 0:
+        page.locator(NEW_CHAT_BTN).first.click(timeout=10000)
+        page.wait_for_selector(DRAWER_SEARCH, timeout=10000)
+
+    box = page.locator(DRAWER_SEARCH).first
+    box.fill(phone)   # whole number at once (typing digit-by-digit only cost time)
+
+    deadline = time.time() + 25
+    steady_title, steady_since = None, 0.0
+    while time.time() < deadline:
+        time.sleep(0.3)
+        if page.locator(DRAWER_NEW_GROUP).count() > 0:
+            continue  # search not applied yet — still the default contact list
+        searching = page.locator(DRAWER_SPINNER).count() > 0
+        # "No results" only counts once the outside-contacts lookup is over
+        if not searching and page.locator(DRAWER_NO_RESULT).count() > 0:
+            return "not_found", None, ""
+        rows = page.locator(DRAWER_ROWS)
+        count = rows.count()
+        if not searching:
+            if count > 0:
+                time.sleep(0.5)  # let late rows render
+                break
+            continue
+        # Lookup still running: accept early only for a single saved-contact row
+        if count == 1 and page.locator(DRAWER_OUTSIDE).count() == 0:
+            title = rows.first.inner_text()
+            if title != steady_title:
+                steady_title, steady_since = title, time.time()
+            elif time.time() - steady_since >= 0.6:
+                break
+        else:
+            steady_title = None
+    else:
+        return "ambiguous", None, "WhatsApp search did not finish in 25s"
+
+    if page.locator(DRAWER_NO_RESULT).count() > 0:
+        return "not_found", None, ""
+
+    rows = page.locator(DRAWER_ROWS)
+    count = rows.count()
+    last10 = phone[-10:]
+    number_matches = [i for i in range(count)
+                      if last10 in re.sub(r"\D", "", rows.nth(i).inner_text())]
+
+    if len(number_matches) == 1:
+        pick = number_matches[0]
+    elif count == 1:
+        pick = 0          # saved contact — row shows the name only
+    else:
+        return "ambiguous", None, f"{count} search results — check manually"
+
+    row = rows.nth(pick)
+    title_el = row.locator("[data-testid='cell-frame-title'] span[title]").first
+    title = title_el.get_attribute("title") if title_el.count() else row.inner_text().split("\n")[0]
+    return "found", row, (title or "").strip()
+
+
+def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[str]) -> Tuple[str, str]:
+    """
+    Open the chat for `phone` and send `message` (as the PDF's caption when
+    pdf_path is given). Returns (status, reason).
+    """
+    _reset_ui(page)
+    log(f"  Searching for: +{phone}")
+
+    result, row, info = _search_new_chat(page, phone)
+    if result == "not_found":
+        page.locator(DRAWER_SEARCH).first.fill("")
+        return "Not on WhatsApp", ""
+    if result == "ambiguous":
+        page.locator(DRAWER_SEARCH).first.fill("")
+        return "Failed", info
+
+    title = info
+    before = _compose_label(page)
+    log(f"  Opening chat: {title}")
+    row.click(timeout=5000)
+
+    # Confirm the chat that opened is the one we clicked — the compose box is
+    # labelled "Type a message to <name>". This stops a message going into the
+    # previous customer's chat if the click didn't open the new one.
+    try:
+        page.wait_for_selector(COMPOSE_BOX, timeout=10000)
+        time.sleep(1)
+    except Exception:
+        return "Failed", "chat did not open"
+    aria = _compose_label(page)
+    opened_ok = (
+        (title and title in aria)
+        or phone[-10:] in re.sub(r"\D", "", aria)
+        or (aria and aria != before)
+    )
+    if not opened_ok:
+        return "Failed", f"opened chat '{aria}' does not match '{title}'"
+
+    if not pdf_path:
+        if not _paste_into(page, COMPOSE_BOX, message):
+            return "Failed", "message did not paste into the chat box"
         page.keyboard.press("Enter")
         time.sleep(2)
+        leftover = page.locator(COMPOSE_BOX).first.inner_text().strip()
+        if leftover:
+            return "Failed", "message stayed in the chat box after Enter"
+        return "Sent", ""
 
-        if not pdf_path:
-            return True
+    return _send_pdf_with_caption(page, pdf_path, message)
 
-        success = _attach_pdf(page, pdf_path)
-        if not success:
-            log("  ⚠️  PDF attachment failed.")
-            return False
 
-        log("  ✅ PDF attached and sent.")
-        return True
+def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]:
+    """Attach → Document → pick PDF → paste caption → Send (one message)."""
+    with open(pdf_path, "rb") as f:
+        if f.read(4) != b"%PDF":
+            return "Failed", "PDF file is corrupt"
 
-    except Exception as e:
-        log(f"  Error during WhatsApp send: {e}")
-        return False
+    abs_path = os.path.abspath(pdf_path)
+    file_name = os.path.basename(abs_path)
+    log(f"  Attaching: {file_name}")
+
+    page.locator(ATTACH_BTN).first.click(timeout=10000)
+    time.sleep(1)
+    # The attach menu is rendered last; a chat bubble saying "Document" must not match.
+    doc_item = page.get_by_text("Document", exact=True).filter(visible=True).last
+
+    if ATTACH_WITH_FINDER:
+        doc_item.click(timeout=10000)
+        time.sleep(2.5)
+        subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'])
+        pyperclip.copy(abs_path)
+        pyautogui.hotkey("command", "shift", "g")
+        time.sleep(0.8)
+        pyautogui.hotkey("command", "v")
+        time.sleep(0.5)
+        pyautogui.press("return")
+        time.sleep(0.8)
+        pyautogui.press("return")
+    else:
+        with page.expect_file_chooser(timeout=10000) as fc:
+            doc_item.click(timeout=10000)
+        fc.value.set_files(abs_path)
+
+    # The preview must show THIS customer's file before anything is sent.
+    try:
+        page.wait_for_selector(CAPTION_BOX, timeout=20000)
+        page.wait_for_selector(f"[aria-label^='Open document, {file_name}']", timeout=10000)
+    except Exception:
+        _reset_ui(page)
+        return "Failed", "document preview did not show the right PDF"
+    time.sleep(1)
+
+    if not _paste_into(page, CAPTION_BOX, message):
+        _reset_ui(page)
+        return "Failed", "message did not paste into the caption"
+
+    send_btn = page.locator(PREVIEW_SEND).last
+    send_btn.click(timeout=5000)
+    try:
+        page.wait_for_selector(CAPTION_BOX, state="detached", timeout=20000)
+    except Exception:
+        _reset_ui(page)
+        return "Failed", "preview did not close after Send"
+
+    log("  📎 PDF + message sent as one message.")
+    time.sleep(2)
+    return "Sent", ""
 
 
 # ─────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    run_whatsapp_sender()
+    # Exit code 1 tells the backend sending failed (shown in the Dashboard log)
+    sys.exit(0 if run_whatsapp_sender() else 1)

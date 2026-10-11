@@ -14,11 +14,15 @@ Modes (set via RENEWAL_MODE env var, defaults to "notice"):
                 Used to find out who is STILL pending (Star Health drops customers
                 from the list once they've paid), so reminders only go to people
                 who genuinely still need one.
+    grace     → Grace tab scrape: card data + grace expiry + mobile, whole tab
+                (date range ignored), no PDF, no WhatsApp.
 """
 
 import os
 import re
+import sys
 import time
+import signal
 import csv
 import shutil
 import subprocess
@@ -41,6 +45,10 @@ from config import (
 
 CHROME_BINARY = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 DEBUG_PORT    = 9222
+STOP_FLAG     = os.path.join(BASE_DIR, ".stop_requested")
+
+# Let the backend's terminate() unwind through `finally` so Chrome is closed.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 
 # ── Mode flags ─────────────────────────────────────────────────────────────────
 # notice  → full run: card data, mobile, DOB, PDF download
@@ -53,11 +61,18 @@ SKIP_DOB      = (RENEWAL_MODE in ("reminder", "grace"))  # DOB only scraped in n
 IS_GRACE      = (RENEWAL_MODE == "grace")
 
 
-def get_monthly_downloads_dir() -> str:
-    """Returns downloads/Month Year/ path, creates folder if needed."""
-    from datetime import datetime
-    month_folder = datetime.now().strftime("%B %Y")  # "September 2026"
-    path = os.path.join(BASE_DIR, "downloads", month_folder)
+def get_monthly_downloads_dir(expiry_date: str = "") -> str:
+    """
+    downloads/<Month Year>/ for the policy's renewal (expiry) month, so each
+    folder holds that month's renewal notices — a 5 Nov renewal scraped on
+    28 Oct goes in "November 2026". Falls back to the current month if the
+    expiry date can't be read. Creates the folder if needed.
+    """
+    try:
+        month = datetime.strptime(expiry_date.strip(), "%d-%m-%Y")
+    except ValueError:
+        month = datetime.now()
+    path = os.path.join(BASE_DIR, "downloads", month.strftime("%B %Y"))  # "November 2026"
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -113,6 +128,8 @@ COLUMNS = [
     "notice_sent",
     "reminder_sent",
     "send_whatsapp",
+    "send_status",    # Sent / Not on WhatsApp / No mobile / PDF failed / Failed: … (filled by phase 2)
+    "sent_at",        # DD-MM-YYYY HH:MM of the send attempt
     "scraped_at",
 ]
 
@@ -329,7 +346,7 @@ def run_scraper() -> bool:
 
     # Even if there was an error mid-way, if we managed to save some rows to the
     # CSV then Phase 2 can still run and send to whoever was scraped.
-    csv_has_data = os.path.exists(CSV_PATH) and os.path.getsize(CSV_PATH) > 100
+    csv_has_data = len(load_csv()) > 0
     return success or csv_has_data
 
 
@@ -346,8 +363,7 @@ def _run_with_playwright(chrome_proc, df: pd.DataFrame):
                 break
             except Exception as e:
                 if attempt == 15:
-                    log(f"❌ Could not connect after 15 attempts: {e}")
-                    return
+                    raise RuntimeError(f"Could not connect to Chrome after 15 attempts: {e}")
                 time.sleep(2)
 
         # Use the first existing context/page
@@ -399,8 +415,7 @@ def _run_with_playwright(chrome_proc, df: pd.DataFrame):
                 time.sleep(3)
                 log("✅ Login detected. Continuing…")
             except PWTimeout:
-                log("❌ Timed out waiting for login. Exiting.")
-                return
+                raise RuntimeError("Timed out waiting for the portal login (3 minutes)")
 
         # ── Navigate to Renewals with next-month filter ────────────
         log("Navigating to Renewals page…")
@@ -443,32 +458,25 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
     pending" check: Star Health removes a customer from this list once they've
     paid, so whoever still appears here genuinely still needs a reminder.
     """
-    seen_ids             = set()
-    still_pending_policies = set()  # all policy numbers seen on the portal this run
-
-    # Since the CSV is always cleared at the start of every run, there is
-    # no previously-scraped data to skip. Every card on the portal today
-    # gets processed fresh.
-    fully_done = set()  # CSV is always cleared at start of run — nothing to skip
-
+    seen_ids        = set()
     total_processed = 0
     no_new_streak   = 0
     MAX_TEST_CARDS  = 9999
+    stopped         = False
 
     while True:
         # Get all currently visible policy numbers on the page
         visible_policies = _get_visible_policy_numbers(page)
-        still_pending_policies.update(visible_policies)  # accumulate for Paid-marking
         log(f"  Visible policies: {visible_policies}")
 
         added_this_round = 0
         for policy_no in visible_policies:
             if policy_no in seen_ids:
                 continue
-            if policy_no in fully_done:
-                log(f"  Skipping {policy_no} (already fully scraped)")
-                seen_ids.add(policy_no)
-                continue
+            if os.path.exists(STOP_FLAG):
+                log("🛑 Stop requested — ending scrape. Customers scraped so far are kept.")
+                stopped = True
+                break
             seen_ids.add(policy_no)
             added_this_round += 1
             total_processed += 1
@@ -478,6 +486,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                 break
 
             log(f"\n  Processing card #{total_processed}: policy {policy_no}")
+            card_start = time.time()
 
             # ── Extract card data ───────────────────────────
             card_data = _extract_single_card(page, policy_no)
@@ -511,48 +520,57 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                 log(f"  ⚠️  Could not get mobile: {e}")
                 card_data["mobile"] = ""
 
-            # ── Get DOB (Adult 1) — notice + grace modes only ──────────
-            # Skipped in reminder mode (DOB already in CSV from notice run).
-            if not SKIP_DOB:
-                dob = _get_adult1_dob(page, policy_no)
-                card_data["dob"] = dob
-                log(f"  📅 DOB (Adult 1): {dob or 'not found'}")
-            else:
-                card_data["dob"] = ""  # preserved from CSV by upsert_row if already present
-
-            # ── Download PDF + PDF-DOB fallback (notice mode only) ──
+            # ── Download PDF (notice mode only) ─────────────────────
+            card_data["send_status"] = ""
+            card_data["sent_at"] = ""
+            card_data["pdf_path"] = ""
+            card_data["dob"] = ""
             if SKIP_DOWNLOAD:
-                log(f"  ⏭  Skipping PDF download (reminder mode)")
-                card_data["pdf_path"] = ""
+                log(f"  ⏭  Skipping PDF download ({RENEWAL_MODE} mode)")
             else:
-                try:
-                    pdf_path = _download_renewal_pdf(page, ctx, card_data)
-                    card_data["pdf_path"] = pdf_path
-                    log(f"  📄 PDF: {pdf_path}")
-                except Exception as e:
-                    log(f"  ❌  Could not download PDF or failed %PDF check: {e}")
-                    raise RuntimeError(f"Stopping scraper due to PDF failure on {policy_no}: {e}")
+                for attempt in (1, 2):
+                    try:
+                        card_data["pdf_path"] = _download_renewal_pdf(page, ctx, card_data)
+                        log(f"  📄 PDF: {card_data['pdf_path']}")
+                        break
+                    except Exception as e:
+                        log(f"  ⚠️  PDF download attempt {attempt}/2 failed: {e}")
+                        try:
+                            page.keyboard.press("Escape")
+                            time.sleep(1)
+                        except Exception:
+                            pass
+                if not card_data["pdf_path"]:
+                    # Keep scraping the rest; phase 2 won't message this customer.
+                    card_data["send_status"] = "PDF failed"
+                    log(f"  ❌  No PDF for {policy_no} — marked 'PDF failed', continuing.")
 
-                # If DOB was not found from portal UI, extract from the downloaded PDF
-                if not card_data.get("dob") and card_data.get("pdf_path"):
-                    pdf_dob = _extract_dob_from_pdf(card_data["pdf_path"])
-                    if pdf_dob:
-                        card_data["dob"] = pdf_dob
-                        log(f"  📅 DOB extracted from PDF: {pdf_dob}")
+            # ── DOB (Adult 1) — notice mode only ────────────────────
+            # Read from the renewal PDF (works for ~99% of notices, no clicks);
+            # open the portal's View Insured Details panel only if that fails.
+            if not SKIP_DOB:
+                if card_data["pdf_path"]:
+                    card_data["dob"] = _extract_dob_from_pdf(card_data["pdf_path"])
+                if card_data["dob"]:
+                    log(f"  📅 DOB (from PDF): {card_data['dob']}")
+                else:
+                    card_data["dob"] = _get_adult1_dob(page, policy_no)
+                    log(f"  📅 DOB (from portal): {card_data['dob'] or 'not found'}")
 
-            # Fresh run — always default sent-flags to empty/No
-            card_data["notice_sent"]  = "No"
-            card_data["reminder_sent"] = ""
-            card_data["send_whatsapp"] = "Yes"
+            # "No" = this mode still has to send it; "" = not applicable to this run
+            card_data["notice_sent"]   = "No" if RENEWAL_MODE == "notice" else ""
+            card_data["reminder_sent"] = "No" if RENEWAL_MODE == "reminder" else ""
+            card_data["send_whatsapp"] = "" if IS_GRACE else "Yes"
 
             card_data["scraped_at"] = datetime.now().isoformat(timespec="seconds")
             df = upsert_row(df, card_data)
             save_csv(df)
+            log(f"  ⏱  {time.time() - card_start:.1f}s for this customer")
             time.sleep(0.1)  # minimal settle — was 0.5s, no need to wait longer
 
         log(f"  Round complete: {added_this_round} new card(s). Total: {total_processed}")
 
-        if total_processed >= MAX_TEST_CARDS:
+        if stopped or total_processed >= MAX_TEST_CARDS:
             break
 
         if added_this_round == 0:
@@ -573,26 +591,15 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
         except Exception as e:
             log(f"  [DEBUG] Scroll failed: {e}")
 
-        time.sleep(2.5)
+        # Continue as soon as an unseen card appears (was a fixed 2.5s sleep)
+        deadline = time.time() + 2.5
+        while time.time() < deadline:
+            if any(p not in seen_ids for p in _get_visible_policy_numbers(page)):
+                break
+            time.sleep(0.3)
 
-    # In reminder mode: mark anyone who DROPPED OFF the list as paid.
-    # Star Health removes customers from the renewal list once they've paid.
-    # So if a customer was in our CSV from a previous notice run but is no
-    # longer visible on the portal, they've paid — mark them so Phase 2 skips them.
-    if SKIP_DOWNLOAD:
-        in_range_mask = df["policy_no"].isin(still_pending_policies)
-        dropped_off = df[
-            ~in_range_mask &
-            (df["notice_sent"].str.strip().str.lower() == "yes") &
-            (~df["reminder_sent"].str.strip().str.lower().isin(["yes", "paid"]))
-        ]
-        if not dropped_off.empty:
-            log(f"\n  \U0001f4b0 {len(dropped_off)} customer(s) no longer on portal — already paid, skipping reminder:")
-            for _, r in dropped_off.iterrows():
-                log(f"     \u2022 {r['name']} ({r['policy_no']})")
-            df.loc[dropped_off.index, "reminder_sent"] = "Paid"
-            save_csv(df)
-
+    # Reminder mode needs no "who paid" bookkeeping: Star Health drops paid
+    # customers from the list, so everyone scraped above is still unpaid.
     log(f"\n\u2705 Processed {total_processed} customer(s) total.")
     return df
 
@@ -744,6 +751,9 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
     }}
     """)
 
+    if result and result.get('name'):
+        # Portal sometimes shows "NAME -" — drop trailing dashes/commas (it lands in the greeting)
+        result['name'] = re.sub(r"[\s\-–,]+$", "", result['name'])
     if result and result.get('policy_no') and result.get('name'):
         result['sum_insured'] = _parse_sum_insured(result.get('sum_insured_raw', ''))
         result.pop('sum_insured_raw', None)
@@ -815,7 +825,8 @@ def _navigate_to_renewals(page):
     env_to   = os.environ.get("RENEWAL_TO")
 
     # ── Build the renewal URL (with filter pre-applied if dates given) ──
-    if env_from and env_to:
+    # Grace mode scrapes the whole Grace tab, so the date range is ignored.
+    if env_from and env_to and not IS_GRACE:
         filter_obj = {
             "sort": "expiryDate;asc",
             "date": "custom",
@@ -1100,14 +1111,15 @@ def _click_three_dot_menu(page, policy_no: str) -> bool:
         three_dots = card.locator("svg.iconify, svg").first
         three_dots.click(timeout=5_000, force=True)
 
-        # Wait for the menu to actually render instead of sleeping 1.5s blindly
+        # Wait for any menu item to show. (The old "text=A, text=B" selector was
+        # read as ONE text and never matched, costing 3.8s per menu open.)
         try:
-            page.wait_for_selector(
-                "text=Call, text=Download Renewal Notice, text=View Insured",
-                timeout=3_000
-            )
+            page.get_by_text("Call", exact=True) \
+                .or_(page.get_by_text("Download Renewal Notice", exact=True)) \
+                .or_(page.get_by_text("View Insured Details")) \
+                .filter(visible=True).first.wait_for(timeout=3_000)
         except Exception:
-            time.sleep(0.8)  # fallback if selector doesn't match
+            time.sleep(0.5)  # fallback if the menu text differs
         return True
     except Exception as e:
         log(f"  ⚠️  Could not click ••• using Playwright locators: {e}")
@@ -1132,15 +1144,6 @@ def _get_mobile_number(page, policy_no: str) -> str:
             call_btn = page.locator("div:has-text('Call')").nth(-1)
 
         call_btn.click(timeout=5_000)
-
-        # Wait for popup to actually appear instead of sleeping 1.5s
-        try:
-            page.wait_for_selector(
-                "div[role='dialog'], [class*='modal'], [class*='popup'], [class*='tooltip']",
-                timeout=3_000
-            )
-        except Exception:
-            time.sleep(0.8)  # fallback
     except Exception:
         log("  ⚠️  'Call' option not found in menu")
         page.keyboard.press("Escape")
@@ -1149,27 +1152,18 @@ def _get_mobile_number(page, policy_no: str) -> str:
         time.sleep(0.5)
         return ""
 
-    # Extract 10-digit Indian mobile from whatever appeared
+    # Wait until the popup shows "Call <10-digit mobile>", then read it.
     mobile = ""
-    for selector in [
-        "div[role='dialog']",
-        "[class*='modal']",
-        "[class*='popup']",
-        "[class*='tooltip']",
-        "[class*='overlay']",
-        "[class*='drawer']",
-        "body",
-    ]:
-        try:
-            el = page.locator(selector).first
-            if el.is_visible(timeout=1_000):
-                raw_text = el.inner_text()
-                m = re.search(r'Call\s+([6-9]\d{9})', raw_text)
-                if m:
-                    mobile = m.group(1)
-                    break
-        except Exception:
-            continue
+    try:
+        page.wait_for_function(
+            r"() => /Call\s+[6-9]\d{9}(?!\d)/.test(document.body.innerText)",
+            timeout=4_000,
+        )
+        m = re.search(r"Call\s+([6-9]\d{9})(?!\d)", page.locator("body").inner_text())
+        if m:
+            mobile = m.group(1)
+    except Exception:
+        pass  # no number on the popup → mobile stays empty
 
     try:
         page.keyboard.press("Escape")
@@ -1335,24 +1329,22 @@ def _extract_dob_from_pdf(pdf_path: str) -> str:
         import pypdf
         reader = pypdf.PdfReader(pdf_path)
         text = "\n".join([p.extract_text() or "" for p in reader.pages])
-        # Pattern 1: '1 <NAME> DD-Mon-YYYY <AGE> Self'
-        match = re.search(r"^\s*1\s+[A-Z0-9\.\s]+?\s+(\d{2}-[A-Za-z]{3}-\d{4})", text, re.MULTILINE)
-        if match:
-            dob_str = match.group(1)
-            try:
-                dt = datetime.strptime(dob_str, "%d-%b-%Y")
-                return dt.strftime("%d/%m/%Y")
-            except Exception:
-                return dob_str
-        # Pattern 2: 'DD-Mon-YYYY ... Self'
-        match2 = re.search(r"(\d{2}-[A-Za-z]{3}-\d{4})\s+\d+\s+(?:Self|\d+)", text)
-        if match2:
-            dob_str = match2.group(1)
-            try:
-                dt = datetime.strptime(dob_str, "%d-%b-%Y")
-                return dt.strftime("%d/%m/%Y")
-            except Exception:
-                return dob_str
+        D = r"(\d{2}-[A-Za-z]{3}-\d{4})"
+        patterns = [
+            re.compile(r"^\s*1\s+[A-Z0-9\.\s]+?\s+" + D, re.MULTILINE),  # '1 <NAME> DD-Mon-YYYY <AGE> Self'
+            re.compile(D + r"\s+\d+\s+(?:Self|\d+)"),                     # 'DD-Mon-YYYY <AGE> Self'
+            re.compile(D + r"\s+Self\b"),                                  # '… DD-Mon-YYYY Self'
+            re.compile(r"^" + D + r"[A-Za-z]", re.MULTILINE),              # row starting 'DD-Mon-YYYY<NAME>'
+        ]
+        for rx in patterns:
+            for m in rx.finditer(text):
+                try:
+                    dt = datetime.strptime(m.group(1), "%d-%b-%Y")
+                except ValueError:
+                    continue
+                # An adult's DOB — skips policy start/expiry dates in the same PDF
+                if 1920 <= dt.year <= datetime.now().year - 17:
+                    return dt.strftime("%d/%m/%Y")
     except Exception as e:
         log(f"  ⚠️  Could not extract DOB from PDF {pdf_path}: {e}")
     return ""
@@ -1370,7 +1362,7 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     policy_no   = customer["policy_no"]
     name        = sanitize_filename(customer.get("name", "Unknown"))
     target_name = f"{name}_{policy_no}.pdf"
-    target_path = os.path.join(get_monthly_downloads_dir(), target_name)
+    target_path = os.path.join(get_monthly_downloads_dir(customer.get("expiry_date", "")), target_name)
 
     if os.path.exists(target_path):
         log(f"  ⏭  PDF already exists, skipping download.")
@@ -1453,4 +1445,5 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
 # ─────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    run_scraper()
+    # Exit code 1 tells the backend Phase 1 failed (it then checks what was scraped).
+    sys.exit(0 if run_scraper() else 1)

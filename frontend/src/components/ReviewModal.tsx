@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react'
 import { CheckSquare, Square, Send, X, Users, AlertTriangle } from 'lucide-react'
+import { apiFetch } from '../utils/api'
+import { describeScrapedAt } from '../utils/format'
 
 interface Customer {
   name: string
@@ -8,43 +10,50 @@ interface Customer {
   expiry_date: string
   premium: string
   product_type: string
-  notice_sent: string
-  send_whatsapp: string
+  note: string          // why it starts unticked / what happened last time
+  preselected: boolean  // ticked by default?
 }
+
+type Mode = 'notice' | 'reminder'
 
 interface ReviewModalProps {
   fromDate: string
   toDate: string
-  mode: 'notice' | 'reminder'   // P1 FIX: pass actual mode, not hardcoded
   onClose: () => void
   onSendStarted: () => void
-  initialCustomers?: Customer[]
 }
 
-export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendStarted, initialCustomers }: ReviewModalProps) {
-  const [customers, setCustomers] = useState<Customer[]>(initialCustomers || [])
+/**
+ * Review screen for unsent customers — opened right after a scrape and again
+ * later from "Send Pending …". Both read /api/renewals/pending, which also
+ * says whether this is a renewal-notice or reminder run.
+ */
+export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }: ReviewModalProps) {
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [mode, setMode] = useState<Mode>('notice')
+  const [scrapedAt, setScrapedAt] = useState('')
   const [excluded, setExcluded] = useState<Set<string>>(new Set())
-  const [loading, setLoading] = useState(!initialCustomers || initialCustomers.length === 0)
+  const [loading, setLoading] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
-    if (initialCustomers !== undefined) {
-      setCustomers(initialCustomers)
-      setLoading(false)
-      return
-    }
-    fetch('http://localhost:8000/api/csv')
+    apiFetch('/api/renewals/pending')
       .then(r => r.json())
       .then(d => {
-        setCustomers(d.rows || [])
+        const list: Customer[] = d.customers || []
+        setCustomers(list)
+        setMode(d.mode === 'reminder' ? 'reminder' : 'notice')
+        setScrapedAt(d.scraped_at || '')
+        // Start with can't-send / excluded-earlier / not-on-WhatsApp rows unticked
+        setExcluded(new Set(list.filter(c => !c.preselected).map(c => c.policy_no)))
         setLoading(false)
       })
       .catch(() => {
         setError('Failed to load customer data.')
         setLoading(false)
       })
-  }, [initialCustomers])
+  }, [])
 
   const toggleRow = (policyNo: string) => {
     setExcluded(prev => {
@@ -65,22 +74,23 @@ export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendSta
     setError('')
     try {
       // Step 1: Update send_whatsapp flags in CSV
-      const confirmRes = await fetch('http://localhost:8000/api/renewals/confirm-send', {
+      const confirmRes = await apiFetch('/api/renewals/confirm-send', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ excluded: Array.from(excluded) })
       })
       const confirmData = await confirmRes.json()
-      if (confirmData.error) throw new Error(confirmData.error)
+      // Never start sending if the ticks couldn't be saved — unticked customers would get messages
+      if (!confirmRes.ok || confirmData.error) {
+        throw new Error(confirmData.error || 'Could not save your selection — nothing was sent.')
+      }
 
       // Step 2: Start Phase 2 — use the actual mode, not hardcoded 'notice'
-      const phase2Res = await fetch('http://localhost:8000/api/run-phase2', {
+      const phase2Res = await apiFetch('/api/run-phase2', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode: mode, from_date: fromDate, to_date: toDate })
       })
       const phase2Data = await phase2Res.json()
-      if (phase2Data.status === 'error') throw new Error(phase2Data.message)
+      if (!phase2Res.ok || phase2Data.status === 'error') throw new Error(phase2Data.message || 'Could not start sending.')
 
       onSendStarted()
     } catch (e: any) {
@@ -114,9 +124,19 @@ export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendSta
             </h2>
             <p style={{ color: '#b5bac1', fontSize: '0.9rem' }}>
               {mode === 'reminder'
-                ? 'Reminder mode — text-only messages will be sent (no PDF attached).'
-                : 'Scraping complete. Uncheck any customers you want to exclude, then confirm.'}
+                ? 'Reminders — text-only messages (no PDF).'
+                : 'Renewal notices — message + PDF.'}{' '}
+              Untick anyone you want to leave out, then confirm.
             </p>
+            {scrapedAt && (() => {
+              const { label, daysAgo } = describeScrapedAt(scrapedAt)
+              return (
+                <p style={{ color: daysAgo >= 2 ? '#f59e0b' : '#6b7280', fontSize: '0.82rem', marginTop: '4px' }}>
+                  Scraped {label}
+                  {daysAgo >= 2 && ` — ${daysAgo} days ago. Customers who paid since may still be on this list; re-scrape for a fresh one.`}
+                </p>
+              )
+            })()}
           </div>
           <button
             onClick={onClose}
@@ -171,6 +191,7 @@ export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendSta
                   <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147' }}>Expiry</th>
                   <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147' }}>Premium</th>
                   <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147' }}>Product</th>
+                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147' }}>Note</th>
                 </tr>
               </thead>
               <tbody>
@@ -198,6 +219,7 @@ export default function ReviewModal({ fromDate, toDate, mode, onClose, onSendSta
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1' }}>{c.expiry_date}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f59e0b', fontWeight: 600 }}>{c.premium}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontSize: '0.85rem' }}>{c.product_type}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f59e0b', fontSize: '0.82rem' }}>{c.note || ''}</td>
                     </tr>
                   )
                 })}

@@ -1,35 +1,35 @@
 import { useState, useEffect } from 'react'
-import { FileText, RefreshCw, CheckCircle, XCircle, AlertCircle, Clock } from 'lucide-react'
+import { CheckCircle, XCircle, AlertCircle, Clock } from 'lucide-react'
+import { apiFetch } from '../utils/api'
+import { useBackend } from '../utils/backendState'
 
+// One row of renewals.csv — send_status / sent_at are written by phase 2.
 interface LogRow {
-  'Customer Name': string
-  'Phone Number': string
-  'Policy No': string
-  'Renewal Document': string
-  'Status': string
-  'Reason': string
-  'Timestamp': string
+  name: string
+  mobile: string
+  policy_no: string
+  pdf_path: string
+  send_status: string
+  sent_at: string
 }
 
-interface SendLogProps {
-  onClose?: () => void
-}
+// "Sent" → SENT, "Failed: …" → FAILED, nothing yet → PENDING,
+// anything else (Not on WhatsApp, No mobile, PDF missing, Excluded…) → SKIPPED
+const statusKind = (s: string) =>
+  !s ? 'PENDING' : s === 'Sent' ? 'SENT' : s.startsWith('Failed') ? 'FAILED' : 'SKIPPED'
 
-export default function SendLog({ onClose: _onClose }: SendLogProps) {
+export default function SendLog() {
+  const csvVersion = useBackend().status?.csv.version
   const [rows, setRows] = useState<LogRow[]>([])
-  const [filename, setFilename] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const fetchLog = async () => {
-    setLoading(true)
     setError('')
     try {
-      const res = await fetch('http://localhost:8000/api/latest-log')
+      const res = await apiFetch('/api/csv')
       const data = await res.json()
-      if (data.error) throw new Error(data.error)
       setRows(data.rows || [])
-      setFilename(data.filename || null)
     } catch (e: any) {
       setError(e.message || 'Failed to load log.')
     } finally {
@@ -37,10 +37,11 @@ export default function SendLog({ onClose: _onClose }: SendLogProps) {
     }
   }
 
-  useEffect(() => { fetchLog() }, [])
+  // Re-read whenever renewals.csv changes (each send updates it)
+  useEffect(() => { fetchLog() }, [csvVersion])
 
   const getStatusIcon = (status: string) => {
-    switch (status?.toUpperCase()) {
+    switch (statusKind(status)) {
       case 'SENT':    return <CheckCircle size={15} color="#23a559" />
       case 'SKIPPED': return <AlertCircle size={15} color="#f59e0b" />
       case 'FAILED':  return <XCircle size={15} color="#da373c" />
@@ -49,7 +50,7 @@ export default function SendLog({ onClose: _onClose }: SendLogProps) {
   }
 
   const getStatusColor = (status: string) => {
-    switch (status?.toUpperCase()) {
+    switch (statusKind(status)) {
       case 'SENT':    return '#23a559'
       case 'SKIPPED': return '#f59e0b'
       case 'FAILED':  return '#da373c'
@@ -57,33 +58,12 @@ export default function SendLog({ onClose: _onClose }: SendLogProps) {
     }
   }
 
-  const sentCount    = rows.filter(r => r.Status?.toUpperCase() === 'SENT').length
-  const skippedCount = rows.filter(r => r.Status?.toUpperCase() === 'SKIPPED').length
-  const failedCount  = rows.filter(r => r.Status?.toUpperCase() === 'FAILED').length
+  const sentCount    = rows.filter(r => statusKind(r.send_status) === 'SENT').length
+  const skippedCount = rows.filter(r => statusKind(r.send_status) === 'SKIPPED').length
+  const failedCount  = rows.filter(r => statusKind(r.send_status) === 'FAILED').length
 
   return (
-    <div style={{ marginTop: '2rem' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-        <div>
-          <h3 style={{ color: '#b5bac1', fontSize: '0.85rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '4px' }}>
-            SEND LOG
-          </h3>
-          {filename && (
-            <div style={{ color: '#6b7280', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <FileText size={12} /> {filename}
-            </div>
-          )}
-        </div>
-        <button
-          className="outline-btn"
-          onClick={fetchLog}
-          style={{ fontSize: '0.82rem', padding: '0.35rem 0.9rem', display: 'flex', alignItems: 'center', gap: '6px' }}
-        >
-          <RefreshCw size={14} /> Refresh
-        </button>
-      </div>
-
+    <div>
       {/* Summary pills */}
       {rows.length > 0 && (
         <div style={{ display: 'flex', gap: '1rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
@@ -112,14 +92,14 @@ export default function SendLog({ onClose: _onClose }: SendLogProps) {
         <div style={{ padding: '2rem', textAlign: 'center', color: '#da373c' }}>{error}</div>
       ) : rows.length === 0 ? (
         <div style={{ padding: '2rem', textAlign: 'center', color: '#6b7280', border: '1px solid #3f4147', borderRadius: '8px' }}>
-          No send log found yet. Run a WhatsApp send to generate one.
+          No customers in renewals.csv yet.
         </div>
       ) : (
         <div className="glass-card" style={{ overflowX: 'auto', borderRadius: '10px' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ background: '#2b2d31' }}>
-                {['Customer Name', 'Phone', 'Policy No', 'Document', 'Status', 'Reason', 'Time'].map(h => (
+                {['Customer Name', 'Phone', 'Policy No', 'Document', 'Status', 'Time'].map(h => (
                   <th key={h} style={{ padding: '0.75rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.8rem', borderBottom: '1px solid #3f4147' }}>
                     {h}
                   </th>
@@ -130,30 +110,27 @@ export default function SendLog({ onClose: _onClose }: SendLogProps) {
               {rows.map((row, i) => (
                 <tr key={i} style={{ background: i % 2 === 0 ? '#1e1f22' : '#232428' }}>
                   <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035', color: '#f2f3f5', fontWeight: 500 }}>
-                    {row['Customer Name']}
+                    {row.name}
                   </td>
                   <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontFamily: 'monospace', fontSize: '0.83rem' }}>
-                    {row['Phone Number']}
+                    {row.mobile}
                   </td>
                   <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontFamily: 'monospace', fontSize: '0.83rem' }}>
-                    {row['Policy No']}
+                    {row.policy_no}
                   </td>
                   <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontSize: '0.82rem', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {row['Renewal Document']}
+                    {row.pdf_path ? row.pdf_path.split('/').pop() : '—'}
                   </td>
                   <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035' }}>
                     <span style={{
                       display: 'inline-flex', alignItems: 'center', gap: '5px',
-                      color: getStatusColor(row.Status), fontWeight: 700, fontSize: '0.82rem'
+                      color: getStatusColor(row.send_status), fontWeight: 700, fontSize: '0.82rem'
                     }}>
-                      {getStatusIcon(row.Status)} {row.Status}
+                      {getStatusIcon(row.send_status)} {row.send_status || 'Not sent'}
                     </span>
                   </td>
-                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035', color: '#6b7280', fontSize: '0.82rem' }}>
-                    {row.Reason || '—'}
-                  </td>
                   <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035', color: '#6b7280', fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
-                    {row.Timestamp}
+                    {row.sent_at || '—'}
                   </td>
                 </tr>
               ))}

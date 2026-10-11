@@ -3,3 +3,5 @@ pandas
 pyautogui
 pyperclip
 pypdf
+fastapi
+uvicorn[standard]
