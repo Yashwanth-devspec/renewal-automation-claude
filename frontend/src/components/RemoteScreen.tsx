@@ -16,6 +16,7 @@ interface Props {
   name: ScreenName
   onClose: () => void
   closeBrowserOnExit: boolean   // close the server browser when done (not while a run uses it)
+  interactive: boolean          // false = watch only (a run is driving this browser)
 }
 
 /**
@@ -23,7 +24,7 @@ interface Props {
  * to it — for the steps only a person can do: the portal login (user ID, OTP,
  * security question) and scanning WhatsApp's QR code.
  */
-export default function RemoteScreen({ name, onClose, closeBrowserOnExit }: Props) {
+export default function RemoteScreen({ name, onClose, closeBrowserOnExit, interactive }: Props) {
   const [src, setSrc] = useState('')
   const [error, setError] = useState('')
   const [opening, setOpening] = useState(true)
@@ -71,6 +72,7 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit }: Prop
     apiFetch(`/api/screen/${name}/${path}`, { method: 'POST', body: JSON.stringify(body) }).catch(() => {})
 
   const handleClick = (e: React.MouseEvent<HTMLImageElement>) => {
+    if (!interactive) return
     const r = imgRef.current?.getBoundingClientRect()
     if (!r) return
     post('click', { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height })
@@ -100,7 +102,10 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit }: Prop
           <Monitor size={20} color="#a5b0ff" style={{ marginTop: 2 }} />
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 700, color: '#f2f3f5' }}>{TITLES[name]} — remote screen</div>
-            <div style={{ color: '#b5bac1', fontSize: '0.85rem', marginTop: 4, lineHeight: 1.5 }}>{HINTS[name]}</div>
+            <div style={{ color: interactive ? '#b5bac1' : '#a5b0ff', fontSize: '0.85rem', marginTop: 4, lineHeight: 1.5 }}>
+              {interactive ? HINTS[name]
+                : 'Watching live — the automation is using this screen, so clicking and typing are turned off. Closing this window does not stop the run.'}
+            </div>
           </div>
           <button onClick={close} style={{ background: 'none', border: 'none', color: '#b5bac1', cursor: 'pointer' }}><X size={22} /></button>
         </div>
@@ -108,7 +113,7 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit }: Prop
         <div style={{ flex: 1, overflow: 'auto', background: '#111218', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 300 }}>
           {src ? (
             <img ref={imgRef} src={src} onClick={handleClick} alt={`${TITLES[name]} screen`}
-              style={{ maxWidth: '100%', maxHeight: '62vh', cursor: 'pointer', display: 'block' }} />
+              style={{ maxWidth: '100%', maxHeight: '62vh', cursor: interactive ? 'pointer' : 'default', display: 'block' }} />
           ) : (
             <div style={{ color: '#b5bac1', padding: '3rem', display: 'flex', alignItems: 'center', gap: 10 }}>
               {!error && <div className="spinner" />} {opening ? 'Opening the browser on the server…' : error || 'Loading…'}
@@ -117,14 +122,20 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit }: Prop
         </div>
 
         <div style={{ padding: '0.9rem 1.25rem', borderTop: '1px solid #3f4147', background: '#2b2d31', display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-          <input className="input-field" style={{ flex: '1 1 220px' }} value={text} placeholder="Type here — user ID, OTP, answer…"
-            onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') sendText() }} />
-          <button className="premium-btn btn-sm" onClick={sendText} disabled={!text} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Send size={15} /> Type it
-          </button>
-          <button className="outline-btn btn-sm" onClick={() => post('key', { key: 'Enter' })}><CornerDownLeft size={15} /> Enter</button>
-          <button className="outline-btn btn-sm" onClick={() => post('key', { key: 'Backspace' })}><Delete size={15} /> Backspace</button>
-          <button className="outline-btn btn-sm" onClick={() => post('key', { key: 'Tab' })}><ArrowRightToLine size={15} /> Tab</button>
+          {interactive ? (
+            <>
+              <input className="input-field" style={{ flex: '1 1 220px' }} value={text} placeholder="Type here — user ID, OTP, answer…"
+                onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') sendText() }} />
+              <button className="premium-btn btn-sm" onClick={sendText} disabled={!text} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Send size={15} /> Type it
+              </button>
+              <button className="outline-btn btn-sm" onClick={() => post('key', { key: 'Enter' })}><CornerDownLeft size={15} /> Enter</button>
+              <button className="outline-btn btn-sm" onClick={() => post('key', { key: 'Backspace' })}><Delete size={15} /> Backspace</button>
+              <button className="outline-btn btn-sm" onClick={() => post('key', { key: 'Tab' })}><ArrowRightToLine size={15} /> Tab</button>
+            </>
+          ) : (
+            <span className="badge badge-blue"><span className="dot pulse" /> Watching live · watch only</span>
+          )}
           {error && src && <span style={{ color: '#f59e0b', fontSize: '0.82rem' }}>{error}</span>}
           <button className="outline-btn btn-sm" style={{ marginLeft: 'auto' }} onClick={close}>Done</button>
         </div>

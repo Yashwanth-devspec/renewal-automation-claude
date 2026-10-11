@@ -176,6 +176,9 @@ export default function Dashboard() {
                 style={sending && p.total ? { width: `${Math.max(pct, 3)}%` } : undefined} />
             </div>
           </div>
+          <button className="outline-btn btn-sm" onClick={() => setScreenOpen(sending ? 'whatsapp' : 'portal')}>
+            <Monitor size={15} /> Watch {sending ? 'WhatsApp' : 'portal'}
+          </button>
           <button className="btn-stop btn-sm" onClick={handleStop} disabled={status.stopping}
             style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <StopCircle size={16} /> {status.stopping ? 'Stopping…' : 'Stop'}
@@ -276,6 +279,8 @@ export default function Dashboard() {
         <RemoteScreen
           name={screenOpen}
           closeBrowserOnExit={!runUses(screenOpen)}
+          // Watch-only while a run drives this browser — unless the run is waiting for you here
+          interactive={!runUses(screenOpen) || status?.attention?.screen === screenOpen}
           onClose={() => setScreenOpen(null)}
         />
       )}

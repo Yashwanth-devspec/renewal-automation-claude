@@ -56,6 +56,13 @@ Open `https://<your DOMAIN>` — HTTPS is set up automatically on first visit.
 If a run later finds the portal logged out or WhatsApp unlinked, the dashboard shows
 a **"Needs you"** banner with a button to the right screen; the run waits up to 10 minutes.
 
+**Watching a run:** the running banner has a **Watch** button (WhatsApp while sending,
+the portal while scraping). It is watch-only — clicks and typing are off so nothing
+interferes — and closing it does not stop the run. Runs never need the screen open.
+
+**Never copy a WhatsApp session folder** from another computer to the server: the same
+linked device used in two places gets logged out. Always link the server with its own QR scan.
+
 ## Updating
 
 ```bash
