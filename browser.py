@@ -61,6 +61,17 @@ def _desktop_user_agent(binary: str) -> str:
             f"(KHTML, like Gecko) Chrome/{version} Safari/537.36")
 
 
+def profile_dir(name: str) -> str:
+    """
+    DATA_DIR/profiles/<name>, unless PORTAL_PROFILE_DIR / WHATSAPP_PROFILE_DIR
+    points elsewhere — e.g. to share the Mac version's WhatsApp session while
+    testing on the same Mac. Use the folder itself, never a copy: a copied
+    WhatsApp session is a second device with the same identity and gets logged
+    out. Chrome locks a profile folder, so two runs can't use it at once.
+    """
+    return os.environ.get(f"{name.upper()}_PROFILE_DIR") or os.path.join(PROFILES_DIR, name)
+
+
 def stop(name: str):
     """Close a Chrome left running on this job's port."""
     subprocess.run(["pkill", "-f", f"remote-debugging-port={PORTS[name]}"], capture_output=True)
@@ -73,7 +84,7 @@ def stop(name: str):
 def launch(name: str) -> subprocess.Popen:
     """Start Chrome for 'portal' or 'whatsapp' with its saved profile; returns once it answers."""
     stop(name)
-    profile = os.path.join(PROFILES_DIR, name)
+    profile = profile_dir(name)
     os.makedirs(profile, exist_ok=True)
     binary = find_chrome()
     args = [
