@@ -7,7 +7,6 @@ export default function Settings() {
   const [config, setConfig] = useState({
     SAFE_TEST_MODE: true,
     TEST_NUMBER: '',
-    PROFILE_DIR: '',
     ADVISOR_PHONE: '',
     WHATSAPP_MESSAGE: '',
     REMINDER_MESSAGE: '',
@@ -25,7 +24,6 @@ export default function Settings() {
             ...d,
             SAFE_TEST_MODE: Boolean(d.SAFE_TEST_MODE),
             TEST_NUMBER: d.TEST_NUMBER ?? '',
-            PROFILE_DIR: d.PROFILE_DIR ?? '',
             ADVISOR_PHONE: d.ADVISOR_PHONE ?? '',
             WHATSAPP_MESSAGE: d.WHATSAPP_MESSAGE ?? '',
             REMINDER_MESSAGE: d.REMINDER_MESSAGE ?? '',
@@ -101,23 +99,6 @@ export default function Settings() {
             onChange={e => handleChange('TEST_NUMBER', e.target.value)}
           />
         </div>
-      </div>
-
-      {/* Section 2 */}
-      <h3 style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>🌐 Chrome Profile</h3>
-      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
-        The Chrome profile already logged into the Star Health portal and WhatsApp Web.
-      </p>
-      <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
-        <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Profile Directory</label>
-        <div style={{ color: 'var(--text-muted)', fontSize: '0.875rem', marginBottom: '0.75rem' }}>
-          e.g. Default, Profile 1, Profile 9
-        </div>
-        <input
-          className="input-field"
-          value={config.PROFILE_DIR}
-          onChange={e => handleChange('PROFILE_DIR', e.target.value)}
-        />
       </div>
 
       {/* Section 3 */}

@@ -1,9 +1,8 @@
-# Versions pinned to the set tested on this Mac (Python 3.9, Oct 2026).
-# Upgrade deliberately and re-test — Playwright changes can affect scraping.
+# Versions pinned to the set tested (Oct 2026). Upgrade deliberately and re-test —
+# Playwright changes can affect scraping.
 playwright==1.60.0
 pandas==2.3.3
-pyautogui==0.9.54
-pyperclip==1.11.0
 pypdf==6.17.0
 fastapi==0.128.8
 uvicorn[standard]==0.39.0
+websockets==15.0.1

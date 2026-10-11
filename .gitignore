@@ -3,6 +3,8 @@
 __pycache__/
 
 # Data & PII (Do not upload real customer data!)
+data/
+.env
 renewals.csv
 renewals.csv.tmp
 sent_history.csv

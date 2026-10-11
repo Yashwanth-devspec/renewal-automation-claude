@@ -12,7 +12,7 @@ export function BackendProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     // EventSource reconnects by itself and sends Last-Event-ID, so no line is lost or repeated
-    const es = new EventSource(`${API_BASE}/api/events`)
+    const es = new EventSource(`${API_BASE}/api/events`, { withCredentials: true })
     es.onopen = () => setConnected(true)
     es.onerror = () => setConnected(false)
     es.addEventListener('status', (e) => setStatus(JSON.parse((e as MessageEvent).data)))

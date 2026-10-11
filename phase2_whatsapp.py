@@ -43,8 +43,6 @@ import random
 import shutil
 import signal
 import subprocess
-import pyautogui
-import pyperclip
 from typing import Optional, Tuple
 from datetime import datetime
 from pathlib import Path
@@ -54,84 +52,14 @@ from playwright.sync_api import sync_playwright
 from playwright._impl._errors import TargetClosedError
 
 from config import (
-    CHROME_USER_DATA_DIR, PROFILE_DIR,
-    BASE_DIR, CSV_PATH, WHATSAPP_MESSAGE,
+    CSV_PATH, WHATSAPP_MESSAGE, STOP_FLAG, HISTORY_PATH,
     DRY_RUN_WHATSAPP, ADVISOR_PHONE,
 )
+import browser as chrome  # shared Chrome launcher (browser.py)
 
 # Let the backend's terminate() unwind through `finally` so Chrome is closed.
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 
-
-# ─────────────────────────────────────────────────────────────
-# WhatsApp Chrome profile builder
-# ─────────────────────────────────────────────────────────────
-
-def _build_wa_profile() -> str:
-    """
-    Copy dad's Chrome profile (PROFILE_DIR = 'Profile 1',
-    redacted@example.com) into a dedicated temp directory for
-    WhatsApp Web. This preserves the existing WhatsApp session so no
-    QR code scan is needed.
-
-    Uses the same mechanism as Phase 1's profile builder for the portal.
-    Returns the path to the temp user-data-dir.
-    """
-    TEMP_DIR = os.path.join(BASE_DIR, "temp_chrome_profile_wa")
-
-    if os.path.exists(TEMP_DIR):
-        log("Reusing existing WhatsApp session (dad's profile already copied)")
-        return TEMP_DIR
-
-    log("Copying dad's Chrome profile for WhatsApp — this is a one-time setup...")
-
-    src_profile = Path(CHROME_USER_DATA_DIR) / PROFILE_DIR
-    if not src_profile.exists():
-        raise FileNotFoundError(
-            f"Chrome profile '{PROFILE_DIR}' not found at:\n  {src_profile}\n"
-            f"Check PROFILE_DIR in config.py."
-        )
-
-    os.makedirs(TEMP_DIR, exist_ok=True)
-
-    # Copy the profile as "Default" inside the new user-data-dir
-    dst_profile = Path(TEMP_DIR) / "Default"
-    log(f"  Copying '{PROFILE_DIR}' → temp_chrome_profile_wa/Default …")
-
-    def copy_ignoring_missing(src, dst, *, follow_symlinks=True):
-        try:
-            shutil.copy2(src, dst, follow_symlinks=follow_symlinks)
-        except FileNotFoundError:
-            pass
-
-    shutil.copytree(str(src_profile), str(dst_profile),
-                    copy_function=copy_ignoring_missing)
-
-    # Copy and patch Local State so Chrome opens Default profile cleanly
-    local_state_src = Path(CHROME_USER_DATA_DIR) / "Local State"
-    if local_state_src.exists():
-        try:
-            with open(local_state_src, "r", encoding="utf-8") as f:
-                ls = json.load(f)
-            ls.setdefault("profile", {})["last_used"] = "Default"
-            ls["profile"]["last_active_profiles"] = ["Default"]
-            info_cache = ls.get("profile", {}).get("info_cache", {})
-            if info_cache:
-                orig_info = info_cache.get(PROFILE_DIR, {})
-                ls["profile"]["info_cache"] = {"Default": orig_info}
-        except Exception as e:
-            log(f"  ⚠️  Could not patch Local State ({e}), copying as-is")
-            ls = None
-
-        dst_ls = Path(TEMP_DIR) / "Local State"
-        if ls is not None:
-            with open(dst_ls, "w", encoding="utf-8") as f:
-                json.dump(ls, f)
-        else:
-            shutil.copy2(str(local_state_src), str(dst_ls))
-
-    log("  ✅ WhatsApp Chrome profile ready — dad's session loaded.")
-    return TEMP_DIR
 
 # Optional: define REMINDER_MESSAGE in config.py to customize.
 # Falls back to a sensible default if not present.
@@ -158,20 +86,8 @@ try:
 except ImportError:
     SEND_DELAY_SECONDS = (3, 6)
 
-# True = pick the PDF through the macOS Finder dialog (Cmd+Shift+G + paste path).
-# False = hand the file straight to WhatsApp's file picker (no Finder window).
-# WhatsApp sees the same thing either way; False does not depend on keyboard focus.
-try:
-    from config import ATTACH_WITH_FINDER
-except ImportError:
-    ATTACH_WITH_FINDER = False
-
-CHROME_BINARY = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-DEBUG_PORT    = 9223   # different port from phase1 to avoid conflicts
-STOP_FLAG     = os.path.join(BASE_DIR, ".stop_requested")
 SELF_CHECK_FAKE = "910000000000"   # can never be a real WhatsApp number
 MAX_FAILS_IN_A_ROW = 3              # then stop: WhatsApp has probably changed or logged out
-HISTORY_PATH  = os.path.join(BASE_DIR, "sent_history.csv")  # every real send, across runs
 
 # ── Mode: "notice" (PDF + caption) or "reminder" (text only, no attachment) ───
 RENEWAL_MODE  = os.environ.get("RENEWAL_MODE", "notice").strip().lower()
@@ -274,42 +190,12 @@ def run_whatsapp_sender() -> bool:
     if DRY_RUN_WHATSAPP:
         log("🔵 DRY RUN mode — messages will NOT actually be sent.")
 
+    log("Starting Chrome for WhatsApp Web…")
     try:
-        TEMP_DIR = _build_wa_profile()
+        chrome_proc = chrome.launch("whatsapp")
     except Exception as e:
-        log(f"❌ Could not build WhatsApp Chrome profile: {e}")
+        log(f"❌ Could not start Chrome: {e}")
         return False
-
-    # Kill any existing Chrome on the debug port
-    try:
-        subprocess.run(
-            ["pkill", "-f", f"remote-debugging-port={DEBUG_PORT}"],
-            check=False, capture_output=True
-        )
-        time.sleep(1)
-    except Exception:
-        pass
-
-    log("Launching Chrome with CDP enabled…")
-    chrome_args = [
-        CHROME_BINARY,
-        f"--remote-debugging-port={DEBUG_PORT}",
-        f"--user-data-dir={TEMP_DIR}",
-        "--profile-directory=Default",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-default-apps",
-        "--disable-session-crashed-bubble",
-        "--disable-infobars",
-        "--restore-last-session",
-    ]
-    chrome_proc = subprocess.Popen(
-        chrome_args,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    log(f"  Chrome PID: {chrome_proc.pid}")
-    time.sleep(3)
 
     try:
         return _run_sender_session(df, pending)
@@ -394,7 +280,8 @@ def _wait_for_whatsapp_ready(page, max_wait_seconds: int = 180) -> bool:
             qr = page.locator("canvas[aria-label*='QR'], canvas[aria-label*='Scan'], div[data-testid='qrcode']")
             if qr.count() > 0 and qr.is_visible():
                 if elapsed - last_print >= 10:
-                    print(f"  📱 QR code detected — please scan with phone ({elapsed}s elapsed)")
+                    print(f"  📱 ACTION REQUIRED — WhatsApp needs linking: open the WhatsApp screen in the dashboard "
+                          f"and scan the QR code with your phone ({elapsed}s elapsed)", flush=True)
                     last_print = elapsed
 
             # Check 3: Loading screen
@@ -429,14 +316,13 @@ def _preflight_check(page) -> bool:
 
 def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
     with sync_playwright() as p:
-        cdp_url = f"http://127.0.0.1:{DEBUG_PORT}"
-        browser, page = _connect_with_retry(p, cdp_url, max_attempts=3)
+        browser, page = _connect_with_retry(p, chrome.cdp_url("whatsapp"), max_attempts=3)
 
         log("Opening WhatsApp Web…")
         page.goto("https://web.whatsapp.com", wait_until="domcontentloaded", timeout=120000)
         time.sleep(3)
 
-        if not _wait_for_whatsapp_ready(page, max_wait_seconds=180):
+        if not _wait_for_whatsapp_ready(page, max_wait_seconds=600):
             _print_whatsapp_load_error()
             raise Exception("WhatsApp Web failed to load after 3 minutes")
 
@@ -448,9 +334,6 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
                 raise Exception("WhatsApp UI not ready after extended wait")
 
         log("✅ WhatsApp Web ready.")
-        # Give Chrome keyboard focus now, so the first customer's paste lands
-        # first time (the very first paste after launch used to go nowhere)
-        subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'])
         time.sleep(3)  # let the chat list finish settling
 
         problem = _self_check(page)
@@ -638,40 +521,47 @@ def _clear_box(page, box):
     """Empty a WhatsApp message/caption box (select all + delete inside it)."""
     try:
         box.click(timeout=3000)
-        page.keyboard.press("Meta+A")
+        page.keyboard.press("ControlOrMeta+A")
         page.keyboard.press("Backspace")
         time.sleep(0.2)
     except Exception:
         pass
 
 
+# Paste the way a browser does: a 'paste' event carrying the text. WhatsApp's
+# editor treats it exactly like Ctrl/Cmd+V (verified: identical result), but it
+# needs no OS keyboard or clipboard — so it works on a headless server and the
+# keyboard/mouse can't interfere.
+_PASTE_JS = """([sel, text]) => {
+  const el = document.querySelector(sel);
+  if (!el) return false;
+  el.focus();
+  const dt = new DataTransfer();
+  dt.setData('text/plain', text);
+  el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true}));
+  return true;
+}"""
+
+
 def _paste_into(page, box_selector: str, message: str) -> bool:
     """
-    Paste the message into the box with Cmd+V (keeps WhatsApp's line breaks and
-    *bold* exactly as in the template) and confirm it actually landed there.
-
-    Never appends to an old draft, retries once if the paste went nowhere (the
-    first paste after Chrome opens can arrive before macOS has given Chrome
-    keyboard focus), and leaves the box empty if it still fails — so nothing
-    half-pasted can be sent later.
+    Paste the message into the box (keeps line breaks and *bold* exactly as in
+    the template) and confirm it actually landed there. Never appends to an old
+    draft, retries once, and leaves the box empty if it still fails — so
+    nothing half-pasted can be sent later.
     """
     box = page.locator(box_selector).first
     first_line = next((l for l in message.splitlines() if l.strip()), "").replace("*", "").strip()
     expected = first_line[:20]
     if not expected:
         return False
-    pyperclip.copy(message)
 
     for attempt in (1, 2):
         if _box_text(box):
             _clear_box(page, box)
         box.click(timeout=5000)
         time.sleep(0.3)
-        # Activate AFTER the click so the URL bar doesn't steal focus
-        subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'])
-        time.sleep(0.6 if attempt == 1 else 1.5)
-        box.click(timeout=5000)  # DOM focus back on the box after activation
-        pyautogui.hotkey("command", "v")
+        page.evaluate(_PASTE_JS, [box_selector, message])
 
         deadline = time.time() + 2.5
         while time.time() < deadline:
@@ -869,22 +759,9 @@ def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]
     # The attach menu is rendered last; a chat bubble saying "Document" must not match.
     doc_item = page.get_by_text("Document", exact=True).filter(visible=True).last
 
-    if ATTACH_WITH_FINDER:
+    with page.expect_file_chooser(timeout=10000) as fc:
         doc_item.click(timeout=10000)
-        time.sleep(2.5)
-        subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'])
-        pyperclip.copy(abs_path)
-        pyautogui.hotkey("command", "shift", "g")
-        time.sleep(0.8)
-        pyautogui.hotkey("command", "v")
-        time.sleep(0.5)
-        pyautogui.press("return")
-        time.sleep(0.8)
-        pyautogui.press("return")
-    else:
-        with page.expect_file_chooser(timeout=10000) as fc:
-            doc_item.click(timeout=10000)
-        fc.value.set_files(abs_path)
+    fc.value.set_files(abs_path)
 
     # The preview must show THIS customer's file before anything is sent.
     try:

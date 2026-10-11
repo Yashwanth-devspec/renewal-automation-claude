@@ -10,21 +10,31 @@ import pandas as pd
 from datetime import datetime
 from pydantic import BaseModel
 from typing import List
+import io
+import zipfile
+import importlib.util
 from fastapi import FastAPI, Request, HTTPException, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
-# Setup paths
+# Setup paths — data (CSV, PDFs, history, browser sessions) lives in config.DATA_DIR
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CSV_PATH = os.path.join(BASE_DIR, "renewals.csv")
+sys.path.insert(0, BASE_DIR)
+import config                      # noqa: E402
+import browser as chrome           # noqa: E402  shared Chrome launcher
+import auth                        # noqa: E402  dashboard login
+import screen                      # noqa: E402  remote screen (portal OTP, WhatsApp QR)
+
+CSV_PATH = config.CSV_PATH
 CONFIG_PATH = os.path.join(BASE_DIR, "config.py")
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
-DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
-STOP_FLAG = os.path.join(BASE_DIR, ".stop_requested")
+DOWNLOADS_DIR = config.DOWNLOADS_DIR
+STOP_FLAG = config.STOP_FLAG
 DASHBOARD_DIR = os.path.join(BASE_DIR, "frontend", "dist")  # built by `npm run build`
-HISTORY_PATH = os.path.join(BASE_DIR, "sent_history.csv")   # written by phase 2 on every real send
+HISTORY_PATH = config.HISTORY_PATH   # written by phase 2 on every real send
+SCREEN_URLS = {"portal": config.STARHEALTH_URL, "whatsapp": "https://web.whatsapp.com"}
 
 app = FastAPI()
 
@@ -49,6 +59,7 @@ class WorkflowState:
     started_at = None       # ISO time the current phase started
     progress = {"done": 0, "total": 0}
     last_event = None       # how the last phase ended (see _finish)
+    attention = None        # {"screen", "reason"} while the portal / WhatsApp waits for a person
     event_seq = 0
     logs = []               # [{"id", "tag", "text"}], newest last
     log_seq = 0
@@ -70,6 +81,7 @@ def _begin(phase: str, mode: str):
     state.phase, state.mode = phase, mode
     state.started_at = datetime.now().isoformat(timespec="seconds")
     state.progress = {"done": 0, "total": 0}
+    state.attention = None
 
 
 def _finish(kind: str, message: str, **extra):
@@ -81,6 +93,7 @@ def _finish(kind: str, message: str, **extra):
     state.last_event = {"id": state.event_seq, "type": kind, "mode": state.mode, "phase": state.phase,
                         "message": message, "at": datetime.now().isoformat(timespec="seconds"), **extra}
     state.running, state.phase, state.current_proc = False, None, None
+    state.attention = None
 
 
 # Progress parsed from the scripts' own log lines
@@ -88,6 +101,15 @@ _RE_CARD = re.compile(r"Processing card #(\d+)")
 _RE_SEND = re.compile(r"→ \[(\d+)/(\d+)\]")
 
 def _track_progress(line: str):
+    # Steps that need a person, announced by the scripts' own log lines
+    if "ACTION REQUIRED — Please log in to Star Health portal" in line:
+        state.attention = {"screen": "portal",
+                           "reason": "The Star Health portal needs you to log in (user ID, OTP, security question)."}
+    elif "WhatsApp needs linking" in line:
+        state.attention = {"screen": "whatsapp",
+                           "reason": "WhatsApp needs linking — scan the QR code with your phone."}
+    elif "Login detected" in line or "WhatsApp Web ready" in line:
+        state.attention = None
     m = _RE_CARD.search(line)
     if m:
         state.progress = {"done": int(m.group(1)), "total": 0}
@@ -103,73 +125,77 @@ def _tag_for(line):
     if any(w in ll for w in ("❌", "error", "fail", "exception")): return "err"
     return "dim"
 
-# Config helpers
-def _cfg_read_raw(key):
-    try:
-        with open(CONFIG_PATH, encoding="utf-8") as f:
-            for line in f:
-                m = re.match(rf'^\s*{re.escape(key)}\s*=\s*(.+)', line)
-                if m: return m.group(1).strip()
-    except Exception: pass
-    return ""
+# ── Settings: config.py defaults + overrides saved in DATA_DIR/settings.json ──
+_settings_cache = {"key": None, "value": None}
 
-def _cfg_clean(raw):
-    return re.sub(r'\s+#.*$', '', raw).strip().strip("\"'")
-
-def _read_multiline_template(key):
-    try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("_cfgtmp", CONFIG_PATH)
-        mod  = importlib.util.module_from_spec(spec)
+def _settings() -> dict:
+    """Effective editable settings (exactly what the scripts will see)."""
+    key = tuple(os.path.getmtime(p) if os.path.exists(p) else 0 for p in (CONFIG_PATH, config.SETTINGS_PATH))
+    if _settings_cache["key"] != key:
+        spec = importlib.util.spec_from_file_location("_cfg_live", CONFIG_PATH)
+        mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        return getattr(mod, key, "")
-    except Exception: return ""
+        _settings_cache.update(key=key, value={k: getattr(mod, k, "") for k in config.EDITABLE_SETTINGS})
+    return _settings_cache["value"]
 
-def _cfg_write(key, literal):
-    try:
-        with open(CONFIG_PATH, encoding="utf-8") as f:
-            lines = f.readlines()
-        out = []
-        for line in lines:
-            m = re.match(rf'^(\s*{re.escape(key)}\s*=\s*)(.+)', line)
-            out.append(f"{m.group(1)}{literal}\n" if m else line)
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            f.writelines(out)
-        return True
-    except Exception as e: return str(e)
 
-def _write_template_assignment(key: str, text: str):
-    try:
-        if not os.path.exists(CONFIG_PATH):
-            return "config.py not found"
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-        pattern = re.compile(rf"^(\s*{re.escape(key)}\s*=\s*)(.*)")
-        for idx, line in enumerate(lines):
-            m = pattern.match(line)
-            if m:
-                rest = m.group(2).strip()
-                end = idx + 1
-                if rest.startswith("("):
-                    depth = rest.count("(") - rest.count(")")
-                    while depth > 0 and end < len(lines):
-                        depth += lines[end].count("(") - lines[end].count(")")
-                        end += 1
-                lines = lines[:idx] + [f"{m.group(1)}{repr(text)}\n"] + lines[end:]
-                with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-                    f.writelines(lines)
-                return True
-        lines.append(f"{key} = {repr(text)}\n")
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            f.writelines(lines)
-        return True
-    except Exception as e:
-        return str(e)
+def _save_settings(values: dict):
+    saved = {}
+    if os.path.exists(config.SETTINGS_PATH):
+        with open(config.SETTINGS_PATH, encoding="utf-8") as f:
+            saved = json.load(f)
+    saved.update({k: v for k, v in values.items() if k in config.EDITABLE_SETTINGS})
+    tmp = config.SETTINGS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(saved, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, config.SETTINGS_PATH)
 
 
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
+
+
+# ── Dashboard login: every /api route needs the session cookie (when a password is set) ──
+OPEN_PATHS = {"/api/auth/login", "/api/auth/status", "/api/auth/logout"}
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    path = request.url.path
+    if (auth.ENABLED and path.startswith("/api/") and path not in OPEN_PATHS
+            and request.method != "OPTIONS" and not auth.valid(request.cookies.get(auth.COOKIE, ""))):
+        return JSONResponse({"detail": "Please log in"}, status_code=401)
+    return await call_next(request)
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+@app.post("/api/auth/login")
+def login(req: LoginRequest, response: Response):
+    if not auth.ENABLED:
+        return {"status": "ok"}
+    if auth.too_many_attempts():
+        raise HTTPException(status_code=429, detail="Too many wrong attempts — try again in 10 minutes")
+    if not auth.check_password(req.username, req.password):
+        auth.record_failure()
+        raise HTTPException(status_code=401, detail="Wrong name or password")
+    response.set_cookie(auth.COOKIE, auth.make_token(), max_age=auth.MAX_AGE, httponly=True,
+                        samesite="lax", secure=auth.COOKIE_SECURE)
+    return {"status": "ok"}
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response):
+    response.delete_cookie(auth.COOKIE)
+    return {"status": "ok"}
+
+
+@app.get("/api/auth/status")
+def auth_status(request: Request):
+    ok = (not auth.ENABLED) or auth.valid(request.cookies.get(auth.COOKIE, ""))
+    return {"authenticated": ok, "login_required": auth.ENABLED, "user": auth.USER if auth.ENABLED else ""}
 
 
 def _run_label(rows) -> str:
@@ -242,8 +268,11 @@ def _status() -> dict:
         "stopping": state.stop_requested and state.running,
         "last_event": state.last_event,
         "csv": _csv_summary(),
-        "safe_test_mode": "True" in _cfg_read_raw("SAFE_TEST_MODE"),
-        "test_number": _cfg_clean(_cfg_read_raw("TEST_NUMBER")),
+        "safe_test_mode": bool(_settings()["SAFE_TEST_MODE"]),
+        "test_number": str(_settings()["TEST_NUMBER"]),
+        "attention": state.attention,
+        "screens": {name: _screen_open(name) for name in SCREEN_URLS},
+        "user": auth.USER if auth.ENABLED else "",
     }
 
 
@@ -424,51 +453,25 @@ def export_renewals_clean():
 
 @app.get("/api/config")
 def get_config():
-    keys = ["SAFE_TEST_MODE", "TEST_NUMBER", "PROFILE_DIR", "ADVISOR_PHONE"]
-    res = {}
-    for k in keys:
-        raw = _cfg_read_raw(k)
-        if k == "SAFE_TEST_MODE":
-            res[k] = "True" in raw
-        else:
-            res[k] = _cfg_clean(raw)
-    
-    # We skip updating WHATSAPP_MESSAGE and REMINDER_MESSAGE via UI for now to avoid regex complexity
-    # We can still read them though
-    res["WHATSAPP_MESSAGE"] = _read_multiline_template("WHATSAPP_MESSAGE")
-    res["REMINDER_MESSAGE"] = _read_multiline_template("REMINDER_MESSAGE")
-    return res
+    return _settings()
 
 class ConfigUpdate(BaseModel):
     SAFE_TEST_MODE: bool
     TEST_NUMBER: str
-    PROFILE_DIR: str
     ADVISOR_PHONE: str
     WHATSAPP_MESSAGE: str = ""
     REMINDER_MESSAGE: str = ""
 
 @app.post("/api/config")
 def update_config(data: ConfigUpdate):
-    errors = []
-    # simple fields
-    for k in ["SAFE_TEST_MODE", "TEST_NUMBER", "PROFILE_DIR", "ADVISOR_PHONE"]:
-        val = getattr(data, k)
-        if k == "SAFE_TEST_MODE":
-            literal = "True" if val else "False"
-        else:
-            literal = repr(val)  # a quote typed in Settings can't break config.py
-        r = _cfg_write(k, literal)
-        if r is not True: errors.append(f"{k}: {r}")
-
-    if data.WHATSAPP_MESSAGE:
-        r = _write_template_assignment("WHATSAPP_MESSAGE", data.WHATSAPP_MESSAGE)
-        if r is not True: errors.append(f"WHATSAPP_MESSAGE: {r}")
-
-    if data.REMINDER_MESSAGE:
-        r = _write_template_assignment("REMINDER_MESSAGE", data.REMINDER_MESSAGE)
-        if r is not True: errors.append(f"REMINDER_MESSAGE: {r}")
-
-    return {"status": "ok" if not errors else "error", "errors": errors}
+    values = data.model_dump()
+    # empty templates mean "keep the current one"
+    values = {k: v for k, v in values.items() if not (k.endswith("_MESSAGE") and not v)}
+    try:
+        _save_settings(values)
+        return {"status": "ok", "errors": []}
+    except Exception as e:
+        return {"status": "error", "errors": [str(e)]}
 
 class RunRequest(BaseModel):
     mode: str
@@ -551,11 +554,12 @@ def _run_script(path, env):
         # Keep the Mac (and its display) awake while this script runs — a sleeping
         # Mac or locked screen breaks scraping and WhatsApp pasting. caffeinate
         # exits by itself when the script's process ends.
-        try:
-            subprocess.Popen(["caffeinate", "-dis", "-w", str(state.current_proc.pid)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
+        if sys.platform == "darwin":
+            try:
+                subprocess.Popen(["caffeinate", "-dis", "-w", str(state.current_proc.pid)],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
         for line in state.current_proc.stdout:
             line = line.rstrip()
             if line:
@@ -686,18 +690,99 @@ def stop_run():
         threading.Thread(target=force_stop_if_stuck, daemon=True).start()
     return {"status": "stop_requested"}
 
-@app.post("/api/open-downloads")
-def open_downloads():
-    if not os.path.exists(DOWNLOADS_DIR):
-        os.makedirs(DOWNLOADS_DIR)
-    subprocess.Popen(["open", DOWNLOADS_DIR])
+@app.get("/api/renewals/pdfs")
+def download_pdfs():
+    """All renewal notice PDFs of the current list, as one zip."""
+    pdfs = [r.get("pdf_path", "") for r in _read_rows()]
+    pdfs = [p for p in pdfs if p and os.path.exists(p)]
+    if not pdfs:
+        raise HTTPException(status_code=404, detail="No renewal PDFs in the current list")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in pdfs:
+            z.write(p, arcname=os.path.join(os.path.basename(os.path.dirname(p)), os.path.basename(p)))
+    name = f"Renewal_PDFs_{datetime.now().strftime('%Y-%m-%d')}.zip"
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+# ── Remote screen: see and operate the server's Chrome (portal login, WhatsApp QR) ──
+def _screen_open(name: str) -> bool:
+    return chrome.is_running(name)
+
+
+def _screen_port(name: str) -> int:
+    if name not in SCREEN_URLS:
+        raise HTTPException(status_code=404, detail="Unknown screen")
+    if not chrome.is_running(name):
+        raise HTTPException(status_code=409, detail="That browser isn't open")
+    return chrome.PORTS[name]
+
+
+@app.post("/api/screen/{name}/open")
+async def screen_open(name: str):
+    """Open the portal / WhatsApp browser outside a run (to log in or link WhatsApp)."""
+    if name not in SCREEN_URLS:
+        raise HTTPException(status_code=404, detail="Unknown screen")
+    if state.running:
+        if (name == "portal" and state.phase == "scrape") or (name == "whatsapp" and state.phase == "send"):
+            return {"status": "ok"}  # the run already has it open
+        raise HTTPException(status_code=409, detail="A run is in progress — wait for it to finish")
+    if not chrome.is_running(name):
+        await asyncio.to_thread(chrome.launch, name)
+        await asyncio.sleep(1)
+        await screen.navigate(chrome.PORTS[name], SCREEN_URLS[name])
     return {"status": "ok"}
 
-@app.post("/api/open-csv")
-def open_csv():
-    if os.path.exists(CSV_PATH):
-        subprocess.Popen(["open", "-R", CSV_PATH])
+
+@app.post("/api/screen/{name}/close")
+async def screen_close(name: str):
+    if state.running and ((name == "portal" and state.phase == "scrape") or (name == "whatsapp" and state.phase == "send")):
+        raise HTTPException(status_code=409, detail="The run is using this browser")
+    await asyncio.to_thread(chrome.stop, name)
     return {"status": "ok"}
+
+
+@app.get("/api/screen/{name}/shot")
+async def screen_shot(name: str):
+    try:
+        img = await screen.screenshot(_screen_port(name))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Screen not ready: {e}")
+    return Response(img, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+class ClickRequest(BaseModel):
+    x: float
+    y: float
+
+@app.post("/api/screen/{name}/click")
+async def screen_click(name: str, req: ClickRequest):
+    await screen.click(_screen_port(name), min(max(req.x, 0), 1), min(max(req.y, 0), 1))
+    return {"status": "ok"}
+
+
+class TypeRequest(BaseModel):
+    text: str
+
+@app.post("/api/screen/{name}/type")
+async def screen_type(name: str, req: TypeRequest):
+    await screen.type_text(_screen_port(name), req.text[:500])
+    return {"status": "ok"}
+
+
+class KeyRequest(BaseModel):
+    key: str
+
+@app.post("/api/screen/{name}/key")
+async def screen_key(name: str, req: KeyRequest):
+    if req.key not in screen.KEYS:
+        raise HTTPException(status_code=400, detail="Unsupported key")
+    await screen.press_key(_screen_port(name), req.key)
+    return {"status": "ok"}
+
 
 @app.get("/api/events")
 async def stream_events(request: Request):
@@ -740,4 +825,5 @@ if os.path.isdir(DASHBOARD_DIR):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    # HOST=0.0.0.0 inside Docker (the reverse proxy in front provides HTTPS)
+    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")))

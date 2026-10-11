@@ -36,16 +36,11 @@ import pandas as pd
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 
 from config import (
-    CHROME_USER_DATA_DIR, PROFILE_DIR,
-    STARHEALTH_URL, RENEWAL_DAYS_AHEAD,
-    DOWNLOADS_DIR, CSV_PATH,
-    BASE_DIR,
-    HEADLESS, SLOW_MO_MS,
+    STARHEALTH_URL,
+    DOWNLOADS_DIR, CSV_PATH, STOP_FLAG,
 )
+import browser as chrome  # shared Chrome launcher (browser.py)
 
-CHROME_BINARY = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-DEBUG_PORT    = 9222
-STOP_FLAG     = os.path.join(BASE_DIR, ".stop_requested")
 
 # Let the backend's terminate() unwind through `finally` so Chrome is closed.
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -72,7 +67,7 @@ def get_monthly_downloads_dir(expiry_date: str = "") -> str:
         month = datetime.strptime(expiry_date.strip(), "%d-%m-%Y")
     except ValueError:
         month = datetime.now()
-    path = os.path.join(BASE_DIR, "downloads", month.strftime("%B %Y"))  # "November 2026"
+    path = os.path.join(DOWNLOADS_DIR, month.strftime("%B %Y"))  # "November 2026"
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -191,81 +186,6 @@ def upsert_row(df: pd.DataFrame, row: dict) -> pd.DataFrame:
 
 
 # ─────────────────────────────────────────────────────────────
-# Chrome profile setup
-# ─────────────────────────────────────────────────────────────
-
-def _build_temp_profile() -> str:
-    """
-    Copy the chosen Chrome profile into a fresh temp directory.
-    The temp dir is structured so Chrome sees it as a valid user-data-dir
-    with a single 'Default' profile (which is our agent's profile).
-
-    Returns the path to the temp user-data-dir.
-    """
-    TEMP_DIR = os.path.join(BASE_DIR, "temp_chrome_profile")
-
-    if os.path.exists(TEMP_DIR):
-        log("Reusing existing temp profile...")
-        return TEMP_DIR
-
-    log("Creating fresh temp profile...")
-
-    src_profile = Path(CHROME_USER_DATA_DIR) / PROFILE_DIR
-    if not src_profile.exists():
-        raise FileNotFoundError(
-            f"Chrome profile '{PROFILE_DIR}' not found at:\n  {src_profile}\n"
-            f"Check PROFILE_DIR in config.py.\n"
-            f"Available profiles: {[p.name for p in Path(CHROME_USER_DATA_DIR).iterdir() if p.is_dir()]}"
-        )
-
-    # Wipe and recreate the temp dir cleanly
-    # if os.path.exists(TEMP_DIR):
-    #     shutil.rmtree(TEMP_DIR)
-    os.makedirs(TEMP_DIR, exist_ok=True)
-
-    # Copy the profile as "Default" (Chrome's default profile slot in a new user-data-dir)
-    dst_profile = Path(TEMP_DIR) / "Default"
-    log(f"Copying Chrome profile '{PROFILE_DIR}' → temp Default…")
-    def copy_ignoring_missing(src, dst, *, follow_symlinks=True):
-        try:
-            shutil.copy2(src, dst, follow_symlinks=follow_symlinks)
-        except FileNotFoundError:
-            pass
-
-    shutil.copytree(str(src_profile), str(dst_profile), copy_function=copy_ignoring_missing)
-
-    # Copy Local State so Chrome accepts the user-data-dir
-    local_state_src = Path(CHROME_USER_DATA_DIR) / "Local State"
-    if local_state_src.exists():
-        # Patch Local State: set last_active_profiles to just Default
-        try:
-            with open(local_state_src, "r", encoding="utf-8") as f:
-                ls = json.load(f)
-            # Make sure Chrome opens Default profile on first launch
-            ls.setdefault("profile", {})["last_used"] = "Default"
-            ls["profile"]["last_active_profiles"] = ["Default"]
-            # Remove info_cache for all profiles except Default-equivalent
-            # (prevents Chrome from showing profile picker)
-            info_cache = ls.get("profile", {}).get("info_cache", {})
-            if info_cache:
-                orig_info = info_cache.get(PROFILE_DIR, {})
-                ls["profile"]["info_cache"] = {"Default": orig_info}
-        except Exception as e:
-            log(f"  ⚠️  Could not patch Local State ({e}), copying as-is")
-            ls = None
-
-        dst_ls = Path(TEMP_DIR) / "Local State"
-        if ls is not None:
-            with open(dst_ls, "w", encoding="utf-8") as f:
-                json.dump(ls, f)
-        else:
-            shutil.copy2(str(local_state_src), str(dst_ls))
-
-    log("  ✅ Chrome profile ready.")
-    return TEMP_DIR
-
-
-# ─────────────────────────────────────────────────────────────
 # Main scraper
 # ─────────────────────────────────────────────────────────────
 
@@ -291,44 +211,13 @@ def run_scraper() -> bool:
 
     log(f"Mode: {RENEWAL_MODE}  (skip_download={SKIP_DOWNLOAD})")
 
-    # ── 1. Build temp Chrome profile ──────────────────────────
+    # ── Start Chrome with the saved portal session (DATA_DIR/profiles/portal) ──
+    log("Starting Chrome for the Star Health portal…")
     try:
-        temp_dir = _build_temp_profile()
+        chrome_proc = chrome.launch("portal")
     except Exception as e:
-        log(f"❌ Could not build Chrome profile: {e}")
+        log(f"❌ Could not start Chrome: {e}")
         return False
-
-    # ── 2. Kill any existing Chrome on the debug port ─────────
-    try:
-        subprocess.run(
-            ["pkill", "-f", f"remote-debugging-port={DEBUG_PORT}"],
-            check=False, capture_output=True
-        )
-        time.sleep(1)
-    except Exception:
-        pass
-
-    # ── 3. Launch Chrome with CDP ──────────────────────────────
-    log("Launching Chrome with CDP enabled…")
-    chrome_args = [
-        CHROME_BINARY,
-        f"--remote-debugging-port={DEBUG_PORT}",
-        f"--user-data-dir={temp_dir}",
-        "--profile-directory=Default",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-default-apps",
-        "--disable-session-crashed-bubble",
-        "--disable-infobars",
-        "--restore-last-session",
-    ]
-    chrome_proc = subprocess.Popen(
-        chrome_args,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    log(f"  Chrome PID: {chrome_proc.pid}")
-    time.sleep(3)  # give Chrome time to start up
 
     success = False
     try:
@@ -353,7 +242,7 @@ def run_scraper() -> bool:
 def _run_with_playwright(chrome_proc, df: pd.DataFrame):
     with sync_playwright() as p:
         # ── Connect to Chrome via CDP (retry up to 30s) ─────────
-        cdp_url = f"http://127.0.0.1:{DEBUG_PORT}"
+        cdp_url = chrome.cdp_url("portal")
         browser = None
         for attempt in range(1, 16):
             try:
@@ -393,9 +282,9 @@ def _run_with_playwright(chrome_proc, df: pd.DataFrame):
             log("")
             log("=" * 60)
             log("  ACTION REQUIRED — Please log in to Star Health portal.")
-            log("  The Chrome window is open. Enter your credentials.")
+            log("  Open the portal login screen in the dashboard and sign in (user ID, OTP, security question).")
             log("=" * 60)
-            log("Waiting up to 3 minutes for login to complete…")
+            log("Waiting up to 10 minutes for login to complete…")
             try:
                 # Wait until we're off the login page
                 page.wait_for_function(
@@ -410,12 +299,12 @@ def _run_with_playwright(chrome_proc, df: pd.DataFrame):
                             !u.includes('sso')
                         );
                     }""",
-                    timeout=180_000
+                    timeout=600_000
                 )
                 time.sleep(3)
                 log("✅ Login detected. Continuing…")
             except PWTimeout:
-                raise RuntimeError("Timed out waiting for the portal login (3 minutes)")
+                raise RuntimeError("Timed out waiting for the portal login (10 minutes)")
 
         # ── Navigate to Renewals with next-month filter ────────────
         log("Navigating to Renewals page…")

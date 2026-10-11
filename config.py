@@ -5,33 +5,31 @@ Edit the values here before running any script.
 import os
 
 # ─────────────────────────────────────────────
-# CHROME PROFILE
-# ─────────────────────────────────────────────
-# Which Chrome profile is your dad's Star Health / WhatsApp session?
-# Found profiles on this Mac:
-#   "Default"   → redacted@example.com
-#   "Profile 1" → redacted@example.com   ← likely your dad's agent account
-#   "Profile 9" → redacted@example.com
-#
-# Change PROFILE_DIR to the profile that is already logged into
-# atompro.starhealth.in AND WhatsApp Web.
-
-HOME = os.path.expanduser("~")
-CHROME_USER_DATA_DIR = f"{HOME}/Library/Application Support/Google/Chrome"
-PROFILE_DIR = "Profile 1"
-
-# ─────────────────────────────────────────────
 # PORTAL SETTINGS
 # ─────────────────────────────────────────────
 STARHEALTH_URL = "https://atompro.starhealth.in"
 RENEWAL_DAYS_AHEAD = 30        # scrape renewals due within this many days
 
 # ─────────────────────────────────────────────
-# FILE PATHS
+# DATA & BROWSER (hosted)
 # ─────────────────────────────────────────────
+# Everything the server writes — renewals.csv, the renewal PDFs, the send
+# history and the logged-in browser sessions — lives under DATA_DIR, so on
+# the server it is one persistent volume (set DATA_DIR=/data in Docker).
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")       # renamed PDFs land here
-CSV_PATH = os.path.join(BASE_DIR, "renewals.csv")         # master data file
+DATA_DIR = os.environ.get("DATA_DIR", os.path.join(BASE_DIR, "data"))
+DOWNLOADS_DIR = os.path.join(DATA_DIR, "downloads")       # renewal PDFs, one folder per month
+CSV_PATH = os.path.join(DATA_DIR, "renewals.csv")         # the current list
+HISTORY_PATH = os.path.join(DATA_DIR, "sent_history.csv") # every real WhatsApp send
+STOP_FLAG = os.path.join(DATA_DIR, ".stop_requested")
+PROFILES_DIR = os.path.join(DATA_DIR, "profiles")         # portal/ and whatsapp/ Chrome sessions
+os.makedirs(DATA_DIR, exist_ok=True)
+
+# Chrome is found automatically (Google Chrome on a Mac for testing, Chromium
+# on the server); set CHROME_BINARY to override. HEADLESS=1 runs it without a
+# window (on the server); the dashboard's remote screen shows the page instead.
+CHROME_BINARY = os.environ.get("CHROME_BINARY", "")
+HEADLESS = os.environ.get("HEADLESS", "0") == "1"
 
 # ─────────────────────────────────────────────
 # WHATSAPP MESSAGE TEMPLATES
@@ -67,20 +65,11 @@ REMINDER_MESSAGE = '⏰ Reminder, *{name}*\n\nYour Star Health policy expires on
 # ─────────────────────────────────────────────
 # BEHAVIOUR FLAGS
 # ─────────────────────────────────────────────
-HEADLESS = False          # False = you can watch the browser; True = invisible
-SLOW_MO_MS = 200          # ms pause between actions (helps avoid bot detection)
 DRY_RUN_WHATSAPP = False  # True = go through motions but don't actually send
 
 # Random pause (seconds) between customers while sending on WhatsApp.
 # Keeps the pace human-like so the free WhatsApp number isn't flagged as spam.
 SEND_DELAY_SECONDS = (3, 6)
-
-# How the renewal PDF is picked after Attach → Document:
-#   False = hand the file straight to WhatsApp's file picker (no Finder window,
-#           does not depend on keyboard focus — recommended)
-#   True  = open the macOS Finder dialog, Cmd+Shift+G, paste the path, Return
-# WhatsApp receives the same file either way.
-ATTACH_WITH_FINDER = False
 
 # ─────────────────────────────────────────────
 # SAFE TESTING — redirect every WhatsApp send to your own number
@@ -96,3 +85,20 @@ ATTACH_WITH_FINDER = False
 # so you don't forget to turn it off.
 SAFE_TEST_MODE = True
 TEST_NUMBER    = "9876543210"
+
+# ─────────────────────────────────────────────
+# SETTINGS SAVED FROM THE DASHBOARD
+# ─────────────────────────────────────────────
+# The Settings page writes DATA_DIR/settings.json (not this file), so saved
+# settings survive redeploys. Values there override the defaults above.
+import json as _json
+SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
+EDITABLE_SETTINGS = ("SAFE_TEST_MODE", "TEST_NUMBER", "ADVISOR_PHONE", "WHATSAPP_MESSAGE", "REMINDER_MESSAGE")
+try:
+    with open(SETTINGS_PATH, encoding="utf-8") as _f:
+        _saved = _json.load(_f)
+    for _k in EDITABLE_SETTINGS:
+        if _k in _saved:
+            globals()[_k] = _saved[_k]
+except (FileNotFoundError, ValueError):
+    pass

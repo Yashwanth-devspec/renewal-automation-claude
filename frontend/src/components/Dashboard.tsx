@@ -2,13 +2,14 @@ import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
 import {
   Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
-  CalendarRange, FolderOpen, XCircle,
+  CalendarRange, FileDown, XCircle, Monitor, MessageCircle, ShieldCheck,
 } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
 import ConfirmClearModal from './ConfirmClearModal'
-import { apiFetch, downloadCsv } from '../utils/api'
-import { useBackend, type Mode, type LastEvent } from '../utils/backendState'
+import RemoteScreen from './RemoteScreen'
+import { apiFetch, downloadCsv, downloadPdfs } from '../utils/api'
+import { useBackend, type Mode, type LastEvent, type ScreenName } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 
 // Today as YYYY-MM-DD in the browser's local time (toISOString() would give the UTC date).
@@ -55,6 +56,7 @@ export default function Dashboard() {
   const [tab, setTab] = useState<'log' | 'results'>('log')
   const [now, setNow] = useState(Date.now())
   const [actionError, setActionError] = useState('')
+  const [screenOpen, setScreenOpen] = useState<ScreenName | null>(null)   // remote screen window
   const runDates = useRef({ from: fromDate, to: toDate })
   const consoleRef = useRef<HTMLDivElement>(null)
 
@@ -120,12 +122,31 @@ export default function Dashboard() {
   }
 
   const download = () => { downloadCsv().catch(e => setActionError(e.message)) }
-  const openPdfs = () => { apiFetch('/api/open-downloads', { method: 'POST' }).catch(() => {}) }
+  const pdfs = () => { downloadPdfs().catch(e => setActionError(e.message)) }
+  // The browser a running phase is using must stay open when the remote screen closes
+  const runUses = (name: ScreenName) => running && ((name === 'portal' && status?.phase === 'scrape') || (name === 'whatsapp' && status?.phase === 'send'))
 
   // ── What's happening now / what to do next ───────────────────
   const renderNow = () => {
     if (!status) return null
     const out = []
+
+    // A step only a person can do: portal login (OTP) or WhatsApp QR
+    if (status.attention) {
+      const a = status.attention
+      out.push(
+        <div key="attention" className="banner banner-warn">
+          {a.screen === 'portal' ? <ShieldCheck size={20} color="#fbbf24" /> : <MessageCircle size={20} color="#fbbf24" />}
+          <div className="grow">
+            <div className="title" style={{ color: '#fbbf24' }}>Needs you: {a.reason}</div>
+            <div className="detail">The run is waiting — it continues by itself once this is done.</div>
+          </div>
+          <button className="btn-warn btn-sm" onClick={() => setScreenOpen(a.screen)} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Monitor size={15} /> Open {a.screen === 'portal' ? 'portal login' : 'WhatsApp'} screen
+          </button>
+        </div>
+      )
+    }
 
     if (running) {
       const p = status.progress
@@ -251,6 +272,14 @@ export default function Dashboard() {
         />
       )}
 
+      {screenOpen && (
+        <RemoteScreen
+          name={screenOpen}
+          closeBrowserOnExit={!runUses(screenOpen)}
+          onClose={() => setScreenOpen(null)}
+        />
+      )}
+
       {reviewOpen && (
         <ReviewModal
           fromDate={runDates.current.from}
@@ -291,7 +320,7 @@ export default function Dashboard() {
               )}
             </div>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <button className="outline-btn btn-sm" onClick={openPdfs}><FolderOpen size={15} /> PDFs folder</button>
+              <button className="outline-btn btn-sm" onClick={pdfs} disabled={!csv?.total}><FileDown size={15} /> PDFs (zip)</button>
               <button className="outline-btn btn-sm" onClick={download} disabled={!csv?.total}>
                 <Download size={15} /> Download CSV
               </button>
@@ -311,6 +340,32 @@ export default function Dashboard() {
                 <div className="stat-header">{s.icon} {s.label}</div>
                 <div className="stat-value" style={{ color: s.color }}>{s.value}</div>
                 <div className="stat-sub">{s.sub}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Connections: the logged-in browsers on the server */}
+        <section>
+          <div className="section-head">
+            <span className="section-title">Connections</span>
+          </div>
+          <div className="action-grid">
+            {([
+              { name: 'portal' as ScreenName, title: 'Star Health portal', icon: <ShieldCheck size={18} color="#a5b0ff" />,
+                text: 'Log in once with your user ID, OTP and security answer — the login is remembered. Runs ask again only if the portal logs you out.' },
+              { name: 'whatsapp' as ScreenName, title: 'WhatsApp', icon: <MessageCircle size={18} color="#5ed48c" />,
+                text: 'Link once by scanning the QR code with your phone (Linked devices). Messages are sent from your own WhatsApp number.' },
+            ]).map(c => (
+              <div key={c.name} className="glass-card action-card">
+                <h4 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{c.icon} {c.title}
+                  {status?.screens?.[c.name] && <span className="badge badge-blue" style={{ marginLeft: 'auto' }}><span className="dot pulse" /> open</span>}
+                </h4>
+                <p className="desc">{c.text}</p>
+                <button className="outline-btn" onClick={() => setScreenOpen(c.name)}
+                  disabled={running && !runUses(c.name)}>
+                  <Monitor size={17} /> Open {c.name === 'portal' ? 'portal' : 'WhatsApp'} screen
+                </button>
               </div>
             ))}
           </div>

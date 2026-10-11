@@ -1,10 +1,12 @@
-import { useState } from 'react'
-import { LayoutDashboard, FileText, Settings, Star } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { LayoutDashboard, FileText, Settings, Star, LogOut } from 'lucide-react'
 import Dashboard from './components/Dashboard'
 import DataTable from './components/DataTable'
 import SettingsPage from './components/Settings'
 import { BackendProvider } from './utils/BackendProvider'
 import { useBackend } from './utils/backendState'
+import { apiFetch, LOGGED_OUT_EVENT } from './utils/api'
+import Login from './pages/Login'
 
 const TABS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -12,7 +14,7 @@ const TABS = [
   { id: 'settings', label: 'Settings', icon: Settings },
 ]
 
-function Shell() {
+function Shell({ onLogout }: { onLogout: () => void }) {
   const [activeTab, setActiveTab] = useState('dashboard')
   const { connected, status } = useBackend()
 
@@ -45,10 +47,15 @@ function Shell() {
           </div>
         </div>
 
-        <div style={{ margin: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+        <div style={{ margin: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
           <span className={`badge ${runState.cls}`} style={{ alignSelf: 'flex-start' }}>
             <span className={`dot ${runState.pulse ? 'pulse' : ''}`} /> {runState.text}
           </span>
+          {status?.user && (
+            <button className="outline-btn btn-sm" onClick={onLogout} style={{ justifyContent: 'flex-start' }}>
+              <LogOut size={15} /> Log out ({status.user})
+            </button>
+          )}
         </div>
       </div>
 
@@ -77,9 +84,29 @@ function Shell() {
 }
 
 export default function App() {
+  // 'checking' until the server says whether this browser is logged in
+  const [session, setSession] = useState<'checking' | 'in' | 'out'>('checking')
+
+  useEffect(() => {
+    apiFetch('/api/auth/status')
+      .then(r => r.json())
+      .then(d => setSession(d.authenticated ? 'in' : 'out'))
+      .catch(() => setSession('in'))   // server unreachable → dashboard shows "not connected"
+    const loggedOut = () => setSession('out')
+    window.addEventListener(LOGGED_OUT_EVENT, loggedOut)
+    return () => window.removeEventListener(LOGGED_OUT_EVENT, loggedOut)
+  }, [])
+
+  const logout = async () => {
+    await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
+    setSession('out')
+  }
+
+  if (session === 'checking') return null
+  if (session === 'out') return <Login onLogin={() => setSession('in')} />
   return (
     <BackendProvider>
-      <Shell />
+      <Shell onLogout={logout} />
     </BackendProvider>
   )
 }

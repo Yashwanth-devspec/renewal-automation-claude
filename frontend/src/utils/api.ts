@@ -1,29 +1,37 @@
 /**
- * api.ts — central fetch wrapper for all calls to the local FastAPI backend.
+ * api.ts — central fetch wrapper for all calls to the backend.
+ *
+ * In production the backend serves this dashboard, so calls go to the same
+ * address (relative URLs). During development (`npm run dev` on :5173) they go
+ * to the backend on :8000. The login cookie is sent with every call; a 401
+ * means the session ended, so the app shows the login page again.
  */
 
-export const API_BASE = 'http://localhost:8000'
+export const API_BASE = import.meta.env.DEV ? 'http://localhost:8000' : ''
 
-export function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
-  return fetch(`${API_BASE}${path}`, {
+export const LOGGED_OUT_EVENT = 'sr:logged-out'
+
+export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
+  const res = await fetch(`${API_BASE}${path}`, {
     ...options,
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...(options.headers as Record<string, string> | undefined),
     },
   })
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    window.dispatchEvent(new Event(LOGGED_OUT_EVENT))
+  }
+  return res
 }
 
-/**
- * Download the current renewals.csv export (e.g. Renewal_2026-10-25.csv).
- * Resolves only once the file content is in hand, so a run started right
- * after this can't clear the CSV before it is saved.
- */
-export async function downloadCsv(): Promise<void> {
-  const res = await apiFetch('/api/renewals/export')
-  if (!res.ok) throw new Error('No renewals data to download')
+/** Download a file the backend returns as an attachment, keeping its file name. */
+async function downloadFrom(path: string, fallbackName: string, emptyMessage: string): Promise<void> {
+  const res = await apiFetch(path)
+  if (!res.ok) throw new Error(emptyMessage)
   const disposition = res.headers.get('Content-Disposition') || ''
-  const name = disposition.match(/filename="?([^";]+)"?/)?.[1] || 'renewals.csv'
+  const name = disposition.match(/filename="?([^";]+)"?/)?.[1] || fallbackName
   const url = URL.createObjectURL(await res.blob())
   const a = document.createElement('a')
   a.href = url
@@ -31,3 +39,15 @@ export async function downloadCsv(): Promise<void> {
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+
+/**
+ * Download the current renewals.csv export (e.g. Renewal_2026-10-25.csv).
+ * Resolves only once the file content is in hand, so a run started right
+ * after this can't clear the CSV before it is saved.
+ */
+export const downloadCsv = () =>
+  downloadFrom('/api/renewals/export', 'renewals.csv', 'No renewals data to download')
+
+/** Download all renewal notice PDFs of the current list as one zip. */
+export const downloadPdfs = () =>
+  downloadFrom('/api/renewals/pdfs', 'Renewal_PDFs.zip', 'No renewal PDFs in the current list')

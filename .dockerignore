@@ -1,0 +1,10 @@
+.git
+**/node_modules
+**/__pycache__
+frontend/dist
+data
+downloads
+renewals.csv*
+sent_history.csv
+temp_chrome_profile*
+.env

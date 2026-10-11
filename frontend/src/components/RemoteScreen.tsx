@@ -1,0 +1,134 @@
+import { useEffect, useRef, useState } from 'react'
+import { X, Monitor, CornerDownLeft, Delete, ArrowRightToLine, Send } from 'lucide-react'
+import { apiFetch } from '../utils/api'
+import type { ScreenName } from '../utils/backendState'
+
+const TITLES: Record<ScreenName, string> = {
+  portal: 'Star Health portal',
+  whatsapp: 'WhatsApp',
+}
+const HINTS: Record<ScreenName, string> = {
+  portal: 'Click the User ID box, type your user ID below and press Continue. Then type the OTP from your mail or phone and the security answer the same way. Once the portal’s home page shows, the login is saved.',
+  whatsapp: 'On your phone: WhatsApp → Settings → Linked devices → Link a device, then point the camera at the QR code below. When your chats appear, WhatsApp is linked.',
+}
+
+interface Props {
+  name: ScreenName
+  onClose: () => void
+  closeBrowserOnExit: boolean   // close the server browser when done (not while a run uses it)
+}
+
+/**
+ * Shows the server's Chrome (portal or WhatsApp) and passes clicks and typing
+ * to it — for the steps only a person can do: the portal login (user ID, OTP,
+ * security question) and scanning WhatsApp's QR code.
+ */
+export default function RemoteScreen({ name, onClose, closeBrowserOnExit }: Props) {
+  const [src, setSrc] = useState('')
+  const [error, setError] = useState('')
+  const [opening, setOpening] = useState(true)
+  const [text, setText] = useState('')
+  const imgRef = useRef<HTMLImageElement>(null)
+
+  // Open the browser (no-op if a run already has it), then refresh the picture ~1×/s
+  useEffect(() => {
+    let stopped = false
+    let current = ''
+    const run = async () => {
+      try {
+        const res = await apiFetch(`/api/screen/${name}/open`, { method: 'POST' })
+        if (!res.ok) throw new Error((await res.json()).detail || 'Could not open the browser.')
+      } catch (e: any) {
+        setError(e.message || 'Could not reach the server.')
+        setOpening(false)
+        return
+      }
+      setOpening(false)
+      while (!stopped) {
+        try {
+          const res = await apiFetch(`/api/screen/${name}/shot`)
+          if (res.ok) {
+            const url = URL.createObjectURL(await res.blob())
+            if (current) URL.revokeObjectURL(current)
+            current = url
+            setSrc(url)
+            setError('')
+          } else {
+            setError(res.status === 409 ? 'The browser was closed.' : 'Waiting for the page…')
+          }
+        } catch {
+          setError('Lost connection to the server — retrying…')
+        }
+        await new Promise(r => setTimeout(r, 900))
+      }
+      if (current) URL.revokeObjectURL(current)
+    }
+    run()
+    return () => { stopped = true }
+  }, [name])
+
+  const post = (path: string, body: object) =>
+    apiFetch(`/api/screen/${name}/${path}`, { method: 'POST', body: JSON.stringify(body) }).catch(() => {})
+
+  const handleClick = (e: React.MouseEvent<HTMLImageElement>) => {
+    const r = imgRef.current?.getBoundingClientRect()
+    if (!r) return
+    post('click', { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height })
+  }
+
+  const sendText = async () => {
+    if (!text) return
+    await post('type', { text })
+    setText('')
+  }
+
+  const close = async () => {
+    if (closeBrowserOnExit) await apiFetch(`/api/screen/${name}/close`, { method: 'POST' }).catch(() => {})
+    onClose()
+  }
+
+  return (
+    <div style={{
+      position: 'fixed', inset: 0, zIndex: 1100, background: 'rgba(0,0,0,0.8)',
+      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem',
+    }}>
+      <div style={{
+        background: '#1e1f22', border: '1px solid #3f4147', borderRadius: '12px',
+        width: '100%', maxWidth: '1000px', maxHeight: '96vh', display: 'flex', flexDirection: 'column', overflow: 'hidden',
+      }}>
+        <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #3f4147', background: '#2b2d31', display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
+          <Monitor size={20} color="#a5b0ff" style={{ marginTop: 2 }} />
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 700, color: '#f2f3f5' }}>{TITLES[name]} — remote screen</div>
+            <div style={{ color: '#b5bac1', fontSize: '0.85rem', marginTop: 4, lineHeight: 1.5 }}>{HINTS[name]}</div>
+          </div>
+          <button onClick={close} style={{ background: 'none', border: 'none', color: '#b5bac1', cursor: 'pointer' }}><X size={22} /></button>
+        </div>
+
+        <div style={{ flex: 1, overflow: 'auto', background: '#111218', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 300 }}>
+          {src ? (
+            <img ref={imgRef} src={src} onClick={handleClick} alt={`${TITLES[name]} screen`}
+              style={{ maxWidth: '100%', maxHeight: '62vh', cursor: 'pointer', display: 'block' }} />
+          ) : (
+            <div style={{ color: '#b5bac1', padding: '3rem', display: 'flex', alignItems: 'center', gap: 10 }}>
+              {!error && <div className="spinner" />} {opening ? 'Opening the browser on the server…' : error || 'Loading…'}
+            </div>
+          )}
+        </div>
+
+        <div style={{ padding: '0.9rem 1.25rem', borderTop: '1px solid #3f4147', background: '#2b2d31', display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <input className="input-field" style={{ flex: '1 1 220px' }} value={text} placeholder="Type here — user ID, OTP, answer…"
+            onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') sendText() }} />
+          <button className="premium-btn btn-sm" onClick={sendText} disabled={!text} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Send size={15} /> Type it
+          </button>
+          <button className="outline-btn btn-sm" onClick={() => post('key', { key: 'Enter' })}><CornerDownLeft size={15} /> Enter</button>
+          <button className="outline-btn btn-sm" onClick={() => post('key', { key: 'Backspace' })}><Delete size={15} /> Backspace</button>
+          <button className="outline-btn btn-sm" onClick={() => post('key', { key: 'Tab' })}><ArrowRightToLine size={15} /> Tab</button>
+          {error && src && <span style={{ color: '#f59e0b', fontSize: '0.82rem' }}>{error}</span>}
+          <button className="outline-btn btn-sm" style={{ marginLeft: 'auto' }} onClick={close}>Done</button>
+        </div>
+      </div>
+    </div>
+  )
+}
