@@ -154,7 +154,7 @@ def run_whatsapp_sender() -> bool:
 
     log(f"Mode: {RENEWAL_MODE}")
 
-    if SAFE_TEST_MODE and len(re.sub(r"\D", "", TEST_NUMBER or "")) not in (10, 12):
+    if SAFE_TEST_MODE and not _valid_phone(TEST_NUMBER):
         log("❌ Test mode is on but no valid test number is set — nothing was sent.")
         log("   Set the test number in Settings (or turn test mode off for real customers).")
         return False
@@ -341,6 +341,7 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
         log("✅ WhatsApp Web ready.")
         time.sleep(3)  # let the chat list finish settling
 
+        _dismiss_popups(page)
         problem = _self_check(page)
         if problem:
             log(f"❌ WhatsApp self-check failed: {problem}")
@@ -362,6 +363,7 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
             pdf_path     = row.get("pdf_path", "").strip()
 
             log(f"\n→ [{i+1}/{len(pending)}] {name} ({mobile}) — Policy {policy_no}")
+            _dismiss_popups(page)
 
             status, reason = _process_customer(page, row, mobile, pdf_path)
 
@@ -443,6 +445,12 @@ def _normalise_phone(mobile: str) -> str:
     return "91" + phone if len(phone) == 10 else phone
 
 
+def _valid_phone(number: str) -> bool:
+    """An Indian mobile: 10 digits (or 91 + 10 digits)."""
+    phone = _normalise_phone(number or "")
+    return len(phone) == 12 and phone.startswith("91")
+
+
 def _cannot_send(mobile: str, pdf_path: str) -> Optional[Tuple[str, str]]:
     """(status, reason) when this row can never be sent as it stands, else None."""
     if not mobile:
@@ -464,7 +472,7 @@ def _process_customer(page, row, mobile: str, pdf_path: str) -> Tuple[str, str]:
 
     if SAFE_TEST_MODE:
         log(f"  🟡 [SAFE TEST] Redirecting {phone} → {TEST_NUMBER}")
-        phone = re.sub(r"\D", "", TEST_NUMBER)
+        phone = _normalise_phone(TEST_NUMBER)
 
     template = REMINDER_MESSAGE if IS_REMINDER else WHATSAPP_MESSAGE
     sum_insured = _indian_number(row.get("sum_insured", ""))
@@ -601,6 +609,25 @@ def _record_sent(row):
                     row["policy_no"], row["expiry_date"], row["name"], row["mobile"]])
 
 
+# WhatsApp Web sometimes opens an announcement over everything ("What's new on
+# WhatsApp Web", tips) — especially right after linking. It hides the New chat
+# button, so close it the way a person would: its own Continue / OK / close button.
+# (The script lives in browser.py — the dashboard's WhatsApp screen uses it too.)
+
+
+def _dismiss_popups(page):
+    """Close WhatsApp announcement pop-ups (up to 3 stacked); never raises."""
+    try:
+        for _ in range(3):
+            clicked = page.evaluate(chrome.WHATSAPP_DISMISS_POPUP_JS)
+            if not clicked:
+                return
+            log(f"  ℹ️  Closed a WhatsApp pop-up ({clicked})")
+            time.sleep(1)
+    except Exception:
+        pass
+
+
 def _self_check(page) -> Optional[str]:
     """
     Before messaging anyone, prove WhatsApp search still behaves the way this
@@ -612,8 +639,8 @@ def _self_check(page) -> Optional[str]:
         result, _, info = _search_new_chat(page, SELF_CHECK_FAKE)
         if result != "not_found":
             return f"a fake number wasn't reported as 'not found' ({result} {info})".strip()
-        test = re.sub(r"\D", "", TEST_NUMBER or "")
-        if len(test) == 12:
+        test = _normalise_phone(TEST_NUMBER or "")
+        if _valid_phone(test):
             result, _, info = _search_new_chat(page, test)
             if result != "found":
                 return f"the test number {TEST_NUMBER} wasn't found ({result} {info})".strip()

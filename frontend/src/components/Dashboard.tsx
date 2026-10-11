@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
 import {
   Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
-  CalendarRange, FileDown, XCircle, Monitor, MessageCircle, ShieldCheck,
+  CalendarRange, FileDown, XCircle, Monitor, MessageCircle, ShieldCheck, Settings,
 } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
@@ -46,7 +46,7 @@ const eventKey = (ev: LastEvent) => `${ev.at}|${ev.id}`
 const seenEvent = () => { try { return localStorage.getItem('lastSeenEvent') || '' } catch { return '' } }
 const markSeen = (k: string) => { try { localStorage.setItem('lastSeenEvent', k) } catch { /* ignore */ } }
 
-export default function Dashboard() {
+export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
   const { status, logs, clearLogs, connected } = useBackend()
   const [fromDate, setFromDate] = useState(todayLocal())
   const [toDate, setToDate] = useState(todayLocal())
@@ -202,31 +202,36 @@ export default function Dashboard() {
       )
     }
 
-    // First-time setup: say plainly what's still missing before a run can work
+    // First-time setup: a checklist of what's still missing before a run can work
     const conn = status.connections
-    const needWa = conn?.whatsapp?.state !== 'linked'
-    const needPortal = conn?.portal?.state !== 'logged_in'
-    if (!status.attention && (needWa || needPortal)) {
+    const steps = [
+      { done: status.details_ready, title: 'Your details', hint: 'name, phone and a test number',
+        action: 'Open Settings', icon: <Settings size={15} />, go: () => onOpenSettings() },
+      { done: conn?.whatsapp?.state === 'linked', title: 'Link WhatsApp', hint: 'scan the QR with your phone',
+        action: 'Link WhatsApp', icon: <MessageCircle size={15} />, go: () => setScreenOpen('whatsapp') },
+      { done: conn?.portal?.state === 'logged_in', title: 'Log in to Star Health', hint: 'user ID, OTP, security answer',
+        action: 'Log in to portal', icon: <ShieldCheck size={15} />, go: () => setScreenOpen('portal') },
+    ]
+    if (!status.attention && steps.some(st => !st.done)) {
+      const next = steps.find(st => !st.done)!
       out.push(
-        <div key="setup" className="banner banner-run">
-          <Monitor size={20} color="#a5b0ff" />
+        <div key="setup" className="banner banner-run" style={{ alignItems: 'flex-start' }}>
+          <Monitor size={20} color="#a5b0ff" style={{ marginTop: 2 }} />
           <div className="grow">
-            <div className="title">
-              {needWa && needPortal ? 'Before your first run: link your WhatsApp and log in to Star Health'
-                : needWa ? 'Link your WhatsApp before sending' : 'Log in to the Star Health portal before scraping'}
+            <div className="title">Set up your account — {steps.filter(st => st.done).length} of 3 done</div>
+            <div className="detail" style={{ marginBottom: '0.6rem' }}>Each step is done once and remembered. Already done one? Open it once and it's confirmed.</div>
+            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+              {steps.map((st, i) => (
+                <button key={st.title} onClick={st.go}
+                  className={st === next ? 'premium-btn btn-sm' : 'outline-btn btn-sm'}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left', opacity: st.done ? 0.75 : 1 }}>
+                  <span style={{ fontWeight: 700 }}>{st.done ? '✓' : `${i + 1}.`}</span>
+                  <span>{st.title}<span style={{ display: 'block', fontSize: '0.75rem', opacity: 0.8 }}>{st.done ? 'done' : st.hint}</span></span>
+                  {!st.done && st.icon}
+                </button>
+              ))}
             </div>
-            <div className="detail">Done once — it's remembered after that. (Already done? Open the screen once and it's confirmed.)</div>
           </div>
-          {needWa && (
-            <button className="premium-btn btn-sm" onClick={() => setScreenOpen('whatsapp')} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <MessageCircle size={15} /> Link WhatsApp
-            </button>
-          )}
-          {needPortal && (
-            <button className="premium-btn btn-sm" onClick={() => setScreenOpen('portal')} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <ShieldCheck size={15} /> Log in to portal
-            </button>
-          )}
         </div>
       )
     }

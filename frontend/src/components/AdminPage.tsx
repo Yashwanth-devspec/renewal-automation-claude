@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { UserPlus, ExternalLink, KeyRound, Trash2, AlertTriangle } from 'lucide-react'
 import { apiFetch } from '../utils/api'
 import { describeScrapedAt } from '../utils/format'
+import PhoneInput from './PhoneInput'
 
 interface AdvisorRow {
   id: string
@@ -103,7 +104,7 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
                   <span className={`dot ${a.running ? 'pulse' : ''}`} /> {r.text}
                 </span>
                 <p className="desc">
-                  📞 {a.phone || '—'}<br />
+                  📞 {a.phone ? `+91 ${a.phone.slice(-10, -5)} ${a.phone.slice(-5)}` : '—'}<br />
                   {a.csv.total ? `${a.csv.run_label} list · ${a.csv.total} customers · ${a.csv.sent} sent · ${a.csv.pending} waiting` : 'No list yet'}
                   {ev && <><br /><span style={{ fontSize: '0.82rem' }}>Last: {ev.message} ({describeScrapedAt(ev.at).label})</span></>}
                 </p>
@@ -136,11 +137,11 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
           <label><span style={label}>Full name (shown in messages)</span>
             <input className="input-field" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></label>
           <label><span style={label}>Advisor phone (in messages)</span>
-            <input className="input-field" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} /></label>
+            <PhoneInput value={form.phone} onChange={v => setForm({ ...form, phone: v })} /></label>
           <label><span style={label}>Password (8+ characters)</span>
             <input className="input-field" type="text" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} /></label>
           <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-            <button className="premium-btn" onClick={create} disabled={!form.id || !form.name || !form.password}
+            <button className="premium-btn" onClick={create} disabled={!form.id || !form.name || !form.password || (!!form.phone && form.phone.length !== 10)}
               style={{ display: 'flex', alignItems: 'center', gap: 8 }}><UserPlus size={17} /> Add advisor</button>
             <span style={{ color: '#8b929c', fontSize: '0.82rem' }}>
               New advisors start in test mode. They then link their own WhatsApp and log in to their own Star Health portal from Connections.

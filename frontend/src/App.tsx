@@ -113,7 +113,7 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
         </div>
 
         <div className="page-container">
-          {tab === 'dashboard' && <Dashboard />}
+          {tab === 'dashboard' && <Dashboard onOpenSettings={() => setActiveTab('settings')} />}
           {tab === 'notices' && <DataTable />}
           {tab === 'settings' && <SettingsPage />}
           {tab === 'admin' && (

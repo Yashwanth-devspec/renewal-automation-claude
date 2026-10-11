@@ -53,6 +53,7 @@ export interface Status {
   advisor: { id: string, name: string }  // whose workspace this is
   // last known login state, checked by the remote screen and by runs
   connections: Record<ScreenName, { state: ConnectionState, checked_at: string }>
+  details_ready: boolean                 // name, phone and (in test mode) a test number are set
 }
 
 export type ConnectionState = 'linked' | 'unlinked' | 'logged_in' | 'logged_out' | 'unknown'

@@ -121,3 +121,21 @@ def launch(name: str, port: int = 0, profile: str = "") -> subprocess.Popen:
             break
         time.sleep(0.25)
     raise RuntimeError(f"Chrome for {name} did not start ({binary})")
+
+
+# Closes a WhatsApp Web announcement pop-up ("What's new", tips) with its own
+# Continue / OK / close button; returns the button text, or '' if none. Used by
+# the sender before each customer and by the dashboard's WhatsApp screen.
+WHATSAPP_DISMISS_POPUP_JS = """(() => {
+  const words = ['continue', 'ok', 'got it', 'not now', 'skip', 'close', 'dismiss'];
+  const visible = el => el && el.offsetParent !== null;
+  const dialogs = [...document.querySelectorAll('[role="dialog"], [data-animate-modal-popup="true"]')].filter(visible);
+  for (const d of dialogs) {
+    // never touch our own work: the document preview / caption editor
+    if (d.querySelector('[data-testid="media-caption-input-container"]')) continue;
+    const buttons = [...d.querySelectorAll('button, [role="button"]')].filter(visible);
+    const btn = buttons.find(b => words.includes((b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase()));
+    if (btn) { const t = (btn.innerText || btn.getAttribute('aria-label')).trim(); btn.click(); return t; }
+  }
+  return '';
+})()"""

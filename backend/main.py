@@ -255,6 +255,17 @@ def settings(ws: Workspace) -> dict:
     return ws.cached("settings", ws.settings_path, compute)
 
 
+def ten_digits(number: str, field: str) -> str:
+    """'9876543210' / '9876543210' / '9876543210' → '9876543210'; '' stays ''.
+    Anything else is refused with a clear message."""
+    digits = re.sub(r"\D", "", number or "")
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    if digits and len(digits) != 10:
+        raise HTTPException(status_code=400, detail=f"{field} must be a 10-digit mobile number")
+    return digits
+
+
 def save_settings(ws: Workspace, values: dict):
     saved = {}
     if os.path.exists(ws.settings_path):
@@ -333,6 +344,11 @@ def advisor_info(ws: Workspace) -> dict:
     return {"id": ws.id, "name": acc.get("name", ws.id)}
 
 
+def _show_phone(number) -> str:
+    digits = re.sub(r"\D", "", str(number or ""))[-10:]
+    return f"+91 {digits[:5]} {digits[5:]}" if len(digits) == 10 else ""
+
+
 def status(ws: Workspace) -> dict:
     """Everything one advisor's dashboard needs, pushed by /api/events."""
     s = settings(ws)
@@ -343,10 +359,13 @@ def status(ws: Workspace) -> dict:
         "last_event": ws.last_event,
         "csv": csv_summary(ws),
         "safe_test_mode": bool(s["SAFE_TEST_MODE"]),
-        "test_number": str(s["TEST_NUMBER"]),
+        "test_number": _show_phone(s["TEST_NUMBER"]),
         "attention": ws.attention,
         "screens": {name: chrome.is_running(name, ws.port(name)) for name in SCREEN_URLS},
         "connections": ws.connections,
+        # first-time setup step 1: signature filled in, and a test number while in test mode
+        "details_ready": bool(str(s["ADVISOR_NAME"]).strip() and len(re.sub(r"\D", "", str(s["ADVISOR_PHONE"]))) >= 10
+                              and (not s["SAFE_TEST_MODE"] or _show_phone(s["TEST_NUMBER"]))),
         "advisor": advisor_info(ws),
     }
 
@@ -461,13 +480,14 @@ def admin_list(admin: dict = Depends(require_admin)):
 
 @app.post("/api/admin/advisors")
 def admin_create(req: NewAdvisor, admin: dict = Depends(require_admin)):
+    phone = ten_digits(req.phone, "Advisor phone")   # check before creating anything
     try:
         acc = accounts.create(req.id, req.name, req.password)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     ws = get_workspace(acc["id"])
     # Start them with their own name/number in the signature; test mode on until they're ready
-    save_settings(ws, {"ADVISOR_NAME": acc["name"], "ADVISOR_PHONE": req.phone.strip(), "SAFE_TEST_MODE": True})
+    save_settings(ws, {"ADVISOR_NAME": acc["name"], "ADVISOR_PHONE": phone, "SAFE_TEST_MODE": True})
     return {"status": "ok", "id": acc["id"]}
 
 
@@ -635,6 +655,13 @@ class ConfigUpdate(BaseModel):
 @app.post("/api/config")
 def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
     values = {k: v for k, v in data.model_dump().items() if not (k.endswith("_MESSAGE") and not v)}
+    try:
+        values["TEST_NUMBER"] = ten_digits(values["TEST_NUMBER"], "Test number")
+        values["ADVISOR_PHONE"] = ten_digits(values["ADVISOR_PHONE"], "Phone number")
+    except HTTPException as e:
+        return {"status": "error", "errors": [e.detail]}
+    if values["SAFE_TEST_MODE"] and not values["TEST_NUMBER"]:
+        return {"status": "error", "errors": ["Test mode needs a test number (10 digits) — or turn test mode off"]}
     try:
         save_settings(ws, values)
         return {"status": "ok", "errors": []}
@@ -822,7 +849,11 @@ async def screen_shot(name: str, ws: Workspace = Depends(workspace_for)):
         raise HTTPException(status_code=503, detail=f"Screen not ready: {e}")
     try:   # note whether WhatsApp is linked / the portal is logged in
         js = screen.WHATSAPP_STATE_JS if name == "whatsapp" else screen.PORTAL_STATE_JS
-        ws.set_connection(name, await screen.evaluate(port, js))
+        state = await screen.evaluate(port, js)
+        ws.set_connection(name, state)
+        # Freshly linked WhatsApp often greets with "What's new" — close it (a run does this itself)
+        if name == "whatsapp" and state == "linked" and not ws.uses(name):
+            await screen.evaluate(port, chrome.WHATSAPP_DISMISS_POPUP_JS)
     except Exception:
         pass
     return Response(img, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
@@ -851,8 +882,10 @@ class TypeRequest(BaseModel):
 @app.post("/api/screen/{name}/type")
 async def screen_type(name: str, req: TypeRequest, ws: Workspace = Depends(workspace_for)):
     _interactive(ws, name)
-    await screen.type_text(_screen_port(ws, name), req.text[:500])
-    return {"status": "ok"}
+    target = await screen.type_text(_screen_port(ws, name), req.text[:500])
+    if not target:
+        raise HTTPException(status_code=409, detail="There's no box to type into on this page — click one in the picture first")
+    return {"status": "ok", "typed_into": target}
 
 
 class KeyRequest(BaseModel):

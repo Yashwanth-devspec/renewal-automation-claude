@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { Save, AlertCircle, CheckCircle2 } from 'lucide-react'
 import { apiFetch } from '../utils/api'
+import PhoneInput from './PhoneInput'
+import { toTenDigits } from '../utils/format'
 
 export default function Settings() {
   const [config, setConfig] = useState({
@@ -26,11 +28,11 @@ export default function Settings() {
             ...prev,
             ...d,
             SAFE_TEST_MODE: Boolean(d.SAFE_TEST_MODE),
-            TEST_NUMBER: d.TEST_NUMBER ?? '',
+            TEST_NUMBER: toTenDigits(d.TEST_NUMBER ?? ''),
             ADVISOR_NAME: d.ADVISOR_NAME ?? '',
             ADVISOR_TITLE: d.ADVISOR_TITLE ?? '',
             ADVISOR_COMPANY: d.ADVISOR_COMPANY ?? '',
-            ADVISOR_PHONE: d.ADVISOR_PHONE ?? '',
+            ADVISOR_PHONE: toTenDigits(d.ADVISOR_PHONE ?? ''),
             WHATSAPP_MESSAGE: d.WHATSAPP_MESSAGE ?? '',
             REMINDER_MESSAGE: d.REMINDER_MESSAGE ?? '',
           }))
@@ -97,13 +99,9 @@ export default function Settings() {
         <div>
           <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Test Phone Number</label>
           <div style={{ color: 'var(--text-muted)', fontSize: '0.875rem', marginBottom: '0.75rem' }}>
-            With country code, no + or spaces (e.g. 9876543210).
+            Your own WhatsApp number — while test mode is on, every message goes here instead of the customer.
           </div>
-          <input
-            className="input-field"
-            value={config.TEST_NUMBER}
-            onChange={e => handleChange('TEST_NUMBER', e.target.value)}
-          />
+          <PhoneInput value={config.TEST_NUMBER} onChange={v => handleChange('TEST_NUMBER', v)} placeholder="9876543210" />
         </div>
       </div>
 
@@ -117,7 +115,6 @@ export default function Settings() {
           ['ADVISOR_NAME', 'Name', 'N Shiva'],
           ['ADVISOR_TITLE', 'Title', 'Senior Insurance Advisor'],
           ['ADVISOR_COMPANY', 'Company line', 'LIC & Star Health Insurance'],
-          ['ADVISOR_PHONE', 'Phone number', '9876543210'],
         ] as const).map(([key, label, example]) => (
           <div key={key}>
             <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>{label}</label>
@@ -125,6 +122,10 @@ export default function Settings() {
               onChange={e => handleChange(key, e.target.value)} />
           </div>
         ))}
+        <div>
+          <label style={{ display: 'block', fontWeight: 600, marginBottom: '0.25rem' }}>Phone number</label>
+          <PhoneInput value={config.ADVISOR_PHONE} onChange={v => handleChange('ADVISOR_PHONE', v)} />
+        </div>
       </div>
 
       {/* Message Templates */}
