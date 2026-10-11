@@ -6,6 +6,7 @@ DevTools port: take a screenshot, click, type text, press a key. It is for the
 steps only a person can do — the Star Health login (user ID, OTP, security
 question) and scanning WhatsApp's QR code with a phone.
 """
+import asyncio
 import base64
 import itertools
 import json
@@ -62,8 +63,27 @@ async def click(port: int, fx: float, fy: float):
                ("Input.dispatchMouseEvent", {**press, "type": "mouseReleased"}))
 
 
+def _key_events(ch: str):
+    """keyDown/keyUp for one character, like a real keyboard press."""
+    if ch.isascii() and ch.isalnum():
+        code = f"Digit{ch}" if ch.isdigit() else f"Key{ch.upper()}"
+        vk = ord(ch.upper())
+    else:
+        code, vk = "", 0
+    base = {"key": ch, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+    return [("Input.dispatchKeyEvent", {**base, "type": "keyDown", "text": ch, "unmodifiedText": ch}),
+            ("Input.dispatchKeyEvent", {**base, "type": "keyUp"})]
+
+
 async def type_text(port: int, text: str):
-    await _cdp(port, ("Input.insertText", {"text": text}))
+    """
+    Type text one key at a time. Forms that react to each keystroke — like the
+    portal's OTP, six boxes that jump to the next box per digit — fill in
+    correctly; inserting the whole text at once only filled the first box.
+    """
+    for ch in text:
+        await _cdp(port, *_key_events(ch))
+        await asyncio.sleep(0.08)   # give the page time to move focus to the next box
 
 
 async def press_key(port: int, key: str):
