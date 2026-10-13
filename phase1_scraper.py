@@ -376,6 +376,10 @@ def _run_with_playwright(chrome_proc, df: pd.DataFrame):
             page = ctx.pages[0]
         else:
             page = ctx.new_page()
+        try:   # behave as if Chrome is in front, so the portal's menus work while the Mac is in use
+            page.context.new_cdp_session(page).send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        except Exception as e:
+            log(f"  ⚠️  Could not keep the page active in the background: {e}")
 
         log(f"Current URL: {page.url} | Title: {page.title()}")
 

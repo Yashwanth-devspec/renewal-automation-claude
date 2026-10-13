@@ -348,6 +348,16 @@ def _print_whatsapp_load_error():
     print("="*60 + "\n")
 
 
+def _keep_page_active(page):
+    """Make the page behave as if its window is in front, even when your dad is using
+    another window. Without this WhatsApp's 📎 menu closes as soon as Chrome isn't the
+    active app (that's what made 'Document' unclickable). Never raises."""
+    try:
+        page.context.new_cdp_session(page).send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+    except Exception as e:
+        log(f"  ⚠️  Could not keep the page active in the background: {e}")
+
+
 def _connect_with_retry(p, cdp_url: str, max_attempts: int = 3) -> tuple:
     """Connect to Chrome CDP with retries."""
     for attempt in range(1, max_attempts + 1):
@@ -363,6 +373,7 @@ def _connect_with_retry(p, cdp_url: str, max_attempts: int = 3) -> tuple:
                 page = ctx.pages[0]
             else:
                 page = ctx.new_page()
+            _keep_page_active(page)
 
             print(f"  ✅ Connected!")
             return browser, page
@@ -454,9 +465,6 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
                 raise Exception("WhatsApp UI not ready after extended wait")
 
         log("✅ WhatsApp Web ready.")
-        # Give Chrome keyboard focus now, so the first customer's paste lands
-        # first time (the very first paste after launch used to go nowhere)
-        subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'])
         time.sleep(3)  # let the chat list finish settling
 
         problem = _self_check(page)
@@ -686,33 +694,39 @@ def _clear_box(page, box):
         pass
 
 
+# Paste the way a browser does: a 'paste' event carrying the text. WhatsApp's
+# editor treats it exactly like Cmd+V (same line breaks and *bold*), but it needs
+# no keyboard, no clipboard and no window focus — so your dad can keep using the
+# Mac while it sends, and nothing he types can land in a customer's chat.
+_PASTE_JS = """([sel, text]) => {
+  const el = document.querySelector(sel);
+  if (!el) return false;
+  el.focus();
+  const dt = new DataTransfer();
+  dt.setData('text/plain', text);
+  el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true}));
+  return true;
+}"""
+
+
 def _paste_into(page, box_selector: str, message: str) -> bool:
     """
-    Paste the message into the box with Cmd+V (keeps WhatsApp's line breaks and
-    *bold* exactly as in the template) and confirm it actually landed there.
-
-    Never appends to an old draft, retries once if the paste went nowhere (the
-    first paste after Chrome opens can arrive before macOS has given Chrome
-    keyboard focus), and leaves the box empty if it still fails — so nothing
-    half-pasted can be sent later.
+    Paste the message into the box and confirm it actually landed there.
+    Never appends to an old draft, retries once, and leaves the box empty if it
+    still fails — so nothing half-pasted can be sent later.
     """
     box = page.locator(box_selector).first
     first_line = next((l for l in message.splitlines() if l.strip()), "").replace("*", "").strip()
     expected = first_line[:20]
     if not expected:
         return False
-    pyperclip.copy(message)
 
     for attempt in (1, 2):
         if _box_text(box):
             _clear_box(page, box)
         box.click(timeout=5000)
         time.sleep(0.3)
-        # Activate AFTER the click so the URL bar doesn't steal focus
-        subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'])
-        time.sleep(0.6 if attempt == 1 else 1.5)
-        box.click(timeout=5000)  # DOM focus back on the box after activation
-        pyautogui.hotkey("command", "v")
+        page.evaluate(_PASTE_JS, [box_selector, message])
 
         deadline = time.time() + 2.5
         while time.time() < deadline:
@@ -724,7 +738,6 @@ def _paste_into(page, box_selector: str, message: str) -> bool:
     if _box_text(box):
         _clear_box(page, box)
     return False
-
 
 def _record_sent(row):
     """
