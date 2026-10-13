@@ -32,12 +32,12 @@ with open(FAKE_SCRAPER, "w") as f:
     f.write(textwrap.dedent('''
         import csv, os, time
         time.sleep(1.5)
-        path = os.path.join(os.environ["DATA_DIR"], "renewals.csv")
+        path = os.environ.get("RENEWALS_CSV") or os.path.join(os.environ["DATA_DIR"], "renewals.csv")
         with open(path, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=["name", "policy_no", "expiry_date", "mobile", "notice_sent"])
             w.writeheader()
             for i in (1, 2):
-                w.writerow({"name": f"C{i}", "policy_no": f"P{i}", "expiry_date": "01-11-2026",
+                w.writerow({"name": f"C{i}", "policy_no": f"100000000000000{i}", "expiry_date": "01-11-2026",
                             "mobile": "9876543210", "notice_sent": "No"})
         print("Processing card #2", flush=True)
     '''))
@@ -321,6 +321,41 @@ class BackendRules(unittest.TestCase):
         self.assertIn("data/accounts.json", names)
         self.assertIn("data/advisors/dad/renewals.csv", names)
         self.assertFalse([n for n in names if "/profiles" in n], "browser sessions are left out")
+
+    # ── customer book ──
+    def test_book_run_fills_the_book_and_never_touches_the_send_list(self):
+        send_list = os.path.join(DATA, "advisors", "uncle", "renewals.csv")
+        with open(send_list, "w") as f:
+            f.write("name,policy_no,notice_sent\nPENDING,9000000000000001,No\n")
+        r = self.uncle.post("/api/run", json={**RUN, "mode": "book"}).json()
+        self.assertEqual(r["status"], "started", r)
+        wait_idle(self.uncle)
+        st = self.uncle.get("/api/status").json()
+        self.assertEqual(st["last_event"]["type"], "book_done", st["last_event"])
+        with open(send_list) as f:
+            self.assertIn("PENDING", f.read(), "the send list must be left alone")
+        book = self.uncle.get("/api/customers").json()
+        self.assertEqual(book["summary"]["policies"], 2)
+        self.assertEqual(book["customers"][0]["mobile"], "9876543210")
+        self.assertTrue(os.path.exists(os.path.join(DATA, "advisors", "uncle", "customers.db")),
+                        "each advisor's book is a separate file in their own folder")
+
+    def test_premium_report_upload(self):
+        report = ("policy_number,previous_policy_number,policy_category,proposer_name,premium,policy_to_date\n"
+                  "2000000000000001,,FRESH,NEW CUSTOMER,26631,06/10/2027\n")
+        r = self.dad.post("/api/customers/report", files={"file": ("premium_report.csv", report, "text/csv")})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["added"], 1)
+        bad = self.dad.post("/api/customers/report", files={"file": ("photo.png", b"x", "image/png")})
+        self.assertEqual(bad.status_code, 400)
+        self.assertFalse([f for f in os.listdir(os.path.join(DATA, "advisors", "dad")) if f.startswith(".report_upload")],
+                         "the uploaded file isn't kept")
+        card = self.dad.get("/api/customers?q=new customer").json()["customers"][0]
+        self.assertEqual(card["key"], "policy:2000000000000001")
+        self.assertEqual(self.dad.post("/api/customers/policy/2000000000000001/mobile",
+                                       json={"mobile": "90000 00009"}).status_code, 200)
+        self.assertEqual(self.dad.get("/api/customers/9000000009").json()["names"], ["New Customer"])
+
 
 
 if __name__ == "__main__":

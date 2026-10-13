@@ -12,7 +12,7 @@
 # Only if you are certain a match is harmless:  git commit --no-verify
 
 set -u
-ALLOWED_NUMBERS='9876543210|9999999999'
+ALLOWED_NUMBERS='9876543210|9999999999|[6-9]000000[0-9]{3}'   # examples, and 9000000xxx test numbers
 ALLOWED_EMAILS='@example\.(com|org)|noreply@|@users\.noreply\.github\.com|^git@(github|gitlab)\.com'
 
 fail=0

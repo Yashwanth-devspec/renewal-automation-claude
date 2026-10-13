@@ -1,0 +1,409 @@
+"""
+customers.py — one advisor's customer book: a small SQLite database in their own folder.
+
+Two sources, merged by POLICY NUMBER:
+  • renewal scrapes  → the people: mobile, date of birth, plan, cover, premium,
+                       due date, renewal-notice PDF
+  • premium report   → the history: when a policy renews it gets a NEW policy
+                       number whose previous_policy_number is the old one. The
+                       new policy inherits the old one's mobile and date of birth,
+                       and the old one is marked renewed.
+Endorsement rows of the report (changes to a policy, often ₹0) are kept as notes
+on the policy — never as extra policies or extra premium.
+
+Customers are grouped by MOBILE NUMBER (that's how WhatsApp knows them too).
+Same number + different names = family members: shown together, never merged
+into one person. A number that looks wrong (the advisor's own, or many unrelated
+surnames) is flagged for the advisor to check.
+"""
+import os
+import re
+import sqlite3
+from datetime import date, datetime
+
+import pandas as pd
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS policies (
+    policy_no          TEXT PRIMARY KEY,
+    previous_policy_no TEXT DEFAULT '',
+    renewed_by         TEXT DEFAULT '',   -- next term's policy number, once it renewed
+    product            TEXT DEFAULT '',
+    proposer_name      TEXT DEFAULT '',
+    category           TEXT DEFAULT '',   -- FRESH / SAME BRANCH RENEWAL …
+    premium            TEXT DEFAULT '',
+    sum_insured        TEXT DEFAULT '',
+    issue_date         TEXT DEFAULT '',   -- dates as YYYY-MM-DD
+    from_date          TEXT DEFAULT '',
+    to_date            TEXT DEFAULT '',   -- the due (expiry) date
+    grace_expiry       TEXT DEFAULT '',
+    payment_term       TEXT DEFAULT '',
+    payment_mode       TEXT DEFAULT '',
+    claims_paid        TEXT DEFAULT '',
+    mobile             TEXT DEFAULT '',   -- 10 digits
+    mobile_source      TEXT DEFAULT '',   -- portal | manual | renewal (carried from last year)
+    dob                TEXT DEFAULT '',   -- DD/MM/YYYY, policyholder (adult 1)
+    pdf_path           TEXT DEFAULT '',
+    sources            TEXT DEFAULT '',   -- scrape, report
+    first_seen         TEXT DEFAULT '',
+    updated_at         TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS policies_mobile ON policies(mobile);
+CREATE INDEX IF NOT EXISTS policies_previous ON policies(previous_policy_no);
+CREATE TABLE IF NOT EXISTS endorsements (
+    policy_no      TEXT NOT NULL,
+    endorsement_no TEXT DEFAULT '',
+    type           TEXT DEFAULT '',
+    date           TEXT DEFAULT '',
+    premium        TEXT DEFAULT '',
+    PRIMARY KEY (policy_no, endorsement_no, type, date)
+);
+"""
+
+FIELDS = ("previous_policy_no", "product", "proposer_name", "category", "premium", "sum_insured", "issue_date",
+          "from_date", "to_date", "grace_expiry", "payment_term", "payment_mode", "claims_paid", "dob", "pdf_path")
+MOBILE_RANK = {"": 0, "renewal": 1, "manual": 2, "portal": 3}   # which source of a mobile number wins
+EMPTY = {"", "nan", "none", "null", "na", "n/a", "-", "nat"}
+DUE_SOON_DAYS = 30
+
+
+def connect(path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+# ── value cleaning ───────────────────────────────────────────────────────────
+def clean(value) -> str:
+    s = "" if value is None else str(value).strip()
+    return "" if s.lower() in EMPTY else s
+
+
+def ten_digits(value) -> str:
+    digits = re.sub(r"\D", "", clean(value))
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    return digits if len(digits) == 10 and digits[0] in "6789" else ""
+
+
+def amount(value) -> str:
+    """'₹25,671.00' / '25671' / 25671.0 → '25671'; '' for empty or 0."""
+    s = re.sub(r"[₹,\s]", "", clean(value))
+    try:
+        n = int(float(s))
+    except ValueError:
+        return ""
+    return str(n) if n > 0 else ""
+
+
+def iso_date(value) -> str:
+    """Report / portal dates ('10/10/2026', '10-10-2026', '2026-10-10 00:00:00', '10-Oct-2026') → '2026-10-10'."""
+    s = clean(value)
+    if not s:
+        return ""
+    s = s.split(" ")[0] if re.match(r"^\d{4}-\d{2}-\d{2}[ T]", s) else s
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d-%b-%Y", "%d/%b/%Y", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    return ""
+
+
+def policy_number(value) -> str:
+    """Policy numbers are long digit strings; Excel sometimes turns them into '1.28e+15' or '…0.0'."""
+    s = clean(value)
+    if re.fullmatch(r"\d+\.0", s):
+        s = s[:-2]
+    return s if re.fullmatch(r"[0-9A-Za-z/\-]{6,30}", s) else ""
+
+
+def name_key(name: str) -> str:
+    """For telling family members apart: 'MR. RAVI KUMAR .' → 'RAVI KUMAR'."""
+    s = re.sub(r"^(MR|MRS|MS|MISS|DR|SMT|SHRI|SRI)\.?\s+", "", clean(name).upper())
+    return re.sub(r"[^A-Z ]", "", s).strip()
+
+
+# ── writing ──────────────────────────────────────────────────────────────────
+def _upsert(conn, policy_no: str, values: dict, source: str, mobile: str = "", mobile_source: str = "") -> bool:
+    """Insert or update one policy. Only non-empty values overwrite; a mobile
+    number is replaced only by a better source. Returns True if it was new."""
+    now = datetime.now().isoformat(timespec="seconds")
+    row = conn.execute("SELECT * FROM policies WHERE policy_no=?", (policy_no,)).fetchone()
+    values = {k: v for k, v in values.items() if k in FIELDS and v}
+    if row is None:
+        conn.execute(
+            f"INSERT INTO policies (policy_no, {', '.join(values) + ', ' if values else ''}mobile, mobile_source, "
+            f"sources, first_seen, updated_at) VALUES (?{', ?' * len(values)}, ?, ?, ?, ?, ?)",
+            (policy_no, *values.values(), mobile, mobile_source if mobile else "", source, now, now))
+        return True
+    sources = ",".join(sorted(set(filter(None, (row["sources"] or "").split(","))) | {source}))
+    updates = {**values, "sources": sources, "updated_at": now}
+    if mobile and MOBILE_RANK.get(mobile_source, 0) >= MOBILE_RANK.get(row["mobile_source"], 0):
+        updates.update(mobile=mobile, mobile_source=mobile_source)
+    conn.execute(f"UPDATE policies SET {', '.join(k + '=?' for k in updates)} WHERE policy_no=?",
+                 (*updates.values(), policy_no))
+    return False
+
+
+def link_renewals(conn) -> dict:
+    """Follow previous_policy_no: mark old terms renewed and carry the mobile number
+    and date of birth forward to the new term (repeated, so a 3-year chain works)."""
+    linked = carried = 0
+    for _ in range(10):
+        changed = 0
+        for new in conn.execute("SELECT * FROM policies WHERE previous_policy_no != ''").fetchall():
+            old = conn.execute("SELECT * FROM policies WHERE policy_no=?", (new["previous_policy_no"],)).fetchone()
+            if old is None:
+                continue
+            if old["renewed_by"] != new["policy_no"]:
+                conn.execute("UPDATE policies SET renewed_by=? WHERE policy_no=?", (new["policy_no"], old["policy_no"]))
+                linked += 1
+                changed += 1
+            if old["mobile"] and not new["mobile"]:
+                conn.execute("UPDATE policies SET mobile=?, mobile_source='renewal' WHERE policy_no=?",
+                             (old["mobile"], new["policy_no"]))
+                carried += 1
+                changed += 1
+            if old["dob"] and not new["dob"]:
+                conn.execute("UPDATE policies SET dob=? WHERE policy_no=?", (old["dob"], new["policy_no"]))
+                changed += 1
+        if not changed:
+            break
+    return {"renewals_linked": linked, "mobiles_carried": carried}
+
+
+def ingest_scrape(conn, csv_path: str) -> dict:
+    """Save every customer from a renewal scrape (renewals.csv format) into the book."""
+    try:
+        df = pd.read_csv(csv_path, dtype=str).fillna("")
+    except (FileNotFoundError, pd.errors.EmptyDataError):
+        return {"read": 0, "added": 0, "updated": 0}
+    added = updated = 0
+    with conn:
+        for r in df.to_dict("records"):
+            pno = policy_number(r.get("policy_no"))
+            if not pno:
+                continue
+            values = {
+                "proposer_name": re.sub(r"[\s\-–,.]+$", "", clean(r.get("name"))),
+                "product": clean(r.get("product_type")),
+                "premium": amount(r.get("premium")),
+                "sum_insured": amount(r.get("sum_insured")),
+                "to_date": iso_date(r.get("expiry_date")),
+                "grace_expiry": iso_date(r.get("grace_expiry")),
+                "dob": clean(r.get("dob")),
+                "pdf_path": clean(r.get("pdf_path")),
+            }
+            if _upsert(conn, pno, values, "scrape", ten_digits(r.get("mobile")), "portal"):
+                added += 1
+            else:
+                updated += 1
+        links = link_renewals(conn)
+    return {"read": len(df), "added": added, "updated": updated, **links}
+
+
+REPORT_COLUMNS = {
+    "policy_number": "policy_no", "previous_policy_number": "previous_policy_no", "product": "product",
+    "proposer_name": "proposer_name", "policy_category": "category", "premium": "premium",
+    "sum_insured": "sum_insured", "policy_issue_date": "issue_date", "policy_from_date": "from_date",
+    "policy_to_date": "to_date", "payment_term": "payment_term", "payment_mode": "payment_mode",
+    "claims_paid": "claims_paid",
+}
+
+
+def read_report(path: str) -> pd.DataFrame:
+    """The portal's premium/policy report as downloaded (.xlsx, .xls or .csv); headings normalised."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".xlsx", ".xlsm"):
+        df = pd.read_excel(path, dtype=str, engine="openpyxl")
+    elif ext == ".xls":
+        df = pd.read_excel(path, dtype=str, engine="xlrd")
+    else:
+        df = pd.read_csv(path, dtype=str, encoding_errors="replace")
+    df.columns = [re.sub(r"[^a-z0-9]+", "_", str(c).strip().lower()).strip("_") for c in df.columns]
+    return df.fillna("")
+
+
+def ingest_report(conn, path: str) -> dict:
+    """Add the portal's premium report: policies (deduplicated by policy number),
+    endorsements as notes, and renewal links via previous_policy_number."""
+    df = read_report(path)
+    if "policy_number" not in df.columns:
+        raise ValueError("This doesn't look like the premium report — there's no policy_number column.")
+    is_endorsement = df.get("endorsement_type", pd.Series([""] * len(df))).map(clean).astype(bool) | \
+        df.get("endorsement_policy_no", pd.Series([""] * len(df))).map(clean).astype(bool)
+    endorsements = df[is_endorsement]
+    policies = df[~is_endorsement].copy()
+    policies["_premium"] = policies["premium"].map(lambda v: int(amount(v) or 0)) if "premium" in policies else 0
+    # the same policy can appear more than once — keep the row with the real premium
+    policies = policies.sort_values("_premium", ascending=False).drop_duplicates("policy_number")
+
+    added = updated = skipped = notes = 0
+    with conn:
+        for r in policies.to_dict("records"):
+            pno = policy_number(r.get("policy_number"))
+            if not pno:
+                skipped += 1
+                continue
+            values = {}
+            for col, field in REPORT_COLUMNS.items():
+                if col == "policy_number" or col not in r:
+                    continue
+                v = r[col]
+                if field.endswith("_date"):
+                    v = iso_date(v)
+                elif field in ("premium", "sum_insured", "claims_paid"):
+                    v = amount(v)
+                elif field == "previous_policy_no":
+                    v = policy_number(v)
+                else:
+                    v = clean(v)
+                values[field] = v
+            if _upsert(conn, pno, values, "report"):
+                added += 1
+            else:
+                updated += 1
+        for r in endorsements.to_dict("records"):
+            pno = policy_number(r.get("policy_number"))
+            if not pno:
+                continue
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO endorsements (policy_no, endorsement_no, type, date, premium) VALUES (?, ?, ?, ?, ?)",
+                (pno, clean(r.get("endorsement_policy_no")), clean(r.get("endorsement_type")),
+                 iso_date(r.get("endorsement_date")), amount(r.get("premium"))))
+            notes += cur.rowcount
+        links = link_renewals(conn)
+    return {"rows": len(df), "added": added, "updated": updated, "endorsements": notes, "skipped": skipped, **links}
+
+
+def set_mobile(conn, policy_no: str, mobile: str) -> bool:
+    """The advisor types a number for a policy that has none (e.g. a brand-new FRESH policy)."""
+    digits = ten_digits(mobile)
+    if not digits:
+        raise ValueError("Enter a 10-digit mobile number")
+    with conn:
+        cur = conn.execute("UPDATE policies SET mobile=?, mobile_source='manual', updated_at=? WHERE policy_no=?",
+                           (digits, datetime.now().isoformat(timespec="seconds"), policy_no))
+        link_renewals(conn)
+    return cur.rowcount == 1
+
+
+# ── reading ──────────────────────────────────────────────────────────────────
+def status(p, today: date = None) -> dict:
+    """Plain-language state of one policy term."""
+    today = today or date.today()
+    if p["renewed_by"]:
+        return {"key": "renewed", "label": f"Renewed → {p['renewed_by']}"}
+    if not p["to_date"]:
+        return {"key": "unknown", "label": "Due date unknown"}
+    days = (date.fromisoformat(p["to_date"]) - today).days
+    if days > DUE_SOON_DAYS:
+        return {"key": "active", "label": "Active", "days": days}
+    if days > 1:
+        return {"key": "due", "label": f"Due in {days} days", "days": days}
+    if days in (0, 1):
+        return {"key": "due", "label": "Due today" if days == 0 else "Due tomorrow", "days": days}
+    return {"key": "expired", "label": f"Expired {-days} day{'s' if days < -1 else ''} ago — no renewal seen yet",
+            "days": days}
+
+
+def _policy_view(p, today) -> dict:
+    return {**dict(p), "status": status(p, today)}
+
+
+def _flags(mobile: str, names: list, advisor_phone: str) -> list:
+    flags = []
+    if mobile and mobile == ten_digits(advisor_phone):
+        flags.append("This is the advisor's own number — customers can't be reached on it")
+    surnames = {n.split()[-1] for n in names if n}
+    if len(surnames) >= 3:
+        flags.append("Many different names on one number — check it's the customer's own")
+    return flags
+
+
+def customers(conn, query: str = "", advisor_phone: str = "", limit: int = 300) -> list:
+    """One card per mobile number (a policy without a number gets its own card), current policies only."""
+    today = date.today()
+    q = clean(query)
+    rows = conn.execute("SELECT * FROM policies WHERE renewed_by = '' ORDER BY to_date").fetchall()
+    if q:
+        digits = re.sub(r"\D", "", q)
+        ql = q.lower()
+        hit_policies = {r["policy_no"] for r in conn.execute(
+            "SELECT policy_no FROM policies WHERE policy_no LIKE ? OR previous_policy_no LIKE ?",
+            (f"%{q}%", f"%{q}%")).fetchall()} if digits else set()
+        rows = [r for r in rows if ql in (r["proposer_name"] or "").lower()
+                or (len(digits) >= 4 and digits in (r["mobile"] or ""))
+                or r["policy_no"] in hit_policies or (digits and digits in r["policy_no"])]
+    groups = {}
+    for r in rows:
+        key = r["mobile"] or f"policy:{r['policy_no']}"
+        groups.setdefault(key, []).append(r)
+    cards = []
+    for key, pols in groups.items():
+        mobile = "" if key.startswith("policy:") else key
+        names = list(dict.fromkeys(name_key(p["proposer_name"]) for p in pols if p["proposer_name"]))
+        views = [_policy_view(p, today) for p in pols]
+        upcoming = [v for v in views if v["to_date"]]
+        nxt = min(upcoming, key=lambda v: v["to_date"]) if upcoming else None
+        cards.append({"mobile": mobile, "names": [n.title() for n in names], "policies": len(pols),
+                      "next_due": nxt["to_date"] if nxt else "", "next_status": nxt["status"] if nxt else None,
+                      "key": key, "flags": _flags(mobile, names, advisor_phone)})
+    cards.sort(key=lambda c: (c["next_due"] or "9999", c["mobile"] or "z"))
+    return cards[:limit]
+
+
+def customer(conn, key: str, advisor_phone: str = "") -> dict:
+    """Everything about one customer card: its current policies, each with its earlier terms and endorsements."""
+    today = date.today()
+    if key.startswith("policy:"):
+        current = conn.execute("SELECT * FROM policies WHERE policy_no=?", (key[7:],)).fetchall()
+        mobile = ""
+    else:
+        mobile = ten_digits(key)
+        current = conn.execute("SELECT * FROM policies WHERE mobile=? AND renewed_by='' ORDER BY to_date",
+                               (mobile,)).fetchall()
+    out = []
+    for p in current:
+        history, prev = [], p["previous_policy_no"]
+        for _ in range(10):
+            if not prev:
+                break
+            old = conn.execute("SELECT * FROM policies WHERE policy_no=?", (prev,)).fetchone()
+            if old is None:
+                history.append({"policy_no": prev, "known": False})
+                break
+            history.append({**_policy_view(old, today), "known": True})
+            prev = old["previous_policy_no"]
+        notes = [dict(e) for e in conn.execute("SELECT * FROM endorsements WHERE policy_no=? ORDER BY date",
+                                               (p["policy_no"],))]
+        out.append({**_policy_view(p, today), "history": history, "endorsements": notes})
+    names = list(dict.fromkeys(name_key(p["proposer_name"]) for p in current if p["proposer_name"]))
+    return {"mobile": mobile, "names": [n.title() for n in names], "policies": out,
+            "flags": _flags(mobile, names, advisor_phone)}
+
+
+def summary(conn) -> dict:
+    today = date.today().isoformat()
+    soon = date.fromordinal(date.today().toordinal() + DUE_SOON_DAYS).isoformat()
+    month_ago = date.fromordinal(date.today().toordinal() - 30).isoformat()
+    one = lambda sql, *a: conn.execute(sql, a).fetchone()[0]   # noqa: E731
+    return {
+        "customers": one("SELECT COUNT(DISTINCT mobile) FROM policies WHERE renewed_by='' AND mobile!=''"),
+        "policies": one("SELECT COUNT(*) FROM policies WHERE renewed_by=''"),
+        "due_30_days": one("SELECT COUNT(*) FROM policies WHERE renewed_by='' AND to_date BETWEEN ? AND ?", today, soon),
+        "renewed_30_days": one("SELECT COUNT(*) FROM policies p WHERE previous_policy_no!='' AND issue_date>=? "
+                               "AND EXISTS (SELECT 1 FROM policies o WHERE o.policy_no=p.previous_policy_no)", month_ago),
+        "no_mobile": one("SELECT COUNT(*) FROM policies WHERE renewed_by='' AND mobile=''"),
+        "last_update": one("SELECT MAX(updated_at) FROM policies") or "",
+    }
+
+
+def policies_for_mobile(conn, mobile: str) -> list:
+    """For the WhatsApp bot later: the current policies registered to this number."""
+    today = date.today()
+    return [_policy_view(p, today) for p in conn.execute(
+        "SELECT * FROM policies WHERE mobile=? AND renewed_by='' ORDER BY to_date", (ten_digits(mobile),))]

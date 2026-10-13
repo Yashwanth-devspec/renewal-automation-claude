@@ -18,7 +18,8 @@ from sites import PORTAL_URL as STARHEALTH_URL  # noqa: E402  (kept for older im
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(BASE_DIR, "data"))
 DOWNLOADS_DIR = os.path.join(DATA_DIR, "downloads")       # renewal PDFs, one folder per month
-CSV_PATH = os.path.join(DATA_DIR, "renewals.csv")         # the current list
+# the current list — a "book" scrape (customer book only) writes its own file so the send list is never wiped
+CSV_PATH = os.environ.get("RENEWALS_CSV") or os.path.join(DATA_DIR, "renewals.csv")
 HISTORY_PATH = os.path.join(DATA_DIR, "sent_history.csv") # every real WhatsApp send
 STOP_FLAG = os.path.join(DATA_DIR, ".stop_requested")
 PROFILES_DIR = os.path.join(DATA_DIR, "profiles")         # portal/ and whatsapp/ Chrome sessions

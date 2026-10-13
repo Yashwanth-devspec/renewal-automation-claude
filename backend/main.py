@@ -26,7 +26,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 from typing import List
-from fastapi import FastAPI, Request, HTTPException, Response, Depends
+from fastapi import FastAPI, Request, HTTPException, Response, Depends, UploadFile, File
 from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -40,6 +40,7 @@ import auth                        # noqa: E402  session cookie
 import screen                      # noqa: E402  remote screen (portal OTP, WhatsApp QR)
 import sites                       # noqa: E402  everything specific to the two websites
 import backup                      # noqa: E402  encrypted backups of DATA_DIR
+import customers                   # noqa: E402  the customer book (policies, renewals, mobiles)
 
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
@@ -83,6 +84,8 @@ class Workspace:
         self.connections_path = os.path.join(self.dir, "connections.json")
         self.health_path = os.path.join(self.dir, "health.json")
         self.snapshot_dir = os.path.join(self.dir, "snapshots")
+        self.book_db = os.path.join(self.dir, "customers.db")        # the customer book
+        self.book_csv = os.path.join(self.dir, "book_scrape.csv")    # a "book" scrape's own list
         self.checking = False                # the daily health check is running (runs wait for it)
         # live run state — the single source of truth for this advisor's dashboard
         self.running = False
@@ -1037,15 +1040,37 @@ def check_dates(req: RunRequest):
     if (end - start).days > 92:
         raise HTTPException(status_code=400, detail="That's more than 3 months of renewals at once — pick a shorter range")
 
+def save_to_book(ws: Workspace, csv_path: str) -> dict:
+    """Every scrape also updates the customer book. Never fails a run."""
+    try:
+        conn = customers.connect(ws.book_db)
+        try:
+            result = customers.ingest_scrape(conn, csv_path)
+        finally:
+            conn.close()
+        if result["read"]:
+            log_append(ws, f"📇 Customer book: {result['added']} new, {result['updated']} updated"
+                           + (f", {result['renewals_linked']} renewal(s) linked" if result.get("renewals_linked") else ""), "ok")
+        return result
+    except Exception as e:
+        log_append(ws, f"⚠  Couldn't update the customer book: {e}", "warn")
+        return {"read": 0, "added": 0, "updated": 0}
+
+
 @app.post("/api/run")
 def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
-    if req.mode not in ("notice", "reminder", "grace"):
+    if req.mode not in ("notice", "reminder", "grace", "book"):
         raise HTTPException(status_code=400, detail="Unknown mode")
     check_dates(req)
     if not try_begin(ws, "scrape", req.mode):
         return {"status": "error", "message": "The daily check is running — try again in a minute." if ws.checking else "Already running"}
     env = ws.script_env(RENEWAL_MODE=req.mode, RENEWAL_FROM=req.from_date, RENEWAL_TO=req.to_date)
-    if req.mode == "grace":
+    if req.mode == "book":
+        # its own list file, so the send list (renewals.csv) is never touched
+        env = ws.script_env(RENEWAL_MODE="book", RENEWAL_FROM=req.from_date, RENEWAL_TO=req.to_date,
+                            RENEWALS_CSV=ws.book_csv)
+        log_append(ws, f"=== Update customer book: {req.from_date} → {req.to_date} (nothing is sent) ===")
+    elif req.mode == "grace":
         log_append(ws, "=== Grace Period scrape (whole Grace tab) ===")
     else:
         label = "Send Renewal Notices" if req.mode == "notice" else "Send Reminders"
@@ -1054,6 +1079,23 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
     def worker():
         log_append(ws, "▶ Phase 1: Scraping Star Health portal…")
         p1_ok = run_script(ws, PHASE1_SCRIPT, env)
+        if req.mode == "book":
+            book = save_to_book(ws, ws.book_csv)
+            if ws.stop_requested:
+                log_append(ws, "🛑 Stopped — customers read so far are saved in the book.", "err")
+                finish(ws, "stopped", f"Stopped — {book['read']} customer(s) read so far are saved in the book.")
+            elif book["read"] or p1_ok:
+                msg = (f"Customer book updated — {book['read']} customer(s) read: "
+                       f"{book['added']} new, {book['updated']} updated.")
+                log_append(ws, "✅ " + msg, "ok")
+                finish(ws, "book_done", msg, count=book["read"])
+            else:
+                msg = f"Updating the customer book failed: {ws.last_error}" if ws.last_error else \
+                      "Updating the customer book failed — see the log."
+                log_append(ws, "❌ " + msg, "err")
+                finish(ws, "failed", msg)
+            return
+        save_to_book(ws, ws.csv)       # every notice / reminder / grace scrape feeds the book too
         if ws.stop_requested:
             log_append(ws, "🛑 Scrape stopped by user.", "err")
             finish(ws, "stopped", "Scrape stopped — customers scraped so far are kept.")
@@ -1083,6 +1125,84 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
 
     threading.Thread(target=worker, daemon=True).start()
     return {"status": "started"}
+
+
+# ── Customer book ────────────────────────────────────────────────────────────
+def book_conn(ws: Workspace):
+    return customers.connect(ws.book_db)
+
+
+@app.get("/api/customers")
+def list_customers(q: str = "", ws: Workspace = Depends(workspace_for)):
+    conn = book_conn(ws)
+    try:
+        return {"summary": customers.summary(conn),
+                "customers": customers.customers(conn, q, settings(ws)["ADVISOR_PHONE"])}
+    finally:
+        conn.close()
+
+
+@app.get("/api/customers/{key}")
+def get_customer(key: str, ws: Workspace = Depends(workspace_for)):
+    conn = book_conn(ws)
+    try:
+        c = customers.customer(conn, key, settings(ws)["ADVISOR_PHONE"])
+    finally:
+        conn.close()
+    if not c["policies"]:
+        raise HTTPException(status_code=404, detail="No such customer")
+    return c
+
+
+class MobileRequest(BaseModel):
+    mobile: str
+
+@app.post("/api/customers/policy/{policy_no}/mobile")
+def set_policy_mobile(policy_no: str, req: MobileRequest, ws: Workspace = Depends(workspace_for)):
+    conn = book_conn(ws)
+    try:
+        if not customers.set_mobile(conn, policy_no, req.mobile):
+            raise HTTPException(status_code=404, detail="No such policy")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    return {"status": "ok"}
+
+
+REPORT_MAX_BYTES = 20 * 1024 * 1024
+
+@app.post("/api/customers/report")
+async def upload_report(file: UploadFile = File(...), ws: Workspace = Depends(workspace_for)):
+    """The portal's premium report (.xlsx / .xls / .csv) → policies, endorsements and renewal links.
+    The uploaded file is deleted once it's read — the book keeps what's needed."""
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in (".xlsx", ".xlsm", ".xls", ".csv"):
+        raise HTTPException(status_code=400, detail="Upload the report as it was downloaded: .xlsx, .xls or .csv")
+    data = await file.read(REPORT_MAX_BYTES + 1)
+    if len(data) > REPORT_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="That file is over 20 MB — download a shorter date range")
+    tmp = os.path.join(ws.dir, f".report_upload{ext}")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    def ingest():   # SQLite: open, use and close the connection in the same thread
+        conn = book_conn(ws)
+        try:
+            return customers.ingest_report(conn, tmp)
+        finally:
+            conn.close()
+    try:
+        result = await asyncio.to_thread(ingest)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Couldn't read that file: {e}"[:300])
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    log_append(ws, f"📇 Premium report: {result['added']} new, {result['updated']} updated policies, "
+                   f"{result['renewals_linked']} renewal(s) linked, {result['endorsements']} endorsement(s)", "ok")
+    return {"status": "ok", **result}
 
 
 class ConfirmSendRequest(BaseModel):

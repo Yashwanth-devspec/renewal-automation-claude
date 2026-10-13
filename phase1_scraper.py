@@ -16,6 +16,9 @@ Modes (set via RENEWAL_MODE env var, defaults to "notice"):
                 who genuinely still need one.
     grace     → Grace tab scrape: card data + grace expiry + mobile, whole tab
                 (date range ignored), no PDF, no WhatsApp.
+    book      → customer book: everything a notice scrape reads (mobile, PDF,
+                date of birth) but nothing is marked to send — the backend saves
+                it into the customer book (RENEWALS_CSV points at its own file).
 """
 
 import os
@@ -57,7 +60,7 @@ signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 #            (grace tab ••• menu does not expose View Insured Details for lapsed policies)
 RENEWAL_MODE  = os.environ.get("RENEWAL_MODE", "notice").strip().lower()
 SKIP_DOWNLOAD = (RENEWAL_MODE in ("reminder", "grace"))  # no PDF in reminder or grace
-SKIP_DOB      = (RENEWAL_MODE in ("reminder", "grace"))  # DOB only scraped in notice mode
+SKIP_DOB      = (RENEWAL_MODE in ("reminder", "grace"))  # DOB only in notice / book mode
 IS_GRACE      = (RENEWAL_MODE == "grace")
 
 
@@ -466,7 +469,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
             # "No" = this mode still has to send it; "" = not applicable to this run
             card_data["notice_sent"]   = "No" if RENEWAL_MODE == "notice" else ""
             card_data["reminder_sent"] = "No" if RENEWAL_MODE == "reminder" else ""
-            card_data["send_whatsapp"] = "" if IS_GRACE else "Yes"
+            card_data["send_whatsapp"] = "" if IS_GRACE or RENEWAL_MODE == "book" else "Yes"
 
             card_data["scraped_at"] = datetime.now().isoformat(timespec="seconds")
             df = upsert_row(df, card_data)
