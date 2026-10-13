@@ -91,7 +91,7 @@ def check_portal(p) -> dict:
             chrome.save_snapshot(page, "health portal error")
         return {"status": "broken", "message": f"Check failed: {e}"[:300]}
     finally:
-        proc.terminate()
+        chrome.stop("portal")      # properly, so the portal login is kept
 
 
 def check_whatsapp(p) -> dict:
@@ -126,7 +126,7 @@ def check_whatsapp(p) -> dict:
             chrome.save_snapshot(page, "health whatsapp error")
         return {"status": "broken", "message": f"Check failed: {e}"[:300]}
     finally:
-        proc.terminate()
+        chrome.stop("whatsapp")    # properly, so WhatsApp stays linked
 
 
 def main():

@@ -419,7 +419,7 @@ def ten_digits(number: str, field: str) -> str:
     return digits
 
 
-TEMPLATE_FIELDS = ("name", "policy_no", "expiry_date", "premium", "product_type", "sum_insured",
+TEMPLATE_FIELDS = ("name", "policy_no", "expiry_date", "due_date", "due_in", "premium", "product_type", "sum_insured",
                    "advisor_name", "advisor_title", "advisor_company", "advisor_phone")
 CAPTION_LIMIT = 1024   # WhatsApp's limit for a document caption (the renewal notice message)
 
@@ -897,6 +897,8 @@ def pending_note(ws: Workspace, row: dict, mode: str):
         return "Excluded earlier", False
     if st.startswith("Not on WhatsApp"):
         return "Not on WhatsApp last time", False
+    if st.startswith("Unconfirmed"):
+        return "Not confirmed last time — check WhatsApp before ticking", False
     if st.startswith("Failed"):
         return "Failed last time — will retry", True
     return "", True

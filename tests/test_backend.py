@@ -206,6 +206,16 @@ class BackendRules(unittest.TestCase):
         self.assertIn("customer_name", r["errors"][0])
         self.assertEqual(self.cfg(REMINDER_MESSAGE="Offer {50% off}")["status"], "error")
 
+    def test_new_message_fields_are_accepted(self):
+        r = self.cfg(WHATSAPP_MESSAGE="🔔 *RENEWAL DUE {due_in}* · {name}, due {due_date}")
+        self.assertEqual(r["status"], "ok", r)
+
+    def test_unconfirmed_send_is_not_re_ticked(self):
+        note, ticked = main.pending_note(main.get_workspace("dad"), {"mobile": "9876543210", "pdf_path": "",
+            "send_status": "Unconfirmed: still pending"}, "reminder")
+        self.assertFalse(ticked)
+        self.assertIn("Not confirmed", note)
+
     def test_notice_must_fit_a_whatsapp_caption(self):
         r = self.cfg(WHATSAPP_MESSAGE="Hi {name} " + "x" * 1100)
         self.assertIn("too long", r["errors"][0])

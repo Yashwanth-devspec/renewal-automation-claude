@@ -22,12 +22,13 @@ const EMPTY: Config = {
   ADVISOR_PHONE: '', WHATSAPP_MESSAGE: '', REMINDER_MESSAGE: '',
 }
 
-const PLACEHOLDERS = ['name', 'expiry_date', 'premium', 'sum_insured', 'product_type', 'policy_no',
+const PLACEHOLDERS = ['name', 'due_in', 'due_date', 'expiry_date', 'premium', 'sum_insured', 'product_type', 'policy_no',
                       'advisor_name', 'advisor_title', 'advisor_company', 'advisor_phone']
 
 // A sample customer, to preview what the message will look like
-const SAMPLE = { name: 'RAVI KUMAR', expiry_date: '05-11-2026', premium: '17,755', sum_insured: '5,00,000',
-                 product_type: 'STAR COMPREHENSIVE', policy_no: '1099111709119575' }
+// (names are sent in normal case; {due_in} is counted on the day the message is sent)
+const SAMPLE = { name: 'Ravi Kumar', due_in: 'in 6 days', due_date: 'Thu, 05 Nov 2026', expiry_date: '05-11-2026',
+                 premium: '17,755', sum_insured: '5,00,000', product_type: 'STAR COMPREHENSIVE', policy_no: '1099111709119575' }
 
 const phoneShown = (d: string) => (d.length === 10 ? `+91 ${d.slice(0, 5)} ${d.slice(5)}` : '')
 
@@ -39,12 +40,20 @@ function preview(template: string, c: Config) {
   return template.replace(/\{(\w+)\}/g, (m, k) => (k in values ? values[k] : m))
 }
 
-// WhatsApp-style formatting for the preview: *bold*
+// WhatsApp-style formatting for the preview: *bold*, _italic_, and "> " highlighted lines
+function inline(line: string, key: string) {
+  return line.split(/(\*[^*\n]+\*|_[^_\n]+_)/g).map((part, i) =>
+    /^\*[^*\n]+\*$/.test(part) ? <strong key={`${key}-${i}`}>{part.slice(1, -1)}</strong>
+      : /^_[^_\n]+_$/.test(part) ? <em key={`${key}-${i}`}>{part.slice(1, -1)}</em>
+      : <span key={`${key}-${i}`}>{part}</span>)
+}
+
 function WhatsAppText({ text }: { text: string }) {
   return (
     <>
-      {text.split(/(\*[^*\n]+\*)/g).map((part, i) =>
-        /^\*[^*\n]+\*$/.test(part) ? <strong key={i}>{part.slice(1, -1)}</strong> : <span key={i}>{part}</span>)}
+      {text.split('\n').map((line, i) => line.startsWith('> ')
+        ? <span key={i} style={{ display: 'block', borderLeft: '3px solid #25d36688', paddingLeft: 8 }}>{inline(line.slice(2), String(i))}</span>
+        : <span key={i}>{inline(line, String(i))}{'\n'}</span>)}
     </>
   )
 }

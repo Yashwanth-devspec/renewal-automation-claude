@@ -270,6 +270,10 @@ def _run_with_playwright(chrome_proc, df: pd.DataFrame):
             page = ctx.pages[0]
         else:
             page = ctx.new_page()
+        try:   # behave as if Chrome is in front, so the portal's menus work when it has a window in the background
+            page.context.new_cdp_session(page).send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        except Exception as e:
+            log(f"  ⚠️  Could not keep the page active in the background: {e}")
 
         log(f"Current URL: {page.url} | Title: {page.title()}")
 
@@ -654,8 +658,8 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
     """)
 
     if result and result.get('name'):
-        # Portal sometimes shows "NAME -" — drop trailing dashes/commas (it lands in the greeting)
-        result['name'] = re.sub(r"[\s\-–,]+$", "", result['name'])
+        # Portal sometimes shows "NAME -" or "NAME ." — drop trailing dashes/commas/dots (it lands in the greeting)
+        result['name'] = re.sub(r"[\s\-–,.]+$", "", result['name'])
     if result and result.get('policy_no') and result.get('name'):
         result['sum_insured'] = _parse_sum_insured(result.get('sum_insured_raw', ''))
         result.pop('sum_insured_raw', None)
@@ -1303,11 +1307,14 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     policy_no   = customer["policy_no"]
     name        = sanitize_filename(customer.get("name", "Unknown"))
     target_name = f"{name}_{policy_no}.pdf"
-    target_path = os.path.join(get_monthly_downloads_dir(customer.get("expiry_date", "")), target_name)
+    final_path  = os.path.join(get_monthly_downloads_dir(customer.get("expiry_date", "")), target_name)
 
-    if os.path.exists(target_path):
-        log(f"  ⏭  PDF already exists, skipping download.")
-        return target_path
+    # A fresh notice every run — Star Health may reissue it (e.g. a changed premium).
+    # Reused only when it was already downloaded today (e.g. a run restarted after Stop).
+    if os.path.exists(final_path) and datetime.fromtimestamp(os.path.getmtime(final_path)).date() == datetime.now().date():
+        log(f"  ⏭  PDF already downloaded today, reusing it.")
+        return final_path
+    target_path = final_path + ".download"   # the old notice is replaced only by a valid new PDF
 
     # Only click the 3-dots menu if the Download button isn't already visible
     # (The menu might have been left open if 'Call' wasn't found in the previous step)
@@ -1377,9 +1384,12 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
         else:
             log(f"  ✅ SUCCESS: Valid PDF downloaded.")
 
-        return target_path
+        os.replace(target_path, final_path)
+        return final_path
     except Exception as e:
         log(f"  ⚠️  Download failed: {e}")
+        if os.path.exists(target_path):
+            os.remove(target_path)
         raise RuntimeError(f"Could not download PDF for {policy_no}")
 
 

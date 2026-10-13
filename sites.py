@@ -67,6 +67,11 @@ ATTACH_DOCUMENT = "Document"                                # text of the attach
 CAPTION_BOX = "[data-testid='media-caption-input-container']"
 PREVIEW_DOC = "[aria-label^='Open document, {file_name}']"  # the preview tile for this customer's PDF
 PREVIEW_SEND = "div[role='button'][aria-label^='Send']"
+CHAT_TITLE = "#main header [data-testid='conversation-info-header-chat-title']"   # name of the open chat
+# Each of your messages carries a status label: Pending (clock) → Sent → Delivered → Read
+MESSAGE_ROW = "#main [data-id]"
+MESSAGE_LEFT_STATUSES = ("sent", "delivered", "read")
+MESSAGE_PENDING_STATUS = "pending"
 
 # Is WhatsApp linked (chats showing) or asking for a QR scan?
 WHATSAPP_STATE_JS = """(() => {
