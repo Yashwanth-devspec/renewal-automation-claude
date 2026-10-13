@@ -5,6 +5,7 @@ import { apiFetch, downloadSnapshot } from '../utils/api'
 import type { Health } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 import PhoneInput from './PhoneInput'
+import BackupsCard from './BackupsCard'
 
 interface AdvisorRow {
   id: string
@@ -177,6 +178,8 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
           })}
         </div>
       </section>
+
+      <BackupsCard />
 
       <section>
         <div className="section-head"><span className="section-title">Add an advisor</span></div>

@@ -19,6 +19,10 @@ data/
 !.env.example
 local_settings.json
 sent_log.json
+*.age
+*-key.txt
+rclone/
+rclone.conf
 downloads/
 logs/
 backups/

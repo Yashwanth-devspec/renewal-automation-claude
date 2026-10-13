@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 from typing import List
 from fastapi import FastAPI, Request, HTTPException, Response, Depends
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -39,11 +39,13 @@ import accounts                    # noqa: E402  who can log in
 import auth                        # noqa: E402  session cookie
 import screen                      # noqa: E402  remote screen (portal OTP, WhatsApp QR)
 import sites                       # noqa: E402  everything specific to the two websites
+import backup                      # noqa: E402  encrypted backups of DATA_DIR
 
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
 HEALTH_SCRIPT = os.path.join(BASE_DIR, "health_check.py")
 HEALTH_CHECK_TIME = os.environ.get("HEALTH_CHECK_TIME", "08:00")   # daily, server time (Asia/Kolkata in Docker)
+BACKUP_TIME = os.environ.get("BACKUP_TIME", "02:30")               # nightly encrypted backup, server time
 DASHBOARD_DIR = os.path.join(BASE_DIR, "frontend", "dist")  # built by `npm run build`
 ADVISORS_DIR = os.path.join(config.DATA_DIR, "advisors")
 SCREEN_URLS = {"portal": sites.PORTAL_URL, "whatsapp": sites.WHATSAPP_URL}
@@ -373,6 +375,25 @@ async def _daily_health_checks():
             await asyncio.to_thread(run_health_check, ws, "Daily check")
 
 
+async def _nightly_backups():
+    """One encrypted backup a day at BACKUP_TIME (or later that day, e.g. after a restart).
+    Failures are recorded in the backup status, which the admin page shows."""
+    tried = ""
+    while True:
+        await asyncio.sleep(60)
+        now = datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        if not backup.enabled() or now.strftime("%H:%M") < BACKUP_TIME or tried == today:
+            continue
+        if backup.status().get("last_ok", "").startswith(today):
+            continue
+        tried = today
+        try:
+            await asyncio.to_thread(backup.make_backup, "Nightly backup")
+        except backup.BackupError as e:
+            print(f"[backup] {e}", flush=True)
+
+
 # ── Settings: config.py defaults + this advisor's settings.json ──────────────
 def settings(ws: Workspace) -> dict:
     def compute():
@@ -679,6 +700,7 @@ async def _startup():
     accounts.bootstrap_admin()
     asyncio.create_task(_close_idle_screens())
     asyncio.create_task(_daily_health_checks())
+    asyncio.create_task(_nightly_backups())
 
 
 @app.get("/health")
@@ -804,6 +826,43 @@ def admin_delete(uid: str, admin: dict = Depends(require_admin)):
     with _ws_lock:
         _workspaces.pop(acc["id"], None)
     return {"status": "ok", "archived_to": archive}
+
+
+# ── Admin: encrypted backups ─────────────────────────────────────────────────
+def backup_overview() -> dict:
+    st = backup.status()
+    last_ok = st.get("last_ok", "")
+    try:
+        stale = not last_ok or (datetime.now() - datetime.fromisoformat(last_ok)).total_seconds() > 36 * 3600
+    except ValueError:
+        stale = True
+    return {"enabled": backup.enabled(), "time": BACKUP_TIME, "last": st, "last_ok": last_ok, "stale": stale,
+            "remote": os.environ.get("BACKUP_REMOTE", "").strip(), "files": backup.list_backups()}
+
+
+@app.get("/api/admin/backups")
+def admin_backups(admin: dict = Depends(require_admin)):
+    return backup_overview()
+
+
+@app.post("/api/admin/backups/run")
+def admin_backup_now(admin: dict = Depends(require_admin)):
+    """Back up now (blocking — a backup takes seconds; the admin page waits for the result)."""
+    try:
+        result = backup.make_backup(f"By {admin['id']}")
+    except backup.BackupError as e:
+        return {"status": "error", "message": str(e), **backup_overview()}
+    return {"status": "ok", "message": result["message"], **backup_overview()}
+
+
+@app.get("/api/admin/backups/{name}")
+def admin_backup_download(name: str, admin: dict = Depends(require_admin)):
+    """An encrypted backup file — useless without the private key, so safe to keep on a laptop."""
+    try:
+        path = backup.path_of(name)
+    except backup.BackupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return FileResponse(path, media_type="application/octet-stream", filename=name)
 
 
 # ── Workspace endpoints (an advisor's own data; the admin passes X-Advisor) ──

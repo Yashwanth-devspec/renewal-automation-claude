@@ -7,8 +7,12 @@ services:
     env_file: .env
     environment:
       - COOKIE_SECURE=1          # login cookie only over HTTPS
+      - BACKUP_DIR=/backups
+      - RCLONE_CONFIG=/config/rclone/rclone.conf
     volumes:
       - ./data:/data             # CSV, PDFs, send history, logged-in browser sessions
+      - ./backups:/backups       # encrypted nightly backups (kept outside ./data)
+      - ./rclone:/config/rclone  # optional: rclone.conf for copying backups off the server
     shm_size: "2gb"              # Chromium (one per advisor running) needs shared memory
     expose:
       - "8000"

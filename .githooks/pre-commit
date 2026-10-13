@@ -3,7 +3,8 @@
 # Enabled once per clone with:  git config core.hooksPath .githooks
 #
 # Refuses:
-#   • data files: *.csv *.pdf *.db *.sqlite *.xlsx *.zip, .env files,
+#   • data files: *.csv *.pdf *.db *.sqlite *.xlsx *.zip, backups (*.age), .env files,
+#     rclone.conf, *-key.txt, private keys (by content),
 #     local_settings.json / settings.json / accounts.json, browser profiles,
 #     downloads/ data/ logs/ backups/ snapshots/
 #   • added lines containing an Indian mobile number or an email address
@@ -18,7 +19,7 @@ fail=0
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
 
 bad_files=$(printf '%s\n' "$staged" | grep -E -i \
-  '\.(csv|pdf|db|sqlite3?|xlsx?|zip|bundle)$|(^|/)\.env($|\.)|(^|/)(local_settings|settings|accounts|connections|health)\.json$|(^|/)(downloads|data|logs|backups|snapshots|profiles|temp_chrome_profile[^/]*)/' \
+  '\.(csv|pdf|db|sqlite3?|xlsx?|zip|bundle|age)$|-key\.txt$|(^|/)rclone\.conf$|(^|/)\.env($|\.)|(^|/)(local_settings|settings|accounts|connections|health)\.json$|(^|/)(downloads|data|logs|backups|snapshots|profiles|temp_chrome_profile[^/]*)/' \
   | grep -v -E '(^|/)\.env\.example$')
 if [ -n "$bad_files" ]; then
   echo "🛑 Commit blocked — these look like customer data or secrets:"
@@ -40,6 +41,12 @@ if [ -n "$phones" ]; then
 fi
 
 # must start with a letter/digit, so code like @app.middleware isn't taken for an address
+# private keys (the backup key, SSH/TLS keys) — whatever the file is called
+if printf '%s\n' "$added" | grep -q -E 'AGE-SECRET-KEY-1|-----BEGIN [A-Z ]*PRIVATE KEY-----'; then
+  echo "🛑 Commit blocked — a private key is in the changes. Keep it in a password manager, never in git."
+  fail=1
+fi
+
 emails=$(printf '%s\n' "$added" | grep -o -E '[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | grep -v -E "$ALLOWED_EMAILS" | sort -u)
 if [ -n "$emails" ]; then
   echo "🛑 Commit blocked — email address(es) in the changes:"

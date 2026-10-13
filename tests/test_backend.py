@@ -6,6 +6,8 @@ Backend rules that must never break — run before every deploy:
 Uses a throwaway data folder and fake phase scripts: no Chrome, no portal, no WhatsApp.
 """
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -14,7 +16,10 @@ import time
 import unittest
 
 DATA = tempfile.mkdtemp(prefix="sr_test_")
-os.environ.update(DATA_DIR=DATA, ADMIN_USER="boss", ADMIN_PASSWORD="boss-password-1")
+BACKUPS = tempfile.mkdtemp(prefix="sr_test_backups_")
+os.environ.update(DATA_DIR=DATA, BACKUP_DIR=BACKUPS, ADMIN_USER="boss", ADMIN_PASSWORD="boss-password-1")
+os.environ.pop("BACKUP_AGE_RECIPIENT", None)
+os.environ.pop("BACKUP_REMOTE", None)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "backend"), ROOT]
 
@@ -263,6 +268,49 @@ class BackendRules(unittest.TestCase):
         r = self.uncle.post("/api/run-phase2", json=RUN).json()
         self.assertEqual(r["status"], "error")
         self.assertIn("test number", r["message"])
+
+    # ── backups ──
+    def test_backups_are_off_without_a_key(self):
+        before = main.backup.list_backups()
+        o = self.admin.get("/api/admin/backups").json()
+        self.assertFalse(o["enabled"])
+        self.assertEqual(self.admin.post("/api/admin/backups/run").json()["status"], "error")
+        self.assertEqual(main.backup.list_backups(), before, "nothing written without a key — never unencrypted")
+        self.assertFalse([f for f in os.listdir(BACKUPS) if not f.endswith((".age", ".json"))], "no stray files")
+
+    def test_only_the_admin_reaches_backups(self):
+        self.assertEqual(self.dad.get("/api/admin/backups").status_code, 403)
+        self.assertEqual(self.dad.post("/api/admin/backups/run").status_code, 403)
+        self.assertEqual(self.dad.get("/api/admin/backups/renewals_2026-01-01_000000.tar.gz.age").status_code, 403)
+        self.assertEqual(self.admin.get("/api/admin/backups/..%2F..%2Faccounts.json").status_code, 404)
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age is not installed")
+    def test_backup_is_encrypted_and_restorable(self):
+        key = os.path.join(tempfile.mkdtemp(prefix="sr_test_key_"), "test-backup-key.txt")
+        subprocess.run(["age-keygen", "-o", key], check=True, capture_output=True)
+        public = subprocess.run(["age-keygen", "-y", key], check=True, capture_output=True, text=True).stdout.strip()
+        os.environ["BACKUP_AGE_RECIPIENT"] = public
+        self.addCleanup(os.environ.pop, "BACKUP_AGE_RECIPIENT", None)
+        dad_dir = os.path.join(DATA, "advisors", "dad")
+        os.makedirs(os.path.join(dad_dir, "profiles", "whatsapp"), exist_ok=True)
+        with open(os.path.join(dad_dir, "profiles", "whatsapp", "Cookies"), "w") as f:
+            f.write("session")
+        with open(os.path.join(dad_dir, "renewals.csv"), "w") as f:
+            f.write("name,mobile\nSecret Customer,9876543210\n")
+
+        r = self.admin.post("/api/admin/backups/run").json()
+        self.assertEqual(r["status"], "ok", r)
+        name = r["files"][0]["name"]
+        blob = self.admin.get(f"/api/admin/backups/{name}").content
+        self.assertTrue(blob.startswith(b"age-encryption.org/v1"))
+        self.assertNotIn(b"Secret Customer", blob)
+
+        plain = subprocess.run(["age", "-d", "-i", key], input=blob, check=True, capture_output=True).stdout
+        import io, tarfile
+        names = tarfile.open(fileobj=io.BytesIO(plain), mode="r:gz").getnames()
+        self.assertIn("data/accounts.json", names)
+        self.assertIn("data/advisors/dad/renewals.csv", names)
+        self.assertFalse([n for n in names if "/profiles" in n], "browser sessions are left out")
 
 
 if __name__ == "__main__":

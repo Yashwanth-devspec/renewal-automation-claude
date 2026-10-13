@@ -8,3 +8,8 @@ renewals.csv*
 sent_history.csv
 temp_chrome_profile*
 .env
+backups
+rclone
+*.age
+*-key.txt
+.claude

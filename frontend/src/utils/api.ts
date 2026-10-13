@@ -63,3 +63,7 @@ export const downloadPdfs = () =>
 /** A failure snapshot (screenshot + page) as a zip — what to send when a website changed. */
 export const downloadSnapshot = (name: string, advisor?: string) =>
   downloadFrom(`/api/snapshots/${encodeURIComponent(name)}`, `snapshot_${name}.zip`, 'That snapshot is no longer available', advisor)
+
+/** An encrypted backup (admin) — opens only with the private backup key, kept off the server. */
+export const downloadBackup = (name: string) =>
+  downloadFrom(`/api/admin/backups/${encodeURIComponent(name)}`, name, 'That backup is no longer available')

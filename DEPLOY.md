@@ -120,8 +120,81 @@ Everything lives in `./data` on the server:
   logged-in browser sessions (`profiles/portal`, `profiles/whatsapp`)
 - `removed_advisors/` — data of removed advisors (kept, not deleted)
 
-Back up `./data`. Delete `data/advisors/<id>/profiles/whatsapp` to unlink that
-advisor's WhatsApp from the server.
+Delete `data/advisors/<id>/profiles/whatsapp` to unlink that advisor's WhatsApp
+from the server.
+
+## Backups
+
+Every night at `BACKUP_TIME` (02:30) the server writes an **encrypted** backup of
+`./data` to `./backups` and keeps the newest `BACKUP_KEEP` (14). The Advisors page
+shows the last backup, a **Back up now** button and **Download** for each file,
+and turns red if there's been no backup for 36 hours.
+
+Backups are encrypted with [age](https://age-encryption.org) using a **public key**:
+the server can make them but can't open them. Only the private key — which you
+keep, never on the server — can. Left out on purpose: the logged-in WhatsApp /
+portal sessions (after a restore, scan the QR and log in again) and failure snapshots.
+
+### One-time setup (on your Mac)
+
+```bash
+brew install age
+age-keygen -o ~/renewals-backup-key.txt
+```
+
+It prints `Public key: age1…`. Then:
+
+1. **Store `renewals-backup-key.txt` safely, in two places** — a password manager
+   (as a secure note) and a USB stick. Without it no backup can ever be opened;
+   anyone with it can open all of them. Never put it on the server or in git.
+2. On the server, put the **public** key in `.env` and restart:
+   ```bash
+   BACKUP_AGE_RECIPIENT=age1…          # the public key line, nothing else
+   ```
+   ```bash
+   docker compose up -d
+   ```
+3. Advisors page → **Back up now** → it should say "Backed up".
+
+### Copy backups off the server (recommended)
+
+A backup that only lives on the server is lost with the server. Either download the
+newest one from the Advisors page now and then, or let the server copy each one to
+Google Drive (the files are encrypted, so Google can't read them):
+
+```bash
+mkdir -p rclone
+docker compose run --rm app rclone config
+#   n (new remote) → name: gdrive → storage: drive → leave client id/secret empty →
+#   scope: 3 (drive.file) → "Use auto config?" n → it prints a command; run that
+#   command on your Mac (brew install rclone), sign in, paste the result back
+```
+
+Then in `.env`: `BACKUP_REMOTE=gdrive:renewal-backups` and `docker compose up -d`.
+Copies older than `BACKUP_REMOTE_KEEP_DAYS` (60) are deleted from Drive.
+`rclone/rclone.conf` holds the Drive login — it's git-ignored; keep it that way.
+
+### Restore
+
+On a computer with the private key:
+
+```bash
+age -d -i ~/renewals-backup-key.txt renewals_2026-11-01_023000.tar.gz.age | tar xz
+```
+
+That creates a `data/` folder. On the server:
+
+```bash
+docker compose down
+mv data data.before-restore          # keep what was there, just in case
+# copy the restored data/ folder here, then:
+chmod 700 data
+docker compose up -d
+```
+
+Then each advisor links WhatsApp (QR) and logs in to the portal again (Connections).
+
+**Test a restore every few months** — a backup you've never opened is only a hope.
 
 ## Keeping customer data private
 
@@ -133,9 +206,9 @@ advisor's WhatsApp from the server.
   check on once in every clone: `git config core.hooksPath .githooks`
 - **The GitHub repository stays private.** The server uses a read-only deploy key
   (above); people who work on the code are added as collaborators, never by making it public.
-- **Backups are encrypted and kept off the server** — e.g.
-  `tar czf - data | gpg --symmetric --cipher-algo AES256 -o data_$(date +%F).tar.gz.gpg`,
-  then copy the `.gpg` file somewhere safe. Never put a backup in the repository.
+- **Backups are encrypted and kept off the server** (see Backups above). The private
+  backup key lives in your password manager and on a USB stick — never on the server
+  or in the repository.
 - **Lock down the folder:** `chmod 700 data`, and allow SSH by key only
   (`PasswordAuthentication no` in `/etc/ssh/sshd_config`).
 - **Share data only through the dashboard** (login required), not by copying files.
