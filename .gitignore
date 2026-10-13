@@ -2,15 +2,29 @@
 .DS_Store
 __pycache__/
 
-# Data & PII (Do not upload real customer data!)
+# Data & PII — customer data and secrets must never be committed
+# (.githooks/pre-commit blocks these too)
 data/
+*.csv
+*.csv.tmp
+*.pdf
+*.db
+*.sqlite
+*.sqlite3
+*.xlsx
+*.zip
+*.bundle
 .env
-renewals.csv
-renewals.csv.tmp
-sent_history.csv
+.env.*
+!.env.example
+local_settings.json
 sent_log.json
 downloads/
+logs/
+backups/
+snapshots/
 debug/
+.claude/
 
 # Runtime flags
 .stop_requested

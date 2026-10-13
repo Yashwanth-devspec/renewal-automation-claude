@@ -39,8 +39,14 @@ The dashboard needs an address with HTTPS, e.g. `renewals.yourname.in`. Point an
 curl -fsSL https://get.docker.com | sudo sh
 sudo usermod -aG docker $USER && newgrp docker
 
-# Code (the hosted branch)
-git clone -b develop-hosted https://github.com/Yashwanth-devspec/star-renewal-automation.git
+# Code (the hosted branch). The repository is PRIVATE — the server reads it with
+# its own read-only deploy key (never your GitHub password or a personal token):
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/renewals_deploy -C "renewals server"
+cat ~/.ssh/renewals_deploy.pub
+#   → GitHub: repo → Settings → Deploy keys → Add deploy key → paste it,
+#     leave "Allow write access" OFF
+printf 'Host github.com\n  IdentityFile ~/.ssh/renewals_deploy\n  IdentitiesOnly yes\n' >> ~/.ssh/config
+git clone -b develop-hosted git@github.com:Yashwanth-devspec/star-renewal-automation.git
 cd star-renewal-automation
 
 # Settings
@@ -116,6 +122,23 @@ Everything lives in `./data` on the server:
 
 Back up `./data`. Delete `data/advisors/<id>/profiles/whatsapp` to unlink that
 advisor's WhatsApp from the server.
+
+## Keeping customer data private
+
+`./data` holds customers' names, mobile numbers, policy numbers and renewal PDFs
+(personal data under India's DPDP Act), plus logged-in portal and WhatsApp sessions.
+
+- **Never commit it.** `.gitignore` excludes every data file, and a pre-commit check
+  refuses customer files, `.env` files, mobile numbers and email addresses. Turn the
+  check on once in every clone: `git config core.hooksPath .githooks`
+- **The GitHub repository stays private.** The server uses a read-only deploy key
+  (above); people who work on the code are added as collaborators, never by making it public.
+- **Backups are encrypted and kept off the server** — e.g.
+  `tar czf - data | gpg --symmetric --cipher-algo AES256 -o data_$(date +%F).tar.gz.gpg`,
+  then copy the `.gpg` file somewhere safe. Never put a backup in the repository.
+- **Lock down the folder:** `chmod 700 data`, and allow SSH by key only
+  (`PasswordAuthentication no` in `/etc/ssh/sshd_config`).
+- **Share data only through the dashboard** (login required), not by copying files.
 
 ## Logs
 
