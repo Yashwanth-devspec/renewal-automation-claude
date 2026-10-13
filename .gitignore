@@ -18,6 +18,9 @@ __pycache__/
 !.env.example
 local_settings.json
 local_settings.json.tmp
+*.age
+*-key.txt
+rclone.conf
 sent_log.json
 downloads/
 data/
