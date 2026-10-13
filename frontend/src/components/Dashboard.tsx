@@ -22,11 +22,13 @@ const RUN_LABELS: Record<Mode, string> = {
   notice: 'Send Renewal Notices',
   reminder: 'Send Reminders',
   grace: 'Scrape Grace Period',
+  book: 'Update customer book',
 }
 const MODE_NAMES: Record<Mode, string> = {
   notice: 'Renewal notices',
   reminder: 'Reminders',
   grace: 'Grace period',
+  book: 'Customer book',
 }
 const LOG_COLORS: Record<string, string> = {
   ok: '#23a559',

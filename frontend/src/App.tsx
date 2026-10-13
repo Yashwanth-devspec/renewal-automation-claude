@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { LayoutDashboard, FileText, Settings, Star, LogOut, Users } from 'lucide-react'
+import { LayoutDashboard, FileText, Settings, Star, LogOut, Users, BookUser } from 'lucide-react'
 import Dashboard from './components/Dashboard'
 import DataTable from './components/DataTable'
 import SettingsPage from './components/Settings'
 import AdminPage from './components/AdminPage'
+import CustomersPage from './components/CustomersPage'
 import { BackendProvider } from './utils/BackendProvider'
 import { useBackend } from './utils/backendState'
 import { apiFetch, setActiveAdvisor, LOGGED_OUT_EVENT } from './utils/api'
@@ -18,6 +19,7 @@ interface Session {
 
 const WORKSPACE_TABS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'customers', label: 'Customers', icon: BookUser },
   { id: 'notices', label: 'Renewals CSV', icon: FileText },
   { id: 'settings', label: 'Settings', icon: Settings },
 ]
@@ -114,6 +116,7 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
 
         <div className="page-container">
           {tab === 'dashboard' && <Dashboard onOpenSettings={() => setActiveTab('settings')} />}
+          {tab === 'customers' && <CustomersPage />}
           {tab === 'notices' && <DataTable />}
           {tab === 'settings' && <SettingsPage />}
           {tab === 'admin' && (

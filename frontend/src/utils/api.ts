@@ -34,6 +34,20 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
   return res
 }
 
+/** Upload one file (multipart). Returns the JSON reply, or throws with the server's message. */
+export async function uploadFile(path: string, file: File): Promise<any> {
+  const body = new FormData()
+  body.append('file', file)
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'POST', body, credentials: 'include',
+    headers: activeAdvisor ? { 'X-Advisor': activeAdvisor } : {},   // no Content-Type: the browser sets the multipart boundary
+  })
+  if (res.status === 401) window.dispatchEvent(new Event(LOGGED_OUT_EVENT))
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || 'Upload failed')
+  return data
+}
+
 /** Download a file the backend returns as an attachment, keeping its file name. */
 async function downloadFrom(path: string, fallbackName: string, emptyMessage: string, advisor?: string): Promise<void> {
   const res = await apiFetch(path, advisor ? { headers: { 'X-Advisor': advisor } } : {})

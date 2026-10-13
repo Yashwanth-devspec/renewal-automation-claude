@@ -485,3 +485,5 @@ textarea.input-field { font-family: inherit; line-height: 1.5; resize: vertical;
 /* Denser table for long customer lists */
 .compact-table th, .compact-table td { padding: 0.65rem 0.85rem; }
 .compact-table th { white-space: nowrap; }
+
+.spin { animation: spin 1s linear infinite; }
