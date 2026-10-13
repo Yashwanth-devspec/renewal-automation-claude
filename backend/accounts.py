@@ -69,9 +69,14 @@ def advisors() -> list:
     return sorted(({**u, "id": k} for k, u in users.items() if u["role"] == "advisor"), key=lambda u: u["name"].lower())
 
 
+_DUMMY_SALT = secrets.token_hex(16)
+
 def verify(uid: str, password: str) -> bool:
     user = get(uid)
-    return bool(user) and hmac.compare_digest(user["hash"], _hash(password, user["salt"]))
+    if not user:
+        _hash(password, _DUMMY_SALT)   # same work as a real check: timing doesn't reveal which logins exist
+        return False
+    return hmac.compare_digest(user["hash"], _hash(password, user["salt"]))
 
 
 def _check_new(uid: str, password: str):

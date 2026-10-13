@@ -20,9 +20,11 @@ import io
 import time
 import zipfile
 import shutil
+import ipaddress
 import pandas as pd
 from datetime import datetime
-from pydantic import BaseModel
+from urllib.parse import urlparse
+from pydantic import BaseModel, Field
 from typing import List
 from fastapi import FastAPI, Request, HTTPException, Response, Depends
 from fastapi.responses import StreamingResponse, JSONResponse
@@ -48,16 +50,22 @@ SCREEN_URLS = {"portal": sites.PORTAL_URL, "whatsapp": sites.WHATSAPP_URL}
 BASE_PORT = 9300                   # advisor in slot N gets ports 9300+2N (portal) and 9301+2N (WhatsApp)
 MAX_LOG_LINES = 2000
 
-app = FastAPI()
+# No /docs, /redoc or /openapi.json — they would describe every endpoint to anyone, without a login
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["Content-Disposition"],  # lets the UI read the download file name
-)
+# Development only: the Vite dev server (localhost:5173) calls the backend on another port.
+# On the server (COOKIE_SECURE=1) the dashboard comes from the same address, so no
+# other site is ever allowed to call the API with an advisor's login.
+DEV_ORIGIN_RE = re.compile(r"https?://(localhost|127\.0\.0\.1)(:\d+)?")
+if not auth.COOKIE_SECURE:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=DEV_ORIGIN_RE.pattern,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["Content-Disposition"],  # lets the UI read the download file name
+    )
 
 
 # ── One advisor's workspace: files, browsers and live run state ──────────────
@@ -576,6 +584,73 @@ async def require_login(request: Request, call_next):
     return await call_next(request)
 
 
+# Where Caddy can be: the Docker network / this machine (RFC 1918, loopback, IPv6 local)
+PROXY_NETWORKS = [ipaddress.ip_network(n) for n in
+                  ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128", "fc00::/7")]
+
+
+def client_ip(request: Request) -> str:
+    """
+    The visitor's address. Behind Caddy the direct peer is Caddy (a private Docker
+    address), which puts the real one last in X-Forwarded-For. That header is only
+    believed from a private/loopback peer — anyone else could write anything in it
+    to dodge the login limits.
+    """
+    peer = request.client.host if request.client else ""
+    try:
+        addr = ipaddress.ip_address(peer)
+        behind_proxy = any(addr in net for net in PROXY_NETWORKS if addr.version == net.version)
+    except ValueError:
+        behind_proxy = False
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if behind_proxy and forwarded:
+        return forwarded.split(",")[-1].strip()[:64] or peer
+    return peer
+
+
+# The dashboard only loads its own files, plus the Inter font from Google Fonts.
+CSP = ("default-src 'self'; script-src 'self'; "
+       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "
+       "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; "
+       "form-action 'self'; frame-ancestors 'none'")
+SECURITY_HEADERS = {
+    "Content-Security-Policy": CSP,
+    "X-Frame-Options": "DENY",                       # no embedding in another site (clickjacking)
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+if auth.COOKIE_SECURE:                               # served over HTTPS: browsers never use plain HTTP again
+    SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def same_site_origin(request: Request) -> bool:
+    """A browser request that changes something must come from this dashboard itself."""
+    origin = request.headers.get("origin")
+    if not origin:                                   # not sent by a browser page (curl, tests)
+        return True
+    if urlparse(origin).netloc == request.headers.get("host", ""):
+        return True
+    return not auth.COOKIE_SECURE and bool(DEV_ORIGIN_RE.fullmatch(origin))
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Registered last, so it wraps everything — every response gets the headers, even errors."""
+    if request.method in UNSAFE_METHODS and request.url.path.startswith("/api/") and not same_site_origin(request):
+        response = JSONResponse({"detail": "Request from another website refused"}, status_code=403)
+    else:
+        response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"   # customer data never kept in a browser/proxy cache
+    return response
+
+
 SCREEN_IDLE_SECONDS = 10 * 60
 
 async def _close_idle_screens():
@@ -613,17 +688,32 @@ def health_check():
 
 # ── Login ────────────────────────────────────────────────────────────────────
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=256)
+
+
+def security_log(event: str, uid: str, ip: str):
+    """One line per sign-in attempt in the server log (docker compose logs app)."""
+    safe_uid = re.sub(r"[^a-z0-9_.@-]", "?", uid)[:40]
+    print(f"[security] {datetime.now():%Y-%m-%d %H:%M:%S} {event} login={safe_uid} from={ip}", flush=True)
+
 
 @app.post("/api/auth/login")
-def login(req: LoginRequest, response: Response):
+def login(req: LoginRequest, request: Request, response: Response):
     uid = req.username.strip().lower()
-    if auth.too_many_attempts(uid):
-        raise HTTPException(status_code=429, detail="Too many wrong attempts — try again in 10 minutes")
+    ip = client_ip(request)
+    wait = auth.blocked_for(ip, uid)
+    if wait:
+        security_log("blocked", uid, ip)
+        minutes = max(1, -(-wait // 60))
+        raise HTTPException(status_code=429, headers={"Retry-After": str(wait)},
+                            detail=f"Too many wrong attempts — try again in {minutes} minute{'s' if minutes > 1 else ''}")
     if not accounts.verify(uid, req.password):
-        auth.record_failure(uid)
+        auth.record_failure(ip, uid)
+        security_log("failed", uid, ip)
         raise HTTPException(status_code=401, detail="Wrong name or password")
+    auth.record_success(ip, uid)
+    security_log("ok", uid, ip)
     response.set_cookie(auth.COOKIE, auth.make_token(uid, accounts.session_stamp(accounts.get(uid))), max_age=auth.MAX_AGE, httponly=True,
                         samesite="lax", secure=auth.COOKIE_SECURE)
     return {"status": "ok"}
@@ -1201,4 +1291,5 @@ if os.path.isdir(DASHBOARD_DIR):
 if __name__ == "__main__":
     import uvicorn
     # HOST=0.0.0.0 inside Docker (the reverse proxy in front provides HTTPS)
-    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")))
+    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")),
+                server_header=False)   # don't announce the server software

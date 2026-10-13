@@ -1,5 +1,7 @@
 {$DOMAIN} {
 	encode gzip
+	# don't announce the server software (the app sets the other security headers)
+	header -Server
 	reverse_proxy app:8000 {
 		# the dashboard's live log/status stream must not be buffered
 		flush_interval -1

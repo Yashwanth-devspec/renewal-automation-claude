@@ -105,6 +105,68 @@ class BackendRules(unittest.TestCase):
         self.admin.post("/api/admin/advisors/uncle/password", json={"password": "uncle-pass-1"})
         type(self).uncle = login("uncle", "uncle-pass-1")
 
+    # ── login protection ──
+    def attempt(self, user, password, ip="203.0.113.10", **headers):
+        """A sign-in from a given address (TestClient's peer address)."""
+        self.addCleanup(main.auth._failures.clear)
+        c = TestClient(main.app, client=(ip, 50000))
+        return c.post("/api/auth/login", json={"username": user, "password": password}, headers=headers)
+
+    def test_five_wrong_passwords_lock_that_address_out(self):
+        for _ in range(5):
+            self.assertEqual(self.attempt("dad", "wrong").status_code, 401)
+        r = self.attempt("dad", "dad-pass-1")
+        self.assertEqual(r.status_code, 429, "even the right password must wait")
+        self.assertGreater(int(r.headers["Retry-After"]), 0)
+        self.assertEqual(self.attempt("dad", "dad-pass-1", ip="198.51.100.20").status_code, 200,
+                         "the advisor can still sign in from their own computer")
+
+    def test_one_address_trying_many_logins_is_stopped(self):
+        for i in range(20):
+            self.attempt(f"guess{i}", "wrong")
+        self.assertEqual(self.attempt("dad", "dad-pass-1").status_code, 429)
+
+    def test_one_login_guessed_from_many_addresses_is_stopped(self):
+        for i in range(30):
+            self.attempt("dad", "wrong", ip=f"203.0.113.{100 + i}")
+        self.assertEqual(self.attempt("dad", "dad-pass-1", ip="198.51.100.30").status_code, 429)
+
+    def test_forwarded_header_cannot_dodge_the_limit(self):
+        for i in range(5):
+            self.attempt("dad", "wrong", **{"X-Forwarded-For": f"10.9.9.{i}"})
+        r = self.attempt("dad", "dad-pass-1", **{"X-Forwarded-For": "10.9.9.99"})
+        self.assertEqual(r.status_code, 429, "X-Forwarded-For from a public address must be ignored")
+
+    def test_real_address_read_through_the_https_proxy(self):
+        # Behind Caddy the peer is a private Docker address; the visitor is last in X-Forwarded-For
+        for _ in range(5):
+            self.attempt("dad", "wrong", ip="172.18.0.3", **{"X-Forwarded-For": "198.51.100.7"})
+        self.assertEqual(self.attempt("dad", "dad-pass-1", ip="172.18.0.3",
+                                      **{"X-Forwarded-For": "198.51.100.7"}).status_code, 429)
+        self.assertEqual(self.attempt("dad", "dad-pass-1", ip="172.18.0.3",
+                                      **{"X-Forwarded-For": "198.51.100.8"}).status_code, 200,
+                         "another visitor through the same proxy isn't blocked")
+
+    def test_overlong_login_refused(self):
+        self.assertEqual(self.attempt("x" * 100, "pw").status_code, 422)
+
+    # ── security headers ──
+    def test_security_headers_on_every_response(self):
+        for r in (TestClient(main.app).get("/api/status"), self.dad.get("/api/status"),
+                  TestClient(main.app).get("/health")):
+            self.assertIn("frame-ancestors 'none'", r.headers["Content-Security-Policy"])
+            self.assertEqual(r.headers["X-Frame-Options"], "DENY")
+            self.assertEqual(r.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(self.dad.get("/api/csv").headers["Cache-Control"], "no-store")
+
+    def test_api_docs_not_public(self):
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            self.assertEqual(TestClient(main.app).get(path).status_code, 404, path)
+
+    def test_other_websites_cannot_send_requests(self):
+        self.assertEqual(self.dad.post("/api/stop", headers={"Origin": "https://evil.example"}).status_code, 403)
+        self.assertEqual(self.dad.post("/api/stop", headers={"Origin": "http://testserver"}).status_code, 200)
+
     # ── isolation ──
     def test_advisor_cannot_reach_admin_pages(self):
         self.assertEqual(self.dad.get("/api/admin/advisors").status_code, 403)

@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import threading
 import time
 from typing import Optional
 
@@ -55,14 +56,50 @@ def read_token(token: str) -> Optional[tuple]:
     return None
 
 
-# Brute-force guard: 5 wrong passwords for one login within 10 minutes → wait
-_failures: dict = {}
+# ── Brute-force guard ────────────────────────────────────────────────────────
+# Wrong passwords are counted three ways; reaching any limit means "wait":
+#   pair  one address guessing one login        5 in 10 min
+#   ip    one address trying many logins        20 in 15 min
+#   user  one login guessed from many addresses 30 in 1 hour (high, so a
+#         stranger can't easily lock an advisor out of their own account)
+LIMITS = (("pair", 5, 10 * 60), ("ip", 20, 15 * 60), ("user", 30, 60 * 60))
+MAX_TRACKED = 10_000               # bound memory if someone sprays random names
+_failures: dict = {}               # (kind, key) → [time of each wrong password]
+_flock = threading.Lock()
 
-def too_many_attempts(uid: str) -> bool:
+
+def _keys(ip: str, uid: str) -> dict:
+    return {"pair": ("pair", f"{ip}|{uid}"), "ip": ("ip", ip), "user": ("user", uid)}
+
+
+def blocked_for(ip: str, uid: str) -> int:
+    """Seconds until this address may try this login again (0 = it may try now)."""
+    now, wait = time.time(), 0
+    keys = _keys(ip, uid)
+    with _flock:
+        for kind, limit, window in LIMITS:
+            recent = [t for t in _failures.get(keys[kind], []) if now - t < window]
+            if recent:
+                _failures[keys[kind]] = recent
+            else:
+                _failures.pop(keys[kind], None)
+            if len(recent) >= limit:   # allowed again once the oldest counted try ages out
+                wait = max(wait, int(recent[-limit] + window - now) + 1)
+    return wait
+
+
+def record_failure(ip: str, uid: str):
     now = time.time()
-    _failures[uid] = [t for t in _failures.get(uid, []) if now - t < 600]
-    return len(_failures[uid]) >= 5
+    with _flock:
+        for key in _keys(ip, uid).values():
+            _failures.setdefault(key, []).append(now)
+        if len(_failures) > MAX_TRACKED:
+            longest = max(w for _, _, w in LIMITS)
+            for key in [k for k, ts in _failures.items() if now - ts[-1] >= longest]:
+                del _failures[key]
 
 
-def record_failure(uid: str):
-    _failures.setdefault(uid, []).append(time.time())
+def record_success(ip: str, uid: str):
+    """A right password clears this address's count for this login (not the others)."""
+    with _flock:
+        _failures.pop(_keys(ip, uid)["pair"], None)
