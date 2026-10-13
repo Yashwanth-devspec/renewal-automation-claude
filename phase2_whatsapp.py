@@ -271,6 +271,19 @@ def run_whatsapp_sender() -> bool:
                 df.loc[idx, "send_status"] = "Excluded in review"
         log(f"Skipping {excluded_mask.sum()} customer(s) unticked in the review screen.")
     pending = todo[~excluded_mask]
+
+    # Never send the same notice/reminder twice for the same due date — even if
+    # someone re-ticks the customer or two runs' date ranges overlap.
+    history = _sent_history()
+    already = [idx for idx, r in pending.iterrows()
+               if (RENEWAL_MODE, r["policy_no"], r["expiry_date"]) in history]
+    for idx in already:
+        r = df.loc[idx]
+        df.loc[idx, "send_status"] = f"Already sent {history[(RENEWAL_MODE, r['policy_no'], r['expiry_date'])]}"
+        df.loc[idx, TRACKING_COLUMN] = "Yes"
+    if already:
+        log(f"Skipping {len(already)} customer(s) who already got this {'reminder' if IS_REMINDER else 'notice'}.")
+        pending = pending.drop(index=already)
     _save(df)
 
     if pending.empty:
@@ -286,7 +299,8 @@ def run_whatsapp_sender() -> bool:
         log(f"❌ Could not build WhatsApp Chrome profile: {e}")
         return False
 
-    # Kill any existing Chrome on the debug port
+    # Close any Chrome still on the debug port (properly first, so its login is saved)
+    _close_chrome_gracefully()
     try:
         subprocess.run(
             ["pkill", "-f", f"remote-debugging-port={DEBUG_PORT}"],
@@ -324,6 +338,28 @@ def run_whatsapp_sender() -> bool:
         import traceback; traceback.print_exc()
         return False
     finally:
+        _close_chrome_gracefully(chrome_proc)
+
+
+def _close_chrome_gracefully(chrome_proc=None):
+    """Quit Chrome like Cmd+Q, so the WhatsApp login and the tab list are saved
+    (a hard kill makes Chrome restore extra tabs next time). Force-quit only if it hangs."""
+    try:
+        import urllib.request
+        from websockets.sync.client import connect
+        with urllib.request.urlopen(f"http://127.0.0.1:{DEBUG_PORT}/json/version", timeout=2) as r:
+            ws_url = json.loads(r.read())["webSocketDebuggerUrl"]
+        with connect(ws_url, open_timeout=3) as ws:
+            ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
+        for _ in range(40):                       # up to ~10 s to save and exit
+            time.sleep(0.25)
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{DEBUG_PORT}/json/version", timeout=0.5)
+            except Exception:
+                return
+    except Exception:
+        pass
+    if chrome_proc is not None:
         try:
             chrome_proc.terminate()
         except Exception:
@@ -507,14 +543,14 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
             log(f"  ⏱ done in {elapsed:.1f}s — {remaining} left")
 
             # "Failed" = WhatsApp misbehaved (not a data issue like Not on WhatsApp)
-            fails_in_a_row = fails_in_a_row + 1 if status == "Failed" else 0
+            fails_in_a_row = fails_in_a_row + 1 if status in ("Failed", "Unconfirmed") else 0
             if fails_in_a_row >= MAX_FAILS_IN_A_ROW and remaining > 0:
                 log(f"❌ {MAX_FAILS_IN_A_ROW} sends failed in a row — stopping so WhatsApp can be checked.")
                 log("   Customers not reached are still pending — use Review & send to continue.")
                 aborted = True
                 break
 
-            if remaining > 0 and status in ("Sent", "Failed") and not DRY_RUN_WHATSAPP:
+            if remaining > 0 and status in ("Sent", "Failed", "Unconfirmed") and not DRY_RUN_WHATSAPP:
                 pause = random.uniform(*SEND_DELAY_SECONDS)
                 log(f"  ⏸  waiting {pause:.0f}s before next customer")
                 time.sleep(pause)
@@ -739,6 +775,18 @@ def _paste_into(page, box_selector: str, message: str) -> bool:
         _clear_box(page, box)
     return False
 
+def _sent_history() -> dict:
+    """{(mode, policy_no, expiry_date): sent_at} for every real send so far (test sends aren't recorded)."""
+    out = {}
+    try:
+        with open(HISTORY_PATH, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                out[(r["mode"], r["policy_no"], r["expiry_date"])] = r["sent_at"]
+    except FileNotFoundError:
+        pass
+    return out
+
+
 def _record_sent(row):
     """
     Append a real send to sent_history.csv. The review screen uses it to flag
@@ -873,8 +921,7 @@ def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[st
         page.locator(DRAWER_SEARCH).first.fill("")
         return "Failed", info
 
-    title = info
-    before = _compose_label(page)
+    title = info   # WhatsApp's name for this number's search result (your saved name, or the number)
     log(f"  Opening chat: {title}")
     row.click(timeout=5000)
 
@@ -886,24 +933,28 @@ def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[st
         time.sleep(1)
     except Exception:
         return "Failed", "chat did not open"
+    # The search was by number; now make sure the chat that opened is that exact
+    # result — by WhatsApp's own name for it (never the portal's spelling).
     aria = _compose_label(page)
-    opened_ok = (
-        (title and title in aria)
-        or phone[-10:] in re.sub(r"\D", "", aria)
-        or (aria and aria != before)
-    )
+    try:
+        header = page.locator(CHAT_TITLE).first.inner_text(timeout=2000).strip()
+    except Exception:
+        header = ""
+    opened_ok = bool(title) and (title in aria or header == title) \
+        or phone[-10:] in re.sub(r"\D", "", aria + " " + header)
     if not opened_ok:
-        return "Failed", f"opened chat '{aria}' does not match '{title}'"
+        return "Failed", f"opened chat '{header or aria}' is not the search result '{title}'"
 
     if not pdf_path:
         if not _paste_into(page, COMPOSE_BOX, message):
             return "Failed", "message did not paste into the chat box"
+        ids_before = _message_ids(page)
         page.keyboard.press("Enter")
         time.sleep(2)
         leftover = page.locator(COMPOSE_BOX).first.inner_text().strip()
         if leftover:
             return "Failed", "message stayed in the chat box after Enter"
-        return "Sent", ""
+        return _confirm_left(page, ids_before)
 
     return _send_pdf_with_caption(page, pdf_path, message)
 
@@ -953,6 +1004,7 @@ def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]
         _reset_ui(page)
         return "Failed", "message did not paste into the caption"
 
+    ids_before = _message_ids(page)
     send_btn = page.locator(PREVIEW_SEND).last
     send_btn.click(timeout=5000)
     try:
@@ -960,10 +1012,46 @@ def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]
     except Exception:
         _reset_ui(page)
         return "Failed", "preview did not close after Send"
+    return _confirm_left(page, ids_before)
 
-    log("  📎 PDF + message sent as one message.")
-    time.sleep(2)
-    return "Sent", ""
+
+# WhatsApp labels each of your messages Pending (clock) → Sent → Delivered → Read.
+CHAT_TITLE = "#main header [data-testid='conversation-info-header-chat-title']"
+_IDS_JS = "() => [...document.querySelectorAll('#main [data-id]')].map(r => r.getAttribute('data-id'))"
+_NEW_STATUS_JS = """(known) => {
+  const seen = new Set(known);
+  return [...document.querySelectorAll('#main [data-id]')]
+    .filter(r => !seen.has(r.getAttribute('data-id')))
+    .map(r => ([...r.querySelectorAll('[aria-label]')].map(e => e.getAttribute('aria-label').trim())
+               .find(a => /^(pending|sent|delivered|read)$/i.test(a)) || ''));
+}"""
+
+
+def _message_ids(page) -> list:
+    try:
+        return page.evaluate(_IDS_JS)
+    except Exception:
+        return []
+
+
+def _confirm_left(page, ids_before: list, wait_seconds: int = 30) -> Tuple[str, str]:
+    """'Sent' only once the NEW message in the chat shows Sent / Delivered / Read —
+    i.e. it really left this computer. Still Pending (clock) means no internet:
+    'Unconfirmed', which the review screen does NOT re-tick, so it can't go out twice."""
+    statuses = []
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        try:
+            statuses = page.evaluate(_NEW_STATUS_JS, ids_before)
+        except Exception:
+            statuses = []
+        if any(s.lower() in ("sent", "delivered", "read") for s in statuses):
+            log(f"  ✓ WhatsApp shows it as {next(s for s in statuses if s.lower() in ('sent', 'delivered', 'read'))}")
+            return "Sent", ""
+        time.sleep(1)
+    if any(s.lower() == "pending" for s in statuses):
+        return "Unconfirmed", "still pending after 30s (internet?) — check WhatsApp before re-sending"
+    return "Unconfirmed", "couldn't see the message in the chat — check WhatsApp before re-sending"
 
 
 # ─────────────────────────────────────────────────────────────

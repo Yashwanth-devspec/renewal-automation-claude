@@ -236,6 +236,8 @@ def _pending_note(row: dict, mode: str):
         return "Excluded earlier", False
     if status.startswith("Not on WhatsApp"):
         return "Not on WhatsApp last time", False
+    if status.startswith("Unconfirmed"):
+        return "Not confirmed last time — check WhatsApp before ticking", False
     if status.startswith("Failed"):
         return "Failed last time — will retry", True
     return "", True

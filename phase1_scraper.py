@@ -194,6 +194,32 @@ def upsert_row(df: pd.DataFrame, row: dict) -> pd.DataFrame:
 # Chrome profile setup
 # ─────────────────────────────────────────────────────────────
 
+def _close_chrome_gracefully(chrome_proc=None):
+    """Quit Chrome like Cmd+Q, so the portal login is saved and no extra tabs come
+    back next time. Force-quit only if it hangs."""
+    try:
+        import urllib.request
+        from websockets.sync.client import connect
+        with urllib.request.urlopen(f"http://127.0.0.1:{DEBUG_PORT}/json/version", timeout=2) as r:
+            ws_url = json.loads(r.read())["webSocketDebuggerUrl"]
+        with connect(ws_url, open_timeout=3) as ws:
+            ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
+        for _ in range(40):
+            time.sleep(0.25)
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{DEBUG_PORT}/json/version", timeout=0.5)
+            except Exception:
+                return
+    except Exception:
+        pass
+    if chrome_proc is not None:
+        try:
+            chrome_proc.terminate()
+            time.sleep(2)
+        except Exception:
+            pass
+
+
 def _build_temp_profile() -> str:
     """
     Copy the chosen Chrome profile into a fresh temp directory.
@@ -298,7 +324,8 @@ def run_scraper() -> bool:
         log(f"❌ Could not build Chrome profile: {e}")
         return False
 
-    # ── 2. Kill any existing Chrome on the debug port ─────────
+    # ── 2. Close any Chrome still on the debug port (properly first) ──
+    _close_chrome_gracefully()
     try:
         subprocess.run(
             ["pkill", "-f", f"remote-debugging-port={DEBUG_PORT}"],
@@ -338,11 +365,7 @@ def run_scraper() -> bool:
         log(f"❌ Fatal error during scraping: {e}")
         import traceback; traceback.print_exc()
     finally:
-        try:
-            chrome_proc.terminate()
-            time.sleep(2)  # Give Chrome time to fully exit before Phase 2 starts
-        except Exception:
-            pass
+        _close_chrome_gracefully(chrome_proc)   # properly, so the portal login is saved
 
     # Even if there was an error mid-way, if we managed to save some rows to the
     # CSV then Phase 2 can still run and send to whoever was scraped.
@@ -1366,11 +1389,14 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     policy_no   = customer["policy_no"]
     name        = sanitize_filename(customer.get("name", "Unknown"))
     target_name = f"{name}_{policy_no}.pdf"
-    target_path = os.path.join(get_monthly_downloads_dir(customer.get("expiry_date", "")), target_name)
+    final_path  = os.path.join(get_monthly_downloads_dir(customer.get("expiry_date", "")), target_name)
 
-    if os.path.exists(target_path):
-        log(f"  ⏭  PDF already exists, skipping download.")
-        return target_path
+    # A fresh notice every run — Star Health may reissue it (e.g. a changed premium).
+    # Reused only when it was already downloaded today (e.g. a run restarted after Stop).
+    if os.path.exists(final_path) and datetime.fromtimestamp(os.path.getmtime(final_path)).date() == datetime.now().date():
+        log(f"  ⏭  PDF already downloaded today, reusing it.")
+        return final_path
+    target_path = final_path + ".download"   # the old notice is replaced only by a valid new PDF
 
     # Only click the 3-dots menu if the Download button isn't already visible
     # (The menu might have been left open if 'Call' wasn't found in the previous step)
@@ -1440,9 +1466,12 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
         else:
             log(f"  ✅ SUCCESS: Valid PDF downloaded.")
 
-        return target_path
+        os.replace(target_path, final_path)
+        return final_path
     except Exception as e:
         log(f"  ⚠️  Download failed: {e}")
+        if os.path.exists(target_path):
+            os.remove(target_path)
         raise RuntimeError(f"Could not download PDF for {policy_no}")
 
 
