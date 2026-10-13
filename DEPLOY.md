@@ -46,8 +46,8 @@ cat ~/.ssh/renewals_deploy.pub
 #   → GitHub: repo → Settings → Deploy keys → Add deploy key → paste it,
 #     leave "Allow write access" OFF
 printf 'Host github.com\n  IdentityFile ~/.ssh/renewals_deploy\n  IdentitiesOnly yes\n' >> ~/.ssh/config
-git clone -b develop-hosted git@github.com:Yashwanth-devspec/star-renewal-automation.git
-cd star-renewal-automation
+git clone -b develop-hosted git@github.com:Yashwanth-devspec/renewal-automation-claude.git
+cd renewal-automation-claude
 
 # Settings
 cp .env.example .env
@@ -104,7 +104,7 @@ linked device used in two places gets logged out. Always link the server with it
 ## Updating
 
 ```bash
-cd star-renewal-automation
+cd renewal-automation-claude
 git pull
 python3 -m unittest discover tests     # backend checks — all must pass (no Chrome/portal needed)
 docker compose up -d --build
