@@ -26,7 +26,8 @@ if [ -n "$bad_files" ]; then
   fail=1
 fi
 
-added=$(git diff --cached -U0 --diff-filter=ACMR -- . ':(exclude)*package-lock.json' ':(exclude).githooks/*' | grep -E '^\+[^+]')
+# added lines, without git's leading "+"
+added=$(git diff --cached -U0 --diff-filter=ACMR -- . ':(exclude)*package-lock.json' ':(exclude).githooks/*' | grep -E '^\+[^+]' | cut -c2-)
 
 # 10-digit Indian mobiles, optionally written +91 / 91 / with a space or dash in the middle
 phones=$(printf '%s\n' "$added" | grep -o -E '(^|[^0-9])(\+?91[ -]?)?[6-9][0-9]{4}[ -]?[0-9]{5}([^0-9]|$)' \
@@ -38,7 +39,8 @@ if [ -n "$phones" ]; then
   fail=1
 fi
 
-emails=$(printf '%s\n' "$added" | grep -o -E '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | grep -v -E "$ALLOWED_EMAILS" | sort -u)
+# must start with a letter/digit, so code like @app.middleware isn't taken for an address
+emails=$(printf '%s\n' "$added" | grep -o -E '[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | grep -v -E "$ALLOWED_EMAILS" | sort -u)
 if [ -n "$emails" ]; then
   echo "🛑 Commit blocked — email address(es) in the changes:"
   printf '%s\n' "$emails" | sed -E 's/^(.{3})[^@]*/   \1***/'
