@@ -573,6 +573,37 @@ def _cannot_send(mobile: str, pdf_path: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _display_name(name: str) -> str:
+    """'VENKAT REDDY .' → 'Venkat Reddy' — the portal's all-caps names read like shouting."""
+    name = re.sub(r"[\s\-–,.]+$", "", (name or "").strip())
+    return name.title() if name.isupper() else name
+
+
+def _due_in(expiry_date: str) -> str:
+    """'in 6 days' / 'tomorrow' / 'today' / '2 days ago' — counted on the day the message is SENT,
+    so it's right even when the list was scraped days earlier."""
+    try:
+        due = datetime.strptime(expiry_date.strip(), "%d-%m-%Y").date()
+    except ValueError:
+        return f"on {expiry_date}"
+    days = (due - datetime.now().date()).days
+    if days > 1:
+        return f"in {days} days"
+    if days == 1:
+        return "tomorrow"
+    if days == 0:
+        return "today"
+    return f"{-days} day{'s' if days < -1 else ''} ago"
+
+
+def _due_date(expiry_date: str) -> str:
+    """'20-10-2026' → 'Tue, 20 Oct 2026' (left as it is if it isn't a date)."""
+    try:
+        return datetime.strptime(expiry_date.strip(), "%d-%m-%Y").strftime("%a, %d %b %Y")
+    except ValueError:
+        return expiry_date
+
+
 def _process_customer(page, row, mobile: str, pdf_path: str) -> Tuple[str, str]:
     """Validate the row, then send. Returns (status, reason)."""
     problem = _cannot_send(mobile, pdf_path)
@@ -586,16 +617,20 @@ def _process_customer(page, row, mobile: str, pdf_path: str) -> Tuple[str, str]:
 
     template = REMINDER_MESSAGE if IS_REMINDER else WHATSAPP_MESSAGE
     sum_insured = _indian_number(row.get("sum_insured", ""))
-    if not sum_insured:
-        # Unknown cover amount — leave out the line instead of showing "₹"
-        template = "\n".join(l for l in template.split("\n") if "{sum_insured}" not in l)
+    product_type = row.get("product_type", "").strip()
+    # Unknown cover amount / plan — leave out that line instead of showing "₹" or "Plan:"
+    for field, value in (("sum_insured", sum_insured), ("product_type", product_type)):
+        if not value:
+            template = "\n".join(l for l in template.split("\n") if "{" + field + "}" not in l)
     try:
         message = template.format(
-            name=row["name"],
+            name=_display_name(row["name"]),
             policy_no=row["policy_no"],
             expiry_date=row["expiry_date"],
+            due_in=_due_in(row["expiry_date"]),
+            due_date=_due_date(row["expiry_date"]),
             premium=row.get("premium", "").strip(),
-            product_type=row.get("product_type", "").strip(),
+            product_type=product_type,
             sum_insured=sum_insured,
             advisor_phone=_display_phone(ADVISOR_PHONE),
         )

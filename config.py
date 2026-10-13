@@ -36,7 +36,10 @@ CSV_PATH = os.path.join(BASE_DIR, "renewals.csv")         # master data file
 # ─────────────────────────────────────────────
 # WHATSAPP MESSAGE TEMPLATES
 # ─────────────────────────────────────────────
-# Available placeholders: {name}, {policy_no}, {expiry_date}, {premium}, {product_type}, {sum_insured}, {advisor_phone}
+# Available placeholders: {name}, {policy_no}, {expiry_date}, {due_date}, {due_in}, {premium}, {product_type}, {sum_insured}, {advisor_phone}
+# ({due_in} is "in 6 days" / "tomorrow" / "today", counted on the day the message is SENT;
+#  {due_date} is the expiry date written out, e.g. "Tue, 20 Oct 2026")
+# ({name} is shown in normal case: "VENKAT REDDY" → "Venkat Reddy"; a {product_type} line is left out when unknown)
 # ({advisor_phone} is ADVISOR_PHONE below, shown as 9876543210)
 # ({sum_insured} is shown as 5,00,000; a line with it is left out when the amount is unknown)
 # Short, form-style format (like a standard LIC payment reminder) — a
@@ -57,13 +60,13 @@ SIGNATURE = (
 )
 
 # Sent during "Send Renewal Notices" — includes the PDF attachment.
-WHATSAPP_MESSAGE = '🔔 *RENEWAL DUE — Star Health Insurance*\n\nDear *{name}*,\nyour health cover is due for renewal 👇\n\n📅 Due date: *{expiry_date}*\n💰 Premium: *₹{premium}*\n🏥 Cover: *₹{sum_insured}*\n🛡️ Plan: {product_type}\n📄 Policy No: {policy_no}\n\n📎 Your renewal notice is attached.\n✅ Renew before the due date to keep your cover and benefits running without a break.\n\nRegards,\n*N Shiva* · Senior Insurance Advisor\nLIC & Star Health Insurance · 📞 {advisor_phone}'
+WHATSAPP_MESSAGE = "🔔 *RENEWAL DUE {due_in}* · Star Health\n\n*{name}*, your health policy is due for renewal.\n\n> 📅 Due date: *{due_date}*\n> 💰 Premium: *₹{premium}*\n> 🛡️ Cover: *₹{sum_insured}*\n> 📋 Plan: {product_type}\n\n👉 Reply *YES* and I'll send your renewal link.\n📎 Renewal notice attached.\n\n_N Shiva · Senior Insurance Advisor_\n_LIC & Star Health Insurance · 📞 {advisor_phone}_"
 
 # Sent during "Send Reminders" (~15 days later) — text only, no attachment,
 # since the customer already received the renewal notice + PDF earlier.
 # Only sent to customers who still appear on the portal's renewal list
 # (i.e. haven't paid yet).
-REMINDER_MESSAGE = '⏰ Reminder, *{name}*\n\nYour Star Health policy expires on *{expiry_date}* — only a few days left!\n\n💰 Premium: *₹{premium}*\n📄 Policy: {policy_no}\n\nRenew now to keep your cover active 🛡️\nAlready paid? Please ignore this 🙏\n\n— N Shiva 📞 {advisor_phone}'
+REMINDER_MESSAGE = "⏰ *REMINDER · Renewal due {due_in}*\n\n*{name}*, your Star Health policy is still pending renewal.\n\n> 📅 Due date: *{due_date}*\n> 💰 Premium: *₹{premium}*\n> 📄 Policy No: {policy_no}\n\n👉 Reply *YES* and I'll send your renewal link.\nAlready renewed? Please ignore this 🙏\n\n_N Shiva · Senior Insurance Advisor · 📞 {advisor_phone}_"
 
 # ─────────────────────────────────────────────
 # BEHAVIOUR FLAGS
