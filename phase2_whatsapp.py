@@ -238,13 +238,19 @@ def run_whatsapp_sender() -> bool:
 
     log(f"Mode: {RENEWAL_MODE}")
 
+    test_digits = re.sub(r"\D", "", TEST_NUMBER or "")
+    if SAFE_TEST_MODE and not (len(test_digits) == 10 or (len(test_digits) == 12 and test_digits.startswith("91"))):
+        log("❌ Test mode is on but no valid test number is set — nothing was sent.")
+        log("   Set the test number in Settings (or turn test mode off for real customers).")
+        return False
+
     if SAFE_TEST_MODE:
         log("")
         log("🟡" * 20)
         log("  SAFE_TEST_MODE IS ON")
         log(f"  Every message will be redirected to: {TEST_NUMBER}")
         log("  NO real customer will receive anything during this run.")
-        log("  Turn this OFF in config.py before running for real customers.")
+        log("  Turn this OFF in Settings before running for real customers.")
         log("🟡" * 20)
         log("")
 
@@ -576,7 +582,7 @@ def _process_customer(page, row, mobile: str, pdf_path: str) -> Tuple[str, str]:
 
     if SAFE_TEST_MODE:
         log(f"  🟡 [SAFE TEST] Redirecting {phone} → {TEST_NUMBER}")
-        phone = re.sub(r"\D", "", TEST_NUMBER)
+        phone = _normalise_phone(TEST_NUMBER)
 
     template = REMINDER_MESSAGE if IS_REMINDER else WHATSAPP_MESSAGE
     sum_insured = _indian_number(row.get("sum_insured", ""))

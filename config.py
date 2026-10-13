@@ -44,8 +44,9 @@ CSV_PATH = os.path.join(BASE_DIR, "renewals.csv")         # master data file
 # and the signature. No paragraphs, nothing to read past a glance.
 
 # Phone number shown in messages for customers who need help — same number
-# this WhatsApp bot sends from.
-ADVISOR_PHONE = "9876543210"
+# this WhatsApp bot sends from. Set it in the dashboard's Settings page: it is
+# saved to local_settings.json (never committed), not to this file.
+ADVISOR_PHONE = ""
 
 SIGNATURE = (
     "Regards,\n"
@@ -95,4 +96,24 @@ ATTACH_WITH_FINDER = False
 # The UI's log will print a loud warning on every run while this is True,
 # so you don't forget to turn it off.
 SAFE_TEST_MODE = True
-TEST_NUMBER    = "9876543210"
+TEST_NUMBER    = ""   # set in Settings → saved to local_settings.json, never in git
+
+
+# ─────────────────────────────────────────────
+# SETTINGS SAVED FROM THE DASHBOARD
+# ─────────────────────────────────────────────
+# The Settings page writes local_settings.json next to this file (git-ignored,
+# readable only by you), so real phone numbers never end up in git. Values
+# there override the defaults above.
+import json as _json
+LOCAL_SETTINGS_PATH = os.path.join(BASE_DIR, "local_settings.json")
+EDITABLE_SETTINGS = ("SAFE_TEST_MODE", "TEST_NUMBER", "PROFILE_DIR", "ADVISOR_PHONE",
+                     "WHATSAPP_MESSAGE", "REMINDER_MESSAGE")
+try:
+    with open(LOCAL_SETTINGS_PATH, encoding="utf-8") as _f:
+        _saved = _json.load(_f)
+    for _k in EDITABLE_SETTINGS:
+        if _k in _saved:
+            globals()[_k] = _saved[_k]
+except (FileNotFoundError, ValueError):
+    pass

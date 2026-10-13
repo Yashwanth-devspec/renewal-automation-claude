@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Blocks commits that would put customer data or secrets into git.
+# Enabled once per clone with:  git config core.hooksPath .githooks
+#
+# Refuses:
+#   • data files: *.csv *.pdf *.db *.sqlite *.xlsx *.zip, .env files,
+#     local_settings.json / settings.json / accounts.json, browser profiles,
+#     downloads/ data/ logs/ backups/ snapshots/
+#   • added lines containing an Indian mobile number or an email address
+#     (except the neutral examples below)
+# Only if you are certain a match is harmless:  git commit --no-verify
+
+set -u
+ALLOWED_NUMBERS='9876543210|9999999999'
+ALLOWED_EMAILS='@example\.(com|org)|noreply@|@users\.noreply\.github\.com'
+
+fail=0
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+
+bad_files=$(printf '%s\n' "$staged" | grep -E -i \
+  '\.(csv|pdf|db|sqlite3?|xlsx?|zip|bundle)$|(^|/)\.env($|\.)|(^|/)(local_settings|settings|accounts|connections|health)\.json$|(^|/)(downloads|data|logs|backups|snapshots|profiles|temp_chrome_profile[^/]*)/' \
+  | grep -v -E '(^|/)\.env\.example$')
+if [ -n "$bad_files" ]; then
+  echo "🛑 Commit blocked — these look like customer data or secrets:"
+  printf '   %s\n' $bad_files
+  fail=1
+fi
+
+added=$(git diff --cached -U0 --diff-filter=ACMR -- . ':(exclude)*package-lock.json' ':(exclude).githooks/*' | grep -E '^\+[^+]')
+
+# 10-digit Indian mobiles, optionally written +91 / 91 / with a space or dash in the middle
+phones=$(printf '%s\n' "$added" | grep -o -E '(^|[^0-9])(\+?91[ -]?)?[6-9][0-9]{4}[ -]?[0-9]{5}([^0-9]|$)' \
+  | tr -cd '0-9\n' | sed -E 's/^91([6-9][0-9]{9})$/\1/' | grep -v -E "^($ALLOWED_NUMBERS)$" | sort -u)
+if [ -n "$phones" ]; then
+  echo "🛑 Commit blocked — mobile number(s) in the changes:"
+  printf '%s\n' "$phones" | sed -E 's/^(..).*(..)$/   \1******\2/'
+  echo "   Real numbers belong in Settings (saved outside git), not in code. Use 9876543210 as an example."
+  fail=1
+fi
+
+emails=$(printf '%s\n' "$added" | grep -o -E '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | grep -v -E "$ALLOWED_EMAILS" | sort -u)
+if [ -n "$emails" ]; then
+  echo "🛑 Commit blocked — email address(es) in the changes:"
+  printf '%s\n' "$emails" | sed -E 's/^(.{3})[^@]*/   \1***/'
+  echo "   Use name@example.com in examples."
+  fail=1
+fi
+
+exit $fail

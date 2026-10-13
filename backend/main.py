@@ -103,70 +103,6 @@ def _tag_for(line):
     if any(w in ll for w in ("❌", "error", "fail", "exception")): return "err"
     return "dim"
 
-# Config helpers
-def _cfg_read_raw(key):
-    try:
-        with open(CONFIG_PATH, encoding="utf-8") as f:
-            for line in f:
-                m = re.match(rf'^\s*{re.escape(key)}\s*=\s*(.+)', line)
-                if m: return m.group(1).strip()
-    except Exception: pass
-    return ""
-
-def _cfg_clean(raw):
-    return re.sub(r'\s+#.*$', '', raw).strip().strip("\"'")
-
-def _read_multiline_template(key):
-    try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("_cfgtmp", CONFIG_PATH)
-        mod  = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return getattr(mod, key, "")
-    except Exception: return ""
-
-def _cfg_write(key, literal):
-    try:
-        with open(CONFIG_PATH, encoding="utf-8") as f:
-            lines = f.readlines()
-        out = []
-        for line in lines:
-            m = re.match(rf'^(\s*{re.escape(key)}\s*=\s*)(.+)', line)
-            out.append(f"{m.group(1)}{literal}\n" if m else line)
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            f.writelines(out)
-        return True
-    except Exception as e: return str(e)
-
-def _write_template_assignment(key: str, text: str):
-    try:
-        if not os.path.exists(CONFIG_PATH):
-            return "config.py not found"
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-        pattern = re.compile(rf"^(\s*{re.escape(key)}\s*=\s*)(.*)")
-        for idx, line in enumerate(lines):
-            m = pattern.match(line)
-            if m:
-                rest = m.group(2).strip()
-                end = idx + 1
-                if rest.startswith("("):
-                    depth = rest.count("(") - rest.count(")")
-                    while depth > 0 and end < len(lines):
-                        depth += lines[end].count("(") - lines[end].count(")")
-                        end += 1
-                lines = lines[:idx] + [f"{m.group(1)}{repr(text)}\n"] + lines[end:]
-                with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-                    f.writelines(lines)
-                return True
-        lines.append(f"{key} = {repr(text)}\n")
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            f.writelines(lines)
-        return True
-    except Exception as e:
-        return str(e)
-
-
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
@@ -242,8 +178,8 @@ def _status() -> dict:
         "stopping": state.stop_requested and state.running,
         "last_event": state.last_event,
         "csv": _csv_summary(),
-        "safe_test_mode": "True" in _cfg_read_raw("SAFE_TEST_MODE"),
-        "test_number": _cfg_clean(_cfg_read_raw("TEST_NUMBER")),
+        "safe_test_mode": bool(_load_config().SAFE_TEST_MODE),
+        "test_number": _load_config().TEST_NUMBER,
     }
 
 
@@ -422,22 +358,27 @@ def export_renewals_clean():
     )
 
 
+_cfg_cache = {"key": None, "mod": None}
+
+def _load_config():
+    """config.py as the scripts will see it — defaults plus local_settings.json.
+    Re-read only when either file changes (the live status asks often)."""
+    import importlib.util
+    settings_path = os.path.join(BASE_DIR, "local_settings.json")
+    key = tuple(os.path.getmtime(p) if os.path.exists(p) else 0 for p in (CONFIG_PATH, settings_path))
+    if _cfg_cache["key"] != key:
+        spec = importlib.util.spec_from_file_location("_cfgtmp", CONFIG_PATH)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _cfg_cache.update(key=key, mod=mod)
+    return _cfg_cache["mod"]
+
+
 @app.get("/api/config")
 def get_config():
-    keys = ["SAFE_TEST_MODE", "TEST_NUMBER", "PROFILE_DIR", "ADVISOR_PHONE"]
-    res = {}
-    for k in keys:
-        raw = _cfg_read_raw(k)
-        if k == "SAFE_TEST_MODE":
-            res[k] = "True" in raw
-        else:
-            res[k] = _cfg_clean(raw)
-    
-    # We skip updating WHATSAPP_MESSAGE and REMINDER_MESSAGE via UI for now to avoid regex complexity
-    # We can still read them though
-    res["WHATSAPP_MESSAGE"] = _read_multiline_template("WHATSAPP_MESSAGE")
-    res["REMINDER_MESSAGE"] = _read_multiline_template("REMINDER_MESSAGE")
-    return res
+    cfg = _load_config()
+    return {k: (bool(getattr(cfg, k, False)) if k == "SAFE_TEST_MODE" else getattr(cfg, k, ""))
+            for k in cfg.EDITABLE_SETTINGS}
 
 class ConfigUpdate(BaseModel):
     SAFE_TEST_MODE: bool
@@ -449,26 +390,24 @@ class ConfigUpdate(BaseModel):
 
 @app.post("/api/config")
 def update_config(data: ConfigUpdate):
-    errors = []
-    # simple fields
-    for k in ["SAFE_TEST_MODE", "TEST_NUMBER", "PROFILE_DIR", "ADVISOR_PHONE"]:
-        val = getattr(data, k)
-        if k == "SAFE_TEST_MODE":
-            literal = "True" if val else "False"
-        else:
-            literal = repr(val)  # a quote typed in Settings can't break config.py
-        r = _cfg_write(k, literal)
-        if r is not True: errors.append(f"{k}: {r}")
-
-    if data.WHATSAPP_MESSAGE:
-        r = _write_template_assignment("WHATSAPP_MESSAGE", data.WHATSAPP_MESSAGE)
-        if r is not True: errors.append(f"WHATSAPP_MESSAGE: {r}")
-
-    if data.REMINDER_MESSAGE:
-        r = _write_template_assignment("REMINDER_MESSAGE", data.REMINDER_MESSAGE)
-        if r is not True: errors.append(f"REMINDER_MESSAGE: {r}")
-
-    return {"status": "ok" if not errors else "error", "errors": errors}
+    """Save to local_settings.json (git-ignored, owner-only) — never into config.py,
+    so real phone numbers can't be committed."""
+    try:
+        path = _load_config().LOCAL_SETTINGS_PATH
+        saved = {}
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                saved = json.load(f)
+        values = data.model_dump() if hasattr(data, "model_dump") else data.dict()
+        saved.update({k: v for k, v in values.items() if not (k.endswith("_MESSAGE") and not v)})
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(saved, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+        return {"status": "ok", "errors": []}
+    except Exception as e:
+        return {"status": "error", "errors": [str(e)]}
 
 class RunRequest(BaseModel):
     mode: str
