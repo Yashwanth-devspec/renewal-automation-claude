@@ -12,7 +12,7 @@
 
 set -u
 ALLOWED_NUMBERS='9876543210|9999999999'
-ALLOWED_EMAILS='@example\.(com|org)|noreply@|@users\.noreply\.github\.com'
+ALLOWED_EMAILS='@example\.(com|org)|noreply@|@users\.noreply\.github\.com|^git@(github|gitlab)\.com'
 
 fail=0
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
