@@ -145,7 +145,7 @@ export default function App() {
     try {
       const d = await (await apiFetch('/api/auth/status')).json()
       if (!d.authenticated) { setState('out'); return }
-      const session: Session = { user: d.user, name: d.name, role: d.role, advisors: d.advisors }
+      const session: Session = { user: d.user, name: d.name, role: d.role, advisors: d.advisors, laptop: !!d.laptop }
       if (session.role === 'admin') {
         const ids = (session.advisors || []).map(a => a.id)
         const keep = [advisor, remembered()].find(id => id && ids.includes(id)) || ids[0] || ''
