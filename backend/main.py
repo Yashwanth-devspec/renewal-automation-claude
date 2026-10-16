@@ -372,7 +372,7 @@ async def _daily_health_checks():
     while True:
         await asyncio.sleep(60)
         now = datetime.now()
-        if now.strftime("%H:%M") < HEALTH_CHECK_TIME:
+        if HEALTH_CHECK_TIME == "off" or now.strftime("%H:%M") < HEALTH_CHECK_TIME:
             continue
         today = now.strftime("%Y-%m-%d")
         for a in accounts.advisors():
@@ -548,6 +548,19 @@ def _show_phone(number) -> str:
     return f"+91 {digits[:5]} {digits[5:]}" if len(digits) == 10 else ""
 
 
+SCREENS_TTL = 3.0
+
+def screens_open(ws: Workspace) -> dict:
+    """Is each browser open? Asking Chrome can take up to a second (on Windows even when
+    it's simply closed), and the live stream asks 5× a second — so remember it briefly."""
+    hit = ws._caches.get("screens")
+    if hit and time.time() - hit[0] < SCREENS_TTL:
+        return hit[1]
+    value = {name: chrome.is_running(name, ws.port(name)) for name in SCREEN_URLS}
+    ws._caches["screens"] = (time.time(), value)
+    return value
+
+
 def status(ws: Workspace) -> dict:
     """Everything one advisor's dashboard needs, pushed by /api/events."""
     s = settings(ws)
@@ -560,7 +573,7 @@ def status(ws: Workspace) -> dict:
         "safe_test_mode": bool(s["SAFE_TEST_MODE"]),
         "test_number": _show_phone(s["TEST_NUMBER"]),
         "attention": ws.attention,
-        "screens": {name: chrome.is_running(name, ws.port(name)) for name in SCREEN_URLS},
+        "screens": screens_open(ws),
         "connections": connections_view(ws),
         # first-time setup step 1: signature filled in, and a test number while in test mode
         "details_ready": bool(str(s["ADVISOR_NAME"]).strip() and len(re.sub(r"\D", "", str(s["ADVISOR_PHONE"]))) >= 10
@@ -1381,6 +1394,7 @@ async def screen_open(name: str, ws: Workspace = Depends(workspace_for)):
         await asyncio.to_thread(chrome.launch, name, port, ws.profile(name))
         await asyncio.sleep(1)
         await screen.navigate(port, SCREEN_URLS[name])
+    ws._caches.pop("screens", None)
     return {"status": "ok"}
 
 
@@ -1389,6 +1403,7 @@ async def screen_close(name: str, ws: Workspace = Depends(workspace_for)):
     if ws.uses(name):
         raise HTTPException(status_code=409, detail="The run is using this browser")
     await asyncio.to_thread(chrome.stop, name, ws.port(name))
+    ws._caches.pop("screens", None)
     return {"status": "ok"}
 
 
@@ -1475,7 +1490,7 @@ async def stream_events(request: Request, ws: Workspace = Depends(workspace_for)
         nonlocal after
         sent_status, idle_ticks = None, 0
         while not await request.is_disconnected():
-            st = json.dumps(status(ws), sort_keys=True)
+            st = json.dumps(await asyncio.to_thread(status, ws), sort_keys=True)   # off the server's main loop
             if st != sent_status:
                 sent_status = st
                 yield f"event: status\ndata: {st}\n\n"

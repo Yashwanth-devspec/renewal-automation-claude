@@ -71,7 +71,8 @@ def start_app(root: str) -> subprocess.Popen:
         "DATA_DIR": data,
         "BACKUP_DIR": os.path.join(root, "backups"),
         "HEADLESS": "0",                    # Chrome windows can be seen (they work in the background)
-        "HEALTH_CHECK_TIME": "00:00",       # the daily check runs once, soon after the app starts
+        "HEALTH_CHECK_TIME": "off",         # no automatic check: it would block Send right when the app opens
+                                            # (runs stop safely if a website changed; "Check now" still works)
         "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
     })
     log = open(log_path, "a", encoding="utf-8")

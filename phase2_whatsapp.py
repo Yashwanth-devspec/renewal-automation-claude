@@ -38,14 +38,10 @@ import re
 import csv
 import sys
 import time
-import json
 import random
-import shutil
 import signal
-import subprocess
 from typing import Optional, Tuple
 from datetime import datetime
-from pathlib import Path
 
 import pandas as pd
 from playwright.sync_api import sync_playwright
@@ -100,8 +96,8 @@ TRACKING_COLUMN = "reminder_sent" if IS_REMINDER else "notice_sent"
 
 # WhatsApp Web selectors live in sites.py (the one file to update when WhatsApp changes)
 from sites import (  # noqa: E402
-    NEW_CHAT_BTN, DRAWER, DRAWER_SEARCH, DRAWER_SPINNER, DRAWER_ROWS, DRAWER_NO_RESULT,
-    DRAWER_NEW_GROUP, DRAWER_OUTSIDE, COMPOSE_BOX, ATTACH_BTN, ATTACH_DOCUMENT, CAPTION_BOX,
+    NEW_CHAT_BTN, DRAWER_SEARCH, DRAWER_SPINNER, DRAWER_ROWS, DRAWER_NO_RESULT,
+    DRAWER_NEW_GROUP, DRAWER_OUTSIDE, COMPOSE_BOX, ATTACH_BTN, CAPTION_BOX,
     PREVIEW_DOC, PREVIEW_SEND, WA_CHAT_LIST, WA_QR, WHATSAPP_URL, WHATSAPP_DISMISS_POPUP_JS,
     CHAT_TITLE, MESSAGE_ROW, MESSAGE_LEFT_STATUSES, MESSAGE_PENDING_STATUS,
 )
@@ -205,7 +201,7 @@ def run_whatsapp_sender() -> bool:
 
     log("Starting Chrome for WhatsApp Web…")
     try:
-        chrome_proc = chrome.launch("whatsapp")
+        chrome.launch("whatsapp")
     except Exception as e:
         log(f"❌ Could not start Chrome: {e}")
         return False
@@ -268,7 +264,7 @@ def _connect_with_retry(p, cdp_url: str, max_attempts: int = 3) -> tuple:
                 page = ctx.new_page()
             _keep_page_active(page)
 
-            print(f"  ✅ Connected!")
+            print("  ✅ Connected!")
             return browser, page
         except Exception as e:
             print(f"  ⚠️  Connection attempt {attempt} failed: {e}")
@@ -304,7 +300,7 @@ def _wait_for_whatsapp_ready(page, max_wait_seconds: int = 180) -> bool:
             qr = page.locator(WA_QR)
             if qr.count() > 0 and qr.is_visible():
                 if elapsed - last_print >= 10:
-                    print(f"  📱 ACTION REQUIRED — WhatsApp needs linking: open the WhatsApp screen in the dashboard "
+                    print("  📱 ACTION REQUIRED — WhatsApp needs linking: open the WhatsApp screen in the dashboard "
                           f"and scan the QR code with your phone ({elapsed}s elapsed)", flush=True)
                     last_print = elapsed
 
@@ -876,7 +872,8 @@ def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]
     # The preview must show THIS customer's file before anything is sent.
     try:
         page.wait_for_selector(CAPTION_BOX, timeout=20000)
-        page.wait_for_selector(PREVIEW_DOC.format(file_name=file_name), timeout=10000)
+        css_name = file_name.replace("\\", "\\\\").replace("'", "\\'")   # e.g. D'SOUZA_123.pdf
+        page.wait_for_selector(PREVIEW_DOC.format(file_name=css_name), timeout=10000)
     except Exception:
         _reset_ui(page)
         return "Failed", "document preview did not show the right PDF"

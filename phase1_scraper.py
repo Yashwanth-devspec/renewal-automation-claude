@@ -26,14 +26,8 @@ import re
 import sys
 import time
 import signal
-import csv
-import shutil
-import subprocess
-import json
 from typing import Optional, List
-from datetime import datetime, timedelta
-from pathlib import Path
-from calendar import monthrange
+from datetime import datetime
 
 import pandas as pd
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
@@ -216,7 +210,7 @@ def run_scraper() -> bool:
     # Note: PDFs on disk are reused if they exist (no unnecessary re-download).
     df = pd.DataFrame(columns=COLUMNS)
     df.to_csv(CSV_PATH, index=False)  # write headers-only file immediately
-    log(f"🗑️  renewals.csv cleared — starting fresh scrape")
+    log("🗑️  renewals.csv cleared — starting fresh scrape")
 
     log(f"Mode: {RENEWAL_MODE}  (skip_download={SKIP_DOWNLOAD})")
 
@@ -751,9 +745,9 @@ def _navigate_to_renewals(page):
         renewal_url = (
             f"{PORTAL_URL}{PORTAL_RENEWAL_PATH}"
             f"?appliedFilter={encoded}"
-            f"&renewalType=upcoming&renewalSubType=defaults"
+            "&renewalType=upcoming&renewalSubType=defaults"
         )
-        log(f"  Navigating to Renewals with date filter pre-applied in URL")
+        log("  Navigating to Renewals with date filter pre-applied in URL")
         log(f"    Range: {env_from} → {env_to}")
     else:
         renewal_url = f"{PORTAL_URL}{PORTAL_RENEWAL_PATH}"
@@ -1316,7 +1310,7 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     # A fresh notice every run — Star Health may reissue it (e.g. a changed premium).
     # Reused only when it was already downloaded today (e.g. a run restarted after Stop).
     if os.path.exists(final_path) and datetime.fromtimestamp(os.path.getmtime(final_path)).date() == datetime.now().date():
-        log(f"  ⏭  PDF already downloaded today, reusing it.")
+        log("  ⏭  PDF already downloaded today, reusing it.")
         return final_path
     target_path = final_path + ".download"   # the old notice is replaced only by a valid new PDF
 
@@ -1366,7 +1360,7 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
             # Find where the actual PDF starts and ends
             pdf_start = content.find(b'%PDF-')
             if pdf_start == -1:
-                log(f"  ❌ FATAL: Could not find PDF magic bytes in the file!")
+                log("  ❌ FATAL: Could not find PDF magic bytes in the file!")
                 log(f"  First 100 bytes: {content[:100]}")
                 raise RuntimeError("Downloaded file does not contain a PDF")
 
@@ -1386,7 +1380,7 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
 
             log(f"  ✅ Extracted {len(pdf_bytes)} bytes of pure PDF from the multipart response.")
         else:
-            log(f"  ✅ SUCCESS: Valid PDF downloaded.")
+            log("  ✅ SUCCESS: Valid PDF downloaded.")
 
         safe_replace(target_path, final_path)
         return final_path

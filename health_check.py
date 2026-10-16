@@ -49,7 +49,7 @@ def check_portal(p) -> dict:
     os.environ["RENEWAL_TO"] = (datetime.now() + timedelta(days=60)).strftime("%Y-%m-%d")
     import phase1_scraper as scraper
 
-    proc = chrome.launch("portal")
+    chrome.launch("portal")
     page = None
     try:
         b, page = _connect(p, "portal")
@@ -97,7 +97,7 @@ def check_portal(p) -> dict:
 def check_whatsapp(p) -> dict:
     import phase2_whatsapp as sender
 
-    proc = chrome.launch("whatsapp")
+    chrome.launch("whatsapp")
     page = None
     try:
         b, page = _connect(p, "whatsapp")
