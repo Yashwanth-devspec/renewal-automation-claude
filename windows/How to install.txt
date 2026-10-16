@@ -1,0 +1,26 @@
+STAR RENEWALS - HOW TO INSTALL (Windows)
+========================================
+
+Needs: Windows 10 or 11, internet, and about 15 minutes the first time.
+
+1. Right-click the zip file  ->  "Extract All..."  ->  Extract.
+2. Open the extracted folder and double-click  "Install".
+   - If Windows says "Windows protected your PC": click "More info" -> "Run anyway".
+   - A black window shows the progress. Wait until it says "All done".
+3. Double-click "Star Renewals" on the desktop. The dashboard opens in the browser.
+
+FIRST TIME ONLY
+- Settings: your name, phone, the test number (keep Test mode ON for the first try).
+- Connections: log in to the Star Health portal (user ID, OTP) and scan the
+  WhatsApp QR code from your phone (WhatsApp -> Linked devices -> Link a device).
+  Both are remembered after that.
+
+EVERY DAY
+- Double-click "Star Renewals" -> pick the dates -> Send Renewal Notices.
+- You can keep using the laptop while it works. Don't close the Chrome windows it opens.
+
+UPDATING
+- Extract the new zip and double-click "Install" again.
+  Your customers, logins and settings are kept.
+
+Your data is kept in:  %LOCALAPPDATA%\StarRenewals\data

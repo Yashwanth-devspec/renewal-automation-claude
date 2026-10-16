@@ -39,3 +39,6 @@ temp_chrome_profile_wa/
 
 # Debug scripts
 debug_card.py
+
+# built packages
+dist/
