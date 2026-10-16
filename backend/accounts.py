@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Optional
 
 from config import DATA_DIR
+from fileutil import safe_replace
 
 PATH = os.path.join(DATA_DIR, "accounts.json")
 ID_RE = re.compile(r"^[a-z0-9_]{2,20}$")
@@ -51,7 +52,7 @@ def _save(data: dict):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)
     os.chmod(tmp, 0o600)
-    os.replace(tmp, PATH)
+    safe_replace(tmp, PATH)
 
 
 def get(uid: str) -> Optional[dict]:

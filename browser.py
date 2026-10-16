@@ -39,12 +39,20 @@ def is_running(name: str, port: int = 0) -> bool:
         return False
 
 
+def _windows_browsers() -> list:
+    """Where Chrome (then Edge, which every Windows PC has) is installed on Windows."""
+    roots = [os.environ.get(v, "") for v in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+    chrome = [os.path.join(r, "Google", "Chrome", "Application", "chrome.exe") for r in roots if r]
+    edge = [os.path.join(r, "Microsoft", "Edge", "Application", "msedge.exe") for r in roots if r]
+    return chrome + edge
+
+
 def find_chrome() -> str:
-    """CHROME_BINARY if set, else Google Chrome / Chromium, else Playwright's own Chromium."""
+    """CHROME_BINARY if set, else Google Chrome / Chromium (Edge on Windows), else Playwright's own Chromium."""
     if CHROME_BINARY:
         return CHROME_BINARY
-    candidates = [MAC_CHROME] + [shutil.which(n) or "" for n in
-                                 ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")]
+    candidates = [MAC_CHROME] + (_windows_browsers() if sys.platform == "win32" else []) + \
+                 [shutil.which(n) or "" for n in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")]
     for c in candidates:
         if c and os.path.exists(c):
             return c
@@ -100,13 +108,29 @@ def _close_gracefully(port: int) -> bool:
     return False
 
 
+def _force_quit(port: int):
+    """Last resort for a Chrome that won't close: end the processes started with this DevTools port."""
+    try:
+        if sys.platform == "win32":
+            # PowerShell finds them by command line (Chrome and Edge alike); no extra tools needed
+            script = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "
+                      f"'remote-debugging-port={port}(\\s|$)' }} | "
+                      "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                           capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            subprocess.run(["pkill", "-f", f"remote-debugging-port={port} "], capture_output=True)
+            subprocess.run(["pkill", "-f", f"remote-debugging-port={port}$"], capture_output=True)
+    except (OSError, subprocess.SubprocessError):
+        pass   # nothing more we can do; the next launch tries again
+
+
 def stop(name: str, port: int = 0):
     """Close the Chrome on this job's port — gracefully first, force-quit only if it hangs."""
     port = port_for(name, port)
     if not is_running(name, port) or _close_gracefully(port):
         return
-    subprocess.run(["pkill", "-f", f"remote-debugging-port={port} "], capture_output=True)
-    subprocess.run(["pkill", "-f", f"remote-debugging-port={port}$"], capture_output=True)
+    _force_quit(port)
     for _ in range(20):
         if not is_running(name, port):
             return
@@ -137,7 +161,8 @@ def launch(name: str, port: int = 0, profile: str = "") -> subprocess.Popen:
         args += ["--disable-dev-shm-usage"]          # small /dev/shm inside Docker
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             args += ["--no-sandbox"]                 # Chrome's sandbox can't run as root
-    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for _ in range(80):
         if is_running(name, port):
             return proc

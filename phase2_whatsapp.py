@@ -56,6 +56,7 @@ from config import (
     DRY_RUN_WHATSAPP, ADVISOR_PHONE, ADVISOR_NAME, ADVISOR_TITLE, ADVISOR_COMPANY,
 )
 import browser as chrome  # shared Chrome launcher (browser.py)
+from fileutil import safe_replace  # Windows: retry if the dashboard is reading the file
 
 # Let the backend's terminate() unwind through `finally` so Chrome is closed.
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -225,7 +226,7 @@ def run_whatsapp_sender() -> bool:
 def _save(df: pd.DataFrame):
     tmp = f"{CSV_PATH}.tmp"
     df.to_csv(tmp, index=False)
-    os.replace(tmp, CSV_PATH)
+    safe_replace(tmp, CSV_PATH)
 
 
 def _print_whatsapp_load_error():

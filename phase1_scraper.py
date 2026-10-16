@@ -42,6 +42,7 @@ from config import (
     DOWNLOADS_DIR, CSV_PATH, STOP_FLAG,
 )
 import browser as chrome  # shared Chrome launcher (browser.py)
+from fileutil import safe_replace  # Windows: retry if the dashboard is reading the file
 from sites import (  # everything specific to the portal's pages — the one file to update when it changes
     PORTAL_URL, PORTAL_RENEWAL_PATH, PORTAL_LOGIN_HINTS, PORTAL_TOKEN_COOKIE,
     CARD_POLICY_LABEL, CARD_EXPIRY_LABEL, CARD_PREMIUM_LABEL, CARD_GRACE_LABEL, CARD_SUM_INSURED_LABEL,
@@ -166,7 +167,7 @@ def save_csv_safe(df: pd.DataFrame, path: str):
     """Atomically write dataframe to CSV."""
     tmp_path = f"{path}.tmp"
     df.to_csv(tmp_path, index=False)
-    os.replace(tmp_path, path)
+    safe_replace(tmp_path, path)
 
 
 def save_csv(df: pd.DataFrame):
@@ -1387,7 +1388,7 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
         else:
             log(f"  ✅ SUCCESS: Valid PDF downloaded.")
 
-        os.replace(target_path, final_path)
+        safe_replace(target_path, final_path)
         return final_path
     except Exception as e:
         log(f"  ⚠️  Download failed: {e}")

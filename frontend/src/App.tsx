@@ -15,6 +15,7 @@ interface Session {
   name: string
   role: 'admin' | 'advisor'
   advisors?: { id: string, name: string }[]   // admin only
+  laptop?: boolean                              // desktop install: always signed in, no log out
 }
 
 const WORKSPACE_TABS = [
@@ -98,9 +99,11 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
 
         <div style={{ margin: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
           {hasWorkspace && <RunBadge />}
-          <button className="outline-btn btn-sm" onClick={onLogout} style={{ justifyContent: 'flex-start' }}>
-            <LogOut size={15} /> Log out ({session.user})
-          </button>
+          {!session.laptop && (
+            <button className="outline-btn btn-sm" onClick={onLogout} style={{ justifyContent: 'flex-start' }}>
+              <LogOut size={15} /> Log out ({session.user})
+            </button>
+          )}
         </div>
       </div>
 

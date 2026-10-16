@@ -20,6 +20,7 @@ import io
 import time
 import zipfile
 import shutil
+import secrets
 import ipaddress
 import pandas as pd
 from datetime import datetime
@@ -41,6 +42,7 @@ import screen                      # noqa: E402  remote screen (portal OTP, What
 import sites                       # noqa: E402  everything specific to the two websites
 import backup                      # noqa: E402  encrypted backups of DATA_DIR
 import customers                   # noqa: E402  the customer book (policies, renewals, mobiles)
+from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
 
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
@@ -52,6 +54,7 @@ ADVISORS_DIR = os.path.join(config.DATA_DIR, "advisors")
 SCREEN_URLS = {"portal": sites.PORTAL_URL, "whatsapp": sites.WHATSAPP_URL}
 BASE_PORT = 9300                   # advisor in slot N gets ports 9300+2N (portal) and 9301+2N (WhatsApp)
 MAX_LOG_LINES = 2000
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # Windows: no console window flashing up per run
 
 # No /docs, /redoc or /openapi.json — they would describe every endpoint to anyone, without a login
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -60,7 +63,15 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 # On the server (COOKIE_SECURE=1) the dashboard comes from the same address, so no
 # other site is ever allowed to call the API with an advisor's login.
 DEV_ORIGIN_RE = re.compile(r"https?://(localhost|127\.0\.0\.1)(:\d+)?")
-if not auth.COOKIE_SECURE:
+
+# Laptop mode (the Windows/Mac desktop install): one person, their own computer.
+# The dashboard opens without a login — but only for requests from this computer
+# that are addressed to localhost (blocks other machines and DNS-rebinding tricks).
+LAPTOP_MODE = os.environ.get("LAPTOP_MODE", "0") == "1"
+LAPTOP_ID = "me"
+LOCAL_HOSTS = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$")
+
+if not auth.COOKIE_SECURE and not LAPTOP_MODE:
     app.add_middleware(
         CORSMiddleware,
         allow_origin_regex=DEV_ORIGIN_RE.pattern,
@@ -127,7 +138,7 @@ class Workspace:
         tmp = self.connections_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.connections, f)
-        os.replace(tmp, self.connections_path)
+        safe_replace(tmp, self.connections_path)
 
     # Chrome: own ports and session folders per advisor
     def port(self, name: str) -> int:
@@ -142,7 +153,9 @@ class Workspace:
     def script_env(self, **extra) -> dict:
         """Environment for phase 1/2: everything points at this advisor's folder and ports."""
         env = os.environ.copy()
-        env.update({"DATA_DIR": self.dir, "PYTHONUNBUFFERED": "1",
+        # PYTHONUTF8/PYTHONIOENCODING: the scripts' log has emoji and ₹ — Windows' default
+        # console encoding can't write them and the script would crash on its first line
+        env.update({"DATA_DIR": self.dir, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
                     "PORTAL_PORT": str(self.port("portal")), "WHATSAPP_PORT": str(self.port("whatsapp")),
                     "PORTAL_PROFILE_DIR": self.profile("portal"), "WHATSAPP_PROFILE_DIR": self.profile("whatsapp")})
         env.update({k: str(v) for k, v in extra.items()})
@@ -259,21 +272,17 @@ def _tag_for(line):
 def run_script(ws: Workspace, path: str, env: dict) -> bool:
     try:
         ws.current_proc = subprocess.Popen([sys.executable, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                           text=True, bufsize=1, env=env, cwd=BASE_DIR)
-        if sys.platform == "darwin":   # keep a Mac awake during the run (servers don't sleep)
-            try:
-                subprocess.Popen(["caffeinate", "-dis", "-w", str(ws.current_proc.pid)],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                pass
-        for line in ws.current_proc.stdout:
-            line = line.rstrip()
-            if line:
-                if "❌" in line:
-                    ws.last_error = re.sub(r"^\[\d\d:\d\d:\d\d\]\s*", "", line).replace("❌", "").strip()
-                track_progress(ws, line)
-                log_append(ws, line, _tag_for(line))
-        ws.current_proc.wait()
+                                           encoding="utf-8", errors="replace", bufsize=1, env=env, cwd=BASE_DIR,
+                                           creationflags=NO_WINDOW)
+        with keep_awake():   # a laptop must not fall asleep mid-run (servers don't sleep)
+            for line in ws.current_proc.stdout:
+                line = line.rstrip()
+                if line:
+                    if "❌" in line:
+                        ws.last_error = re.sub(r"^\[\d\d:\d\d:\d\d\]\s*", "", line).replace("❌", "").strip()
+                    track_progress(ws, line)
+                    log_append(ws, line, _tag_for(line))
+            ws.current_proc.wait()
         ws.current_proc.stdout.close()
         ok = ws.current_proc.returncode == 0
         ws.current_proc = None
@@ -318,7 +327,8 @@ def run_health_check(ws: Workspace, why: str) -> bool:
         log_append(ws, f"=== {why}: checking the portal and WhatsApp still work (nothing is sent) ===")
         env = ws.script_env(HEALTH_PARTS=",".join(parts))
         proc = subprocess.Popen([sys.executable, HEALTH_SCRIPT], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, bufsize=1, env=env, cwd=BASE_DIR)
+                                encoding="utf-8", errors="replace", bufsize=1, env=env, cwd=BASE_DIR,
+                                           creationflags=NO_WINDOW)
         result = {}
         for line in proc.stdout:
             line = line.rstrip()
@@ -346,7 +356,7 @@ def run_health_check(ws: Workspace, why: str) -> bool:
         tmp = ws.health_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(health, f)
-        os.replace(tmp, ws.health_path)
+        safe_replace(tmp, ws.health_path)
         log_append(ws, {"ok": "✅ Check passed — everything works.",
                         "attention": "⚠️  Check: a login needs renewing (see the dashboard).",
                         "broken": "❌ Check found a problem — a website may have changed (see the dashboard)."}[overall],
@@ -452,7 +462,7 @@ def save_settings(ws: Workspace, values: dict):
     tmp = ws.settings_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(saved, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, ws.settings_path)
+    safe_replace(tmp, ws.settings_path)
 
 
 # ── CSV helpers ──────────────────────────────────────────────────────────────
@@ -562,8 +572,16 @@ def status(ws: Workspace) -> dict:
 
 
 # ── Who is asking, and which workspace they may use ──────────────────────────
+def is_local_request(request: Request) -> bool:
+    peer = request.client.host if request.client else ""
+    return peer in ("127.0.0.1", "::1") and bool(LOCAL_HOSTS.match(request.headers.get("host", "")))
+
+
 def account_from_request(request: Request):
-    """The logged-in account — None if not logged in, removed, or the password was changed since."""
+    """The logged-in account — None if not logged in, removed, or the password was changed since.
+    In laptop mode, the computer's own user is always signed in (local requests only)."""
+    if LAPTOP_MODE:
+        return accounts.get(LAPTOP_ID) if is_local_request(request) else None
     parsed = auth.read_token(request.cookies.get(auth.COOKIE, ""))
     if not parsed:
         return None
@@ -658,13 +676,15 @@ def same_site_origin(request: Request) -> bool:
         return True
     if urlparse(origin).netloc == request.headers.get("host", ""):
         return True
-    return not auth.COOKIE_SECURE and bool(DEV_ORIGIN_RE.fullmatch(origin))
+    return not auth.COOKIE_SECURE and not LAPTOP_MODE and bool(DEV_ORIGIN_RE.fullmatch(origin))
 
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     """Registered last, so it wraps everything — every response gets the headers, even errors."""
-    if request.method in UNSAFE_METHODS and request.url.path.startswith("/api/") and not same_site_origin(request):
+    if LAPTOP_MODE and not is_local_request(request):
+        response = JSONResponse({"detail": "This dashboard only opens on this computer"}, status_code=403)
+    elif request.method in UNSAFE_METHODS and request.url.path.startswith("/api/") and not same_site_origin(request):
         response = JSONResponse({"detail": "Request from another website refused"}, status_code=403)
     else:
         response = await call_next(request)
@@ -700,7 +720,11 @@ async def _close_idle_screens():
 @app.on_event("startup")
 async def _startup():
     os.makedirs(ADVISORS_DIR, exist_ok=True)
-    accounts.bootstrap_admin()
+    if LAPTOP_MODE:
+        if accounts.get(LAPTOP_ID) is None:   # first start on this computer: its one user
+            accounts.create(LAPTOP_ID, "You", secrets.token_urlsafe(24))
+    else:
+        accounts.bootstrap_admin()
     asyncio.create_task(_close_idle_screens())
     asyncio.create_task(_daily_health_checks())
     asyncio.create_task(_nightly_backups())
@@ -755,7 +779,9 @@ def auth_status(request: Request):
     acc = account_from_request(request)
     if not acc:
         return {"authenticated": False}
-    out = {"authenticated": True, "user": acc["id"], "name": acc["name"], "role": acc["role"]}
+    out = {"authenticated": True, "user": acc["id"], "name": acc["name"], "role": acc["role"], "laptop": LAPTOP_MODE}
+    if LAPTOP_MODE:   # show the name they set in Settings, not the internal account name
+        out["name"] = str(settings(get_workspace(acc["id"]))["ADVISOR_NAME"]).strip() or "You"
     if acc["role"] == "admin":
         out["advisors"] = [{"id": a["id"], "name": a["name"]} for a in accounts.advisors()]
     return out
@@ -1228,7 +1254,7 @@ def confirm_send(req: ConfirmSendRequest, ws: Workspace = Depends(workspace_for)
             writer = csv.DictWriter(f, fieldnames=fieldnames)
             writer.writeheader()
             writer.writerows(rows)
-        os.replace(tmp, ws.csv)
+        safe_replace(tmp, ws.csv)
         n_ex = sum(r["send_whatsapp"] == "No" for r in rows)
         return {"confirmed": len(rows) - n_ex, "excluded": n_ex}
     except Exception as e:
@@ -1288,6 +1314,10 @@ def stop_run(ws: Workspace = Depends(workspace_for)):
             except subprocess.TimeoutExpired:
                 log_append(ws, "⛔ Still running after 90s — forcing stop.", "warn")
                 proc.terminate()
+                # a forced stop gives the script no chance to close its Chrome (on Windows
+                # at all) — close it properly here so the logins are kept
+                for name in SCREEN_URLS:
+                    chrome.stop(name, ws.port(name))
         threading.Thread(target=force_stop_if_stuck, daemon=True).start()
     return {"status": "stop_requested"}
 
