@@ -64,6 +64,13 @@ WHATSAPP_MESSAGE = "🔔 *RENEWAL DUE {due_in}* · Star Health\n\n*{name}*, your
 # (i.e. haven't paid yet).
 REMINDER_MESSAGE = "⏰ *REMINDER · Renewal due {due_in}*\n\n*{name}*, your Star Health policy is still pending renewal.\n\n> 📅 Due date: *{due_date}*\n> 💰 Premium: *₹{premium}*\n> 📄 Policy No: {policy_no}\n\n👉 Reply *YES* and I'll send your renewal link.\nAlready renewed? Please ignore this 🙏\n\n_{advisor_name} · {advisor_title} · 📞 {advisor_phone}_"
 
+# When several policies share ONE mobile number (a customer's own, parents' and
+# children's policies), they go together: ONE message listing them all, instead
+# of the same long message 2-3 times. {greeting} is "Venkat Reddy" when all the
+# policies carry the same name, else a plain hello; {policies} is the list.
+FAMILY_NOTICE_MESSAGE = "🔔 *{count} POLICIES DUE FOR RENEWAL* · Star Health\n\n*{greeting}*, {count} health policies on this number are due for renewal:\n\n{policies}\n\n📎 *{count} renewal notices attached* — one PDF for each policy above. This PDF is 1️⃣; the others follow just below, numbered the same way.\n👉 Reply *YES* and I'll send the renewal links.\n\n_{advisor_name} · {advisor_title}_\n_{advisor_company} · 📞 {advisor_phone}_"
+FAMILY_REMINDER_MESSAGE = "⏰ *REMINDER · {count} policies pending renewal*\n\n*{greeting}*, these {count} Star Health policies on this number are still pending renewal:\n\n{policies}\n\n👉 Reply *YES* and I'll send the renewal links.\nAlready renewed? Please ignore this 🙏\n\n_{advisor_name} · {advisor_title} · 📞 {advisor_phone}_"
+
 # ─────────────────────────────────────────────
 # BEHAVIOUR FLAGS
 # ─────────────────────────────────────────────

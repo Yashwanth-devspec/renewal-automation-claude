@@ -14,6 +14,11 @@ Modes (set via RENEWAL_MODE env var, defaults to "notice"):
     reminder  → short text-only reminder (NO attachment). Sends to rows with
                 reminder_sent=No.
 
+Policies that share one mobile number (own, parents', children's) go TOGETHER:
+one message listing them all (FAMILY_*_MESSAGE) — for a notice it's the caption
+of the first PDF, and the other PDFs follow in the same chat with a one-line
+label each. Every policy is still tracked and recorded on its own.
+
 Per-customer flow (same steps a person would do on free WhatsApp):
     New chat → type number → wait for WhatsApp's lookup → pick the result
     → (notice) Attach → Document → pick PDF → paste message as caption → Send
@@ -50,6 +55,7 @@ from playwright._impl._errors import TargetClosedError
 from config import (
     CSV_PATH, WHATSAPP_MESSAGE, STOP_FLAG, HISTORY_PATH,
     DRY_RUN_WHATSAPP, ADVISOR_PHONE, ADVISOR_NAME, ADVISOR_TITLE, ADVISOR_COMPANY,
+    FAMILY_NOTICE_MESSAGE, FAMILY_REMINDER_MESSAGE,
 )
 import browser as chrome  # shared Chrome launcher (browser.py)
 from fileutil import safe_replace  # Windows: retry if the dashboard is reading the file
@@ -369,38 +375,53 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
         fails_in_a_row = 0
         aborted = False
         snapshots_taken = 0
-        for i, (idx, row) in enumerate(pending.iterrows()):
+        groups = _group_by_number(pending)
+        if len(groups) < len(pending):
+            log(f"📦 {len(pending)} policies go to {len(groups)} WhatsApp number(s) — "
+                "policies on the same number are sent together in one message.")
+        for i, group in enumerate(groups):
             if _stop_requested():
                 log("🛑 Stop requested — not starting any more customers.")
                 break
 
             start = time.time()
-            name         = row["name"]
-            policy_no    = row["policy_no"]
-            mobile       = row["mobile"].strip()
-            pdf_path     = row.get("pdf_path", "").strip()
-
-            log(f"\n→ [{i+1}/{len(pending)}] {name} ({mobile}) — Policy {policy_no}")
+            rows = [(idx, pending.loc[idx]) for idx in group]
+            first = rows[0][1]
+            mobile = first["mobile"].strip()
+            if len(rows) == 1:
+                log(f"\n→ [{i+1}/{len(groups)}] {first['name']} ({mobile}) — Policy {first['policy_no']}")
+            else:
+                log(f"\n→ [{i+1}/{len(groups)}] {mobile} — {len(rows)} policies together: "
+                    + ", ".join(f"{r['name']} ({r['policy_no']})" for _, r in rows))
             _dismiss_popups(page)
 
-            status, reason = _process_customer(page, row, mobile, pdf_path)
-
-            if status == "Sent":
-                df.loc[idx, TRACKING_COLUMN] = "Yes"
-                df.loc[idx, "send_status"] = "Sent"
-                _record_sent(row)
-                log(f"  ✅ Sent to {name}")
+            if len(rows) == 1:
+                results = [(group[0], *_process_customer(page, first, mobile, first.get("pdf_path", "").strip()))]
             else:
-                df.loc[idx, "send_status"] = f"{status}: {reason}" if reason else status
-                if status in ("Failed", "Unconfirmed") and snapshots_taken < 3:   # what WhatsApp showed
-                    chrome.save_snapshot(page, f"send failed {reason}"[:60])
-                    snapshots_taken += 1
-                log(f"  ⚠️  {name} — {status}{': ' + reason if reason else ''}")
-            df.loc[idx, "sent_at"] = datetime.now().strftime("%d-%m-%Y %H:%M")
+                results = _process_family(page, rows)
+
+            for idx, status, reason in results:
+                row = pending.loc[idx]
+                if status == "Sent":
+                    df.loc[idx, TRACKING_COLUMN] = "Yes"
+                    df.loc[idx, "send_status"] = "Sent" if len(rows) == 1 else f"Sent (together with {len(rows) - 1} more)"
+                    _record_sent(row)
+                    log(f"  ✅ Sent to {row['name']} — Policy {row['policy_no']}")
+                else:
+                    df.loc[idx, "send_status"] = f"{status}: {reason}" if reason else status
+                    log(f"  ⚠️  {row['name']} — {status}{': ' + reason if reason else ''}")
+                df.loc[idx, "sent_at"] = datetime.now().strftime("%d-%m-%Y %H:%M")
             _save(df)
+            statuses = [st for _, st, _ in results]
+            status = next((st for st in statuses if st in ("Failed", "Unconfirmed")), None) \
+                or ("Sent" if "Sent" in statuses else statuses[0])
+            if status in ("Failed", "Unconfirmed") and snapshots_taken < 3:   # what WhatsApp showed
+                reason = next(r for _, st, r in results if st == status)
+                chrome.save_snapshot(page, f"send failed {reason}"[:60])
+                snapshots_taken += 1
 
             elapsed = time.time() - start
-            remaining = len(pending) - i - 1
+            remaining = len(groups) - i - 1
             log(f"  ⏱ done in {elapsed:.1f}s — {remaining} left")
 
             # "Failed" = WhatsApp misbehaved (not a data issue like Not on WhatsApp)
@@ -526,28 +547,8 @@ def _process_customer(page, row, mobile: str, pdf_path: str) -> Tuple[str, str]:
         log(f"  🟡 [SAFE TEST] Redirecting {phone} → {TEST_NUMBER}")
         phone = _normalise_phone(TEST_NUMBER)
 
-    template = REMINDER_MESSAGE if IS_REMINDER else WHATSAPP_MESSAGE
-    sum_insured = _indian_number(row.get("sum_insured", ""))
-    product_type = row.get("product_type", "").strip()
-    # Unknown cover amount / plan — leave out that line instead of showing "₹" or "Plan:"
-    for field, value in (("sum_insured", sum_insured), ("product_type", product_type)):
-        if not value:
-            template = "\n".join(l for l in template.split("\n") if "{" + field + "}" not in l)
     try:
-        message = template.format(
-            name=_display_name(row["name"]),
-            policy_no=row["policy_no"],
-            expiry_date=row["expiry_date"],
-            due_in=_due_in(row["expiry_date"]),
-            due_date=_due_date(row["expiry_date"]),
-            premium=row.get("premium", "").strip(),
-            product_type=product_type,
-            sum_insured=sum_insured,
-            advisor_phone=_display_phone(ADVISOR_PHONE),
-            advisor_name=ADVISOR_NAME,
-            advisor_title=ADVISOR_TITLE,
-            advisor_company=ADVISOR_COMPANY,
-        )
+        message = _fill(REMINDER_MESSAGE if IS_REMINDER else WHATSAPP_MESSAGE, row)
     except (KeyError, IndexError, ValueError) as e:
         return "Failed", f"message template error ({e})"
 
@@ -562,6 +563,154 @@ def _process_customer(page, row, mobile: str, pdf_path: str) -> Tuple[str, str]:
     except Exception as e:
         _reset_ui(page)
         return "Failed", f"unexpected error ({e})"
+
+
+def _signature() -> dict:
+    return {"advisor_phone": _display_phone(ADVISOR_PHONE), "advisor_name": ADVISOR_NAME,
+            "advisor_title": ADVISOR_TITLE, "advisor_company": ADVISOR_COMPANY}
+
+
+def _fill(template: str, row) -> str:
+    """One policy's message from the Settings template (raises on a broken template)."""
+    sum_insured = _indian_number(row.get("sum_insured", ""))
+    product_type = row.get("product_type", "").strip()
+    # Unknown cover amount / plan — leave out that line instead of showing "₹" or "Plan:"
+    template_lines = template.replace("\r\n", "\n").split("\n")
+    for field, value in (("sum_insured", sum_insured), ("product_type", product_type)):
+        if not value:
+            template_lines = [l for l in template_lines if "{" + field + "}" not in l]
+    return "\n".join(template_lines).format(
+        name=_display_name(row["name"]),
+        policy_no=row["policy_no"],
+        expiry_date=row["expiry_date"],
+        due_in=_due_in(row["expiry_date"]),
+        due_date=_due_date(row["expiry_date"]),
+        premium=row.get("premium", "").strip(),
+        product_type=product_type,
+        sum_insured=sum_insured,
+        **_signature(),
+    )
+
+
+# ─────────────────────────────────────────────────────────────
+# Several policies on one number → one message
+# ─────────────────────────────────────────────────────────────
+
+def _group_by_number(pending: pd.DataFrame) -> list:
+    """[[idx, idx…], …] — rows sharing a valid mobile number together (soonest due first),
+    in the order the numbers first appear. A row without a usable number stays on its own."""
+    groups = {}
+    for idx, r in pending.iterrows():
+        mobile = r["mobile"].strip()
+        key = _normalise_phone(mobile) if _valid_phone(mobile) else f"row-{idx}"
+        groups.setdefault(key, []).append(idx)
+    return [sorted(g, key=lambda i: (_expiry_key(pending.loc[i, "expiry_date"]), str(pending.loc[i, "policy_no"])))
+            for g in groups.values()]
+
+
+def _expiry_key(expiry_date: str):
+    try:
+        return datetime.strptime(str(expiry_date).strip(), "%d-%m-%Y")
+    except ValueError:
+        return datetime.max
+
+
+def _family_message(rows: list) -> str:
+    """The one message for several policies on one number (rows: soonest due first).
+    Each policy is its own numbered block, matching the numbered PDFs that follow."""
+    names = {_display_name(r["name"]) for r in rows}
+    blocks = []
+    for n, r in enumerate(rows, 1):
+        product = r.get("product_type", "").strip()
+        premium = r.get("premium", "").strip()
+        block = [f"*{_number_emoji(n)} {_display_name(r['name'])}*" + (f" — {product}" if product else ""),
+                 f"> 📅 Due: *{_due_date(r['expiry_date'])}* ({_due_in(r['expiry_date'])})"]
+        if premium:
+            block.append(f"> 💰 Premium: *₹{premium}*")
+        block.append(f"> 📄 Policy No: {r['policy_no']}")
+        blocks.append("\n".join(block))
+    template = FAMILY_REMINDER_MESSAGE if IS_REMINDER else FAMILY_NOTICE_MESSAGE
+    return template.replace("\r\n", "\n").format(
+        greeting=names.pop() if len(names) == 1 else "Hello",
+        count=len(rows),
+        policies="\n\n".join(blocks),
+        due_in=_due_in(rows[0]["expiry_date"]),
+        **_signature(),
+    )
+
+
+def _number_emoji(n: int) -> str:
+    return f"{n}\ufe0f\u20e3" if 1 <= n <= 9 else f"{n}."
+
+
+def _notice_label(n: int, total: int, row) -> str:
+    """Caption of PDF 2, 3… so each file clearly says which policy it is."""
+    product = row.get("product_type", "").strip()
+    return (f"📄 *Renewal notice {n} of {total}*\n"
+            f"*{_number_emoji(n)} {_display_name(row['name'])}*" + (f" — {product}" if product else "") + "\n"
+            f"Policy No: {row['policy_no']} · Due {_due_date(row['expiry_date'])}")
+
+
+def _process_family(page, rows: list) -> list:
+    """Send several policies on one number together. rows: [(idx, row)], soonest due first.
+    Returns [(idx, status, reason)] — one result per policy.
+
+    Notice: the first PDF carries the whole message as its caption; each other PDF
+    follows in the SAME (already verified) chat with a one-line label. If the first
+    one doesn't go, the others aren't tried — they stay pending for the next run."""
+    results, ready = [], []
+    for idx, row in rows:
+        problem = _cannot_send(row["mobile"].strip(), row.get("pdf_path", "").strip())
+        if problem:
+            results.append((idx, *problem))
+        else:
+            ready.append((idx, row))
+    if len(ready) == 1:
+        idx, row = ready[0]
+        return results + [(idx, *_process_customer(page, row, row["mobile"].strip(), row.get("pdf_path", "").strip()))]
+    if not ready:
+        return results
+
+    phone = _normalise_phone(ready[0][1]["mobile"])
+    if SAFE_TEST_MODE:
+        log(f"  🟡 [SAFE TEST] Redirecting {phone} → {TEST_NUMBER}")
+        phone = _normalise_phone(TEST_NUMBER)
+    try:
+        message = _family_message([r for _, r in ready])
+    except (KeyError, IndexError, ValueError) as e:
+        return results + [(idx, "Failed", f"family message template error ({e})") for idx, _ in ready]
+
+    if DRY_RUN_WHATSAPP:
+        log(f"  [DRY RUN] Would send {len(ready)} policies together to +{phone}")
+        return results + [(idx, "Sent", "") for idx, _ in ready]
+
+    try:
+        first_idx, first = ready[0]
+        status, reason = _send_whatsapp_message(page, phone, message,
+                                                None if IS_REMINDER else first.get("pdf_path", "").strip())
+        if IS_REMINDER or status != "Sent":
+            # a reminder is one text for all of them; a notice whose first part didn't go stops here
+            later = (status, reason) if IS_REMINDER else \
+                ("Failed", f"not sent — the first message to this number {status.lower()}; will go together next time")
+            return results + [(first_idx, status, reason)] + [(idx, *later) for idx, _ in ready[1:]]
+        results.append((first_idx, "Sent", ""))
+        for n, (idx, row) in enumerate(ready[1:], 2):
+            time.sleep(random.uniform(1, 2))
+            caption = _notice_label(n, len(ready), row)
+            status, reason = _send_pdf_with_caption(page, row.get("pdf_path", "").strip(), caption)
+            results.append((idx, status, reason))
+            if status != "Sent":
+                results += [(i, "Failed", "not sent — an earlier notice to this number didn't go")
+                            for i, _ in ready[n:]]
+                break
+        return results
+    except TargetClosedError as e:
+        done = {i for i, _, _ in results}
+        return results + [(idx, "Failed", f"browser closed ({e})") for idx, _ in ready if idx not in done]
+    except Exception as e:
+        _reset_ui(page)
+        done = {i for i, _, _ in results}
+        return results + [(idx, "Failed", f"unexpected error ({e})") for idx, _ in ready if idx not in done]
 
 
 # ─────────────────────────────────────────────────────────────

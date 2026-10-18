@@ -117,5 +117,84 @@ class SenderRules(unittest.TestCase):
         self.assertEqual(result["2222"]["notice_sent"], "No")
 
 
+class FamilySends(SenderRules):
+    """Several policies on one number go together: one message, every PDF, each policy recorded."""
+    def setUp(self):
+        super().setUp()
+        FixedDay.day = real_datetime(2026, 10, 14)
+        self.pdfs = []
+        self.addCleanup(setattr, w, "_send_pdf_with_caption", w._send_pdf_with_caption)
+        w._send_pdf_with_caption = lambda page, pdf, caption: (self.pdfs.append((pdf, caption)), ("Sent", ""))[1]
+        self.first_pdf = []
+        w._send_whatsapp_message = lambda page, phone, msg, pdf: (self.sent.append(msg), self.first_pdf.append(pdf),
+                                                                  ("Sent", ""))[2]
+
+    def family(self, *names):
+        import pandas as pd
+        rows = []
+        for n, (name, due) in enumerate(names):
+            pdf = os.path.join(DATA, f"p{n}.pdf")
+            with open(pdf, "wb") as f:
+                f.write(b"%PDF-1.4")
+            rows.append(dict(ROW, name=name, policy_no=f"55{n}", expiry_date=due, mobile="9000000001", pdf_path=pdf))
+        return pd.DataFrame(rows)
+
+    def test_policies_on_one_number_are_grouped_soonest_first(self):
+        import pandas as pd
+        df = pd.concat([self.family(("SON", "28-10-2026"), ("FATHER", "20-10-2026")),
+                        pd.DataFrame([dict(ROW, policy_no="999", mobile="9000000002")]),
+                        pd.DataFrame([dict(ROW, policy_no="998", mobile="")])], ignore_index=True)
+        self.assertEqual(w._group_by_number(df), [[1, 0], [2], [3]])
+
+    def test_one_clear_message_then_each_pdf_labelled(self):
+        df = self.family(("RAVI KUMAR", "20-10-2026"), ("LAKSHMI DEVI", "25-10-2026"), ("ANIL KUMAR", "30-10-2026"))
+        results = w._process_family(None, list(df.iterrows()))
+        self.assertEqual([st for _, st, _ in results], ["Sent", "Sent", "Sent"])
+        msg = self.sent[0]
+        self.assertEqual(len(self.sent), 1, "the long message goes once")
+        self.assertIn("3 POLICIES DUE FOR RENEWAL", msg)
+        for name, policy in (("Ravi Kumar", "550"), ("Lakshmi Devi", "551"), ("Anil Kumar", "552")):
+            self.assertIn(name, msg)
+            self.assertIn(policy, msg)
+        self.assertIn("*Hello*", msg, "different names: no single name to greet")
+        self.assertIn("3 renewal notices attached", msg)
+        self.assertIn("This PDF is 1️⃣", msg)
+        self.assertNotIn("{", msg)
+        self.assertLessEqual(len(msg), 1024, "fits a WhatsApp document caption")
+        self.assertEqual(self.first_pdf, [df.loc[0, "pdf_path"]])
+        self.assertEqual([p for p, _ in self.pdfs], [df.loc[1, "pdf_path"], df.loc[2, "pdf_path"]])
+        self.assertIn("Renewal notice 2 of 3", self.pdfs[0][1])
+        self.assertIn("Lakshmi Devi", self.pdfs[0][1])
+        self.assertIn("551", self.pdfs[0][1])
+
+    def test_same_name_is_greeted_by_name(self):
+        df = self.family(("RAVI KUMAR", "20-10-2026"), ("RAVI KUMAR", "25-10-2026"))
+        w._process_family(None, list(df.iterrows()))
+        self.assertIn("*Ravi Kumar*, 2 health policies", self.sent[0])
+
+    def test_nothing_more_goes_if_the_first_notice_fails(self):
+        w._send_whatsapp_message = lambda page, phone, msg, pdf: ("Unconfirmed", "pending")
+        df = self.family(("A", "20-10-2026"), ("B", "25-10-2026"))
+        results = w._process_family(None, list(df.iterrows()))
+        self.assertEqual([st for _, st, _ in results], ["Unconfirmed", "Failed"])
+        self.assertEqual(self.pdfs, [])
+
+    def test_a_policy_without_its_pdf_does_not_block_the_others(self):
+        df = self.family(("A", "20-10-2026"), ("B", "25-10-2026"), ("C", "26-10-2026"))
+        df.loc[1, "pdf_path"] = ""
+        results = dict((idx, st) for idx, st, _ in w._process_family(None, list(df.iterrows())))
+        self.assertEqual(results, {0: "Sent", 1: "PDF missing", 2: "Sent"})
+        self.assertIn("2 POLICIES", self.sent[0])
+
+    def test_reminder_is_one_text_for_all(self):
+        w.IS_REMINDER = True
+        df = self.family(("A", "20-10-2026"), ("B", "25-10-2026"))
+        results = w._process_family(None, list(df.iterrows()))
+        self.assertEqual([st for _, st, _ in results], ["Sent", "Sent"])
+        self.assertEqual(self.first_pdf, [None])
+        self.assertEqual(self.pdfs, [])
+        self.assertIn("2 policies pending renewal", self.sent[0])
+
+
 if __name__ == "__main__":
     unittest.main()
