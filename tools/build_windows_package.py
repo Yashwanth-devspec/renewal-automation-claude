@@ -56,6 +56,9 @@ def main() -> int:
     archive = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=ROOT, check=True, capture_output=True).stdout
     os.makedirs(os.path.join(ROOT, "dist"), exist_ok=True)
     out_path = os.path.join(ROOT, "dist", f"StarRenewals-{version}.zip")
+    for old in os.listdir(os.path.join(ROOT, "dist")):        # keep only the newest package
+        if old.startswith("StarRenewals-") and old.endswith(".zip"):
+            os.remove(os.path.join(ROOT, "dist", old))
     top = "StarRenewals"
     files = 0
     with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as z, tarfile.open(fileobj=io.BytesIO(archive)) as tar:
