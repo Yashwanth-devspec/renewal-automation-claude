@@ -619,11 +619,11 @@ def _family_message(rows: list) -> str:
     """The one message for several policies on one number (rows: soonest due first).
     Each policy is its own numbered block, matching the numbered PDFs that follow."""
     names = {_display_name(r["name"]) for r in rows}
+    one_person = len(names) == 1
     blocks = []
     for n, r in enumerate(rows, 1):
-        product = r.get("product_type", "").strip()
         premium = r.get("premium", "").strip()
-        block = [f"*{_number_emoji(n)} {_display_name(r['name'])}*" + (f" — {product}" if product else ""),
+        block = [f"*{_number_emoji(n)} {_policy_title(r, one_person)}*",
                  f"> 📅 Due: *{_due_date(r['expiry_date'])}* ({_due_in(r['expiry_date'])})"]
         if premium:
             block.append(f"> 💰 Premium: *₹{premium}*")
@@ -631,7 +631,9 @@ def _family_message(rows: list) -> str:
         blocks.append("\n".join(block))
     template = FAMILY_REMINDER_MESSAGE if IS_REMINDER else FAMILY_NOTICE_MESSAGE
     return template.replace("\r\n", "\n").format(
-        greeting=names.pop() if len(names) == 1 else "Hello",
+        greeting=names.pop() if one_person else "Hello",
+        about=(f"{len(rows)} of your health policies are" if one_person
+               else f"{len(rows)} health policies on this number are"),
         count=len(rows),
         policies="\n\n".join(blocks),
         due_in=_due_in(rows[0]["expiry_date"]),
@@ -643,11 +645,35 @@ def _number_emoji(n: int) -> str:
     return f"{n}\ufe0f\u20e3" if 1 <= n <= 9 else f"{n}."
 
 
-def _notice_label(n: int, total: int, row) -> str:
-    """Caption of PDF 2, 3… so each file clearly says which policy it is."""
+TOP_UP_WORDS = ("SURPLUS", "TOP UP", "TOP-UP", "TOPUP")   # Star Health's top-up plans (Super Surplus…)
+
+
+def _plan_name(row) -> str:
+    """'SUPER SURPLUS' → 'Super Surplus (top-up)'; '' when the plan is unknown."""
     product = row.get("product_type", "").strip()
+    if not product:
+        return ""
+    name = product.title() if product.isupper() else product
+    if any(w in product.upper() for w in TOP_UP_WORDS) and "top" not in name.lower():
+        name += " (top-up)"
+    return name
+
+
+def _policy_title(row, one_person: bool) -> str:
+    """How a policy is named in a message for several policies.
+    Different people: 'Lakshmi Devi — Senior Citizens Red Carpet'.
+    One person with several policies (e.g. a base policy + a top-up): the PLAN tells
+    them apart — 'Family Health Optima', 'Super Surplus (top-up)'."""
+    plan = _plan_name(row)
+    if one_person:
+        return plan or f"Policy {row['policy_no']}"
+    return _display_name(row["name"]) + (f" — {plan}" if plan else "")
+
+
+def _notice_label(n: int, total: int, row, one_person: bool) -> str:
+    """Caption of PDF 2, 3… so each file clearly says which policy it is."""
     return (f"📄 *Renewal notice {n} of {total}*\n"
-            f"*{_number_emoji(n)} {_display_name(row['name'])}*" + (f" — {product}" if product else "") + "\n"
+            f"*{_number_emoji(n)} {_policy_title(row, one_person)}*\n"
             f"Policy No: {row['policy_no']} · Due {_due_date(row['expiry_date'])}")
 
 
@@ -675,6 +701,7 @@ def _process_family(page, rows: list) -> list:
     if SAFE_TEST_MODE:
         log(f"  🟡 [SAFE TEST] Redirecting {phone} → {TEST_NUMBER}")
         phone = _normalise_phone(TEST_NUMBER)
+    one_person = len({_display_name(r["name"]) for _, r in ready}) == 1
     try:
         message = _family_message([r for _, r in ready])
     except (KeyError, IndexError, ValueError) as e:
@@ -696,7 +723,7 @@ def _process_family(page, rows: list) -> list:
         results.append((first_idx, "Sent", ""))
         for n, (idx, row) in enumerate(ready[1:], 2):
             time.sleep(random.uniform(1, 2))
-            caption = _notice_label(n, len(ready), row)
+            caption = _notice_label(n, len(ready), row, one_person)
             status, reason = _send_pdf_with_caption(page, row.get("pdf_path", "").strip(), caption)
             results.append((idx, status, reason))
             if status != "Sent":

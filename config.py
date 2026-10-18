@@ -42,8 +42,8 @@ HEADLESS = os.environ.get("HEADLESS", "0") == "1"
 # ({advisor_phone} is ADVISOR_PHONE below, shown as +91 98765 43210)
 # ({sum_insured} is shown as 5,00,000; a line with it is left out when the amount is unknown)
 # The first line is the headline (it's all a phone notification shows): what
-# it's about and how soon. Then the key facts in a highlighted block, one
-# action ("Reply YES"), and the advisor's signature. Nothing to read past a glance.
+# it's about and how soon. Then the key facts in a highlighted block and the
+# advisor's signature. Nothing to read past a glance.
 
 # The advisor's own details, used in the message signature. Each advisor sets
 # these in Settings (saved per advisor); these are only the starting values.
@@ -56,20 +56,21 @@ ADVISOR_PHONE   = ""
 
 
 # Sent during "Send Renewal Notices" — includes the PDF attachment.
-WHATSAPP_MESSAGE = "🔔 *RENEWAL DUE {due_in}* · Star Health\n\n*{name}*, your health policy is due for renewal.\n\n> 📅 Due date: *{due_date}*\n> 💰 Premium: *₹{premium}*\n> 🛡️ Cover: *₹{sum_insured}*\n> 📋 Plan: {product_type}\n\n👉 Reply *YES* and I'll send your renewal link.\n📎 Renewal notice attached.\n\n_{advisor_name} · {advisor_title}_\n_{advisor_company} · 📞 {advisor_phone}_"
+WHATSAPP_MESSAGE = "🔔 *RENEWAL DUE {due_in}* · Star Health\n\n*{name}*, your health policy is due for renewal.\n\n> 📅 Due date: *{due_date}*\n> 💰 Premium: *₹{premium}*\n> 🛡️ Cover: *₹{sum_insured}*\n> 📋 Plan: {product_type}\n\n📎 Renewal notice attached.\n\n_{advisor_name} · {advisor_title}_\n_{advisor_company} · 📞 {advisor_phone}_"
 
 # Sent during "Send Reminders" (~15 days later) — text only, no attachment,
 # since the customer already received the renewal notice + PDF earlier.
 # Only sent to customers who still appear on the portal's renewal list
 # (i.e. haven't paid yet).
-REMINDER_MESSAGE = "⏰ *REMINDER · Renewal due {due_in}*\n\n*{name}*, your Star Health policy is still pending renewal.\n\n> 📅 Due date: *{due_date}*\n> 💰 Premium: *₹{premium}*\n> 📄 Policy No: {policy_no}\n\n👉 Reply *YES* and I'll send your renewal link.\nAlready renewed? Please ignore this 🙏\n\n_{advisor_name} · {advisor_title} · 📞 {advisor_phone}_"
+REMINDER_MESSAGE = "⏰ *REMINDER · Renewal due {due_in}*\n\n*{name}*, your Star Health policy is still pending renewal.\n\n> 📅 Due date: *{due_date}*\n> 💰 Premium: *₹{premium}*\n> 📄 Policy No: {policy_no}\n\nAlready renewed? Please ignore this 🙏\n\n_{advisor_name} · {advisor_title} · 📞 {advisor_phone}_"
 
 # When several policies share ONE mobile number (a customer's own, parents' and
 # children's policies), they go together: ONE message listing them all, instead
 # of the same long message 2-3 times. {greeting} is "Venkat Reddy" when all the
-# policies carry the same name, else a plain hello; {policies} is the list.
-FAMILY_NOTICE_MESSAGE = "🔔 *{count} POLICIES DUE FOR RENEWAL* · Star Health\n\n*{greeting}*, {count} health policies on this number are due for renewal:\n\n{policies}\n\n📎 *{count} renewal notices attached* — one PDF for each policy above. This PDF is 1️⃣; the others follow just below, numbered the same way.\n👉 Reply *YES* and I'll send the renewal links.\n\n_{advisor_name} · {advisor_title}_\n_{advisor_company} · 📞 {advisor_phone}_"
-FAMILY_REMINDER_MESSAGE = "⏰ *REMINDER · {count} policies pending renewal*\n\n*{greeting}*, these {count} Star Health policies on this number are still pending renewal:\n\n{policies}\n\n👉 Reply *YES* and I'll send the renewal links.\nAlready renewed? Please ignore this 🙏\n\n_{advisor_name} · {advisor_title} · 📞 {advisor_phone}_"
+# policies carry the same name, else a plain hello; {about} is "2 of your health
+# policies are" / "3 health policies on this number are"; {policies} is the list.
+FAMILY_NOTICE_MESSAGE = "🔔 *{count} POLICIES DUE FOR RENEWAL* · Star Health\n\n*{greeting}*, {about} due for renewal:\n\n{policies}\n\n📎 *{count} renewal notices attached* — one PDF for each policy above. This PDF is 1️⃣; the others follow just below, numbered the same way.\n\n_{advisor_name} · {advisor_title}_\n_{advisor_company} · 📞 {advisor_phone}_"
+FAMILY_REMINDER_MESSAGE = "⏰ *REMINDER · {count} policies pending renewal*\n\n*{greeting}*, {about} still pending renewal:\n\n{policies}\n\nAlready renewed? Please ignore this 🙏\n\n_{advisor_name} · {advisor_title} · 📞 {advisor_phone}_"
 
 # ─────────────────────────────────────────────
 # BEHAVIOUR FLAGS

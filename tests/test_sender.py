@@ -167,10 +167,22 @@ class FamilySends(SenderRules):
         self.assertIn("Lakshmi Devi", self.pdfs[0][1])
         self.assertIn("551", self.pdfs[0][1])
 
-    def test_same_name_is_greeted_by_name(self):
+    def test_one_person_base_and_top_up_are_told_apart_by_plan(self):
         df = self.family(("RAVI KUMAR", "20-10-2026"), ("RAVI KUMAR", "25-10-2026"))
+        df.loc[0, "product_type"] = "FAMILY HEALTH OPTIMA"
+        df.loc[1, "product_type"] = "SUPER SURPLUS"
         w._process_family(None, list(df.iterrows()))
-        self.assertIn("*Ravi Kumar*, 2 health policies", self.sent[0])
+        msg = self.sent[0]
+        self.assertIn("*Ravi Kumar*, 2 of your health policies are due for renewal", msg)
+        self.assertIn("*1️⃣ Family Health Optima*", msg)
+        self.assertIn("*2️⃣ Super Surplus (top-up)*", msg)
+        self.assertEqual(msg.count("Ravi Kumar"), 1, "the name isn't repeated on every policy")
+        self.assertIn("*2️⃣ Super Surplus (top-up)*", self.pdfs[0][1])
+
+    def test_no_reply_yes_line(self):
+        df = self.family(("A", "20-10-2026"), ("B", "25-10-2026"))
+        w._process_family(None, list(df.iterrows()))
+        self.assertNotIn("Reply", self.sent[0])
 
     def test_nothing_more_goes_if_the_first_notice_fails(self):
         w._send_whatsapp_message = lambda page, phone, msg, pdf: ("Unconfirmed", "pending")
