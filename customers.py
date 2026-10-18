@@ -19,7 +19,7 @@ surnames) is flagged for the advisor to check.
 import os
 import re
 import sqlite3
-from datetime import date, datetime
+from datetime import date, timedelta, datetime
 
 import pandas as pd
 
@@ -407,3 +407,16 @@ def policies_for_mobile(conn, mobile: str) -> list:
     today = date.today()
     return [_policy_view(p, today) for p in conn.execute(
         "SELECT * FROM policies WHERE mobile=? AND renewed_by='' ORDER BY to_date", (ten_digits(mobile),))]
+
+
+def also_due(conn, mobile: str, around: list, leave_out: set, days: int = 20) -> list:
+    """Other current policies on this number due within `days` of the given due dates
+    (date objects) that aren't in `leave_out` — e.g. the 12th's policy when only the
+    10th was scraped. [{'policy_no', 'proposer_name', 'to_date'}], soonest first."""
+    if not around:
+        return []
+    lo, hi = (min(around) - timedelta(days=days)).isoformat(), (max(around) + timedelta(days=days)).isoformat()
+    rows = conn.execute("SELECT policy_no, proposer_name, to_date FROM policies WHERE mobile=? AND renewed_by='' "
+                        "AND to_date BETWEEN ? AND ? ORDER BY to_date", (ten_digits(mobile), lo, hi))
+    return [dict(r) for r in rows if r["policy_no"] not in leave_out]
+

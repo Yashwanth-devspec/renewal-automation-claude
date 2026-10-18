@@ -987,6 +987,47 @@ def pending_note(ws: Workspace, row: dict, mode: str):
     return "", True
 
 
+def missing_family_policies(ws: Workspace, pending: list, rows: list, mode: str) -> list:
+    """For each pending customer: a note when the customer book knows ANOTHER policy on the
+    same number, due within 20 days, that isn't in this list (and wasn't sent already) —
+    the date range was probably too narrow to send them together."""
+    out = [""] * len(pending)
+    if not os.path.exists(ws.book_db):
+        return out
+    in_list = {r.get("policy_no", "") for r in rows}
+    sent = sent_history(ws)
+    by_number = {}
+    for n, c in enumerate(pending):
+        digits = re.sub(r"\D", "", c.get("mobile") or "")[-10:]
+        if len(digits) == 10:
+            by_number.setdefault(digits, []).append(n)
+    try:
+        conn = customers.connect(ws.book_db)
+        try:
+            for digits, members in by_number.items():
+                dues = []
+                for n in members:
+                    try:
+                        dues.append(datetime.strptime(pending[n]["expiry_date"].strip(), "%d-%m-%Y").date())
+                    except (KeyError, ValueError):
+                        pass
+                extra = [p for p in customers.also_due(conn, digits, dues, in_list)
+                         if not any(k[0] == mode and k[1] == p["policy_no"] for k in sent)]
+                if extra:
+                    p = extra[0]
+                    due = datetime.strptime(p["to_date"], "%Y-%m-%d").strftime("%d-%m-%Y")
+                    more = f" (+{len(extra) - 1} more)" if len(extra) > 1 else ""
+                    note = (f"Same number has policy {p['policy_no']} due {due}{more} that isn't in this list — "
+                            "widen the dates to send them together")
+                    for n in members:
+                        out[n] = note
+        finally:
+            conn.close()
+    except Exception as e:    # a hint only — never block the review screen
+        print(f"[review] customer book check skipped: {e}", flush=True)
+    return out
+
+
 @app.get("/api/renewals/pending")
 def get_pending_renewals(ws: Workspace = Depends(workspace_for)):
     """Customers scraped but not sent yet — for the review screen (right after a scrape or later)."""
@@ -999,6 +1040,9 @@ def get_pending_renewals(ws: Workspace = Depends(workspace_for)):
             continue
         note, ticked = pending_note(ws, r, mode)
         customers.append({**r, "note": note, "preselected": ticked})
+    for c, extra in zip(customers, missing_family_policies(ws, customers, rows, mode)):
+        if extra:
+            c["note"] = " · ".join(x for x in (c["note"], extra) if x)
     scraped_at = max((c.get("scraped_at") or "" for c in customers), default="")
     return {"mode": mode, "count": len(customers), "scraped_at": scraped_at, "customers": customers}
 

@@ -216,6 +216,27 @@ class BackendRules(unittest.TestCase):
         self.assertFalse(ticked)
         self.assertIn("Not confirmed", note)
 
+    def test_review_warns_when_a_family_policy_is_outside_the_dates(self):
+        ws = main.get_workspace("booktest")
+        conn = main.customers.connect(ws.book_db)
+        with conn:
+            main.customers._upsert(conn, "P12", {"proposer_name": "RAVI", "to_date": "2026-10-12"}, "scrape",
+                                   "9000000007", "portal")
+            main.customers._upsert(conn, "P10", {"proposer_name": "RAVI", "to_date": "2026-10-10"}, "scrape",
+                                   "9000000007", "portal")
+            main.customers._upsert(conn, "FAR", {"proposer_name": "RAVI", "to_date": "2027-03-01"}, "scrape",
+                                   "9000000007", "portal")
+        conn.close()
+        listed = [{"policy_no": "P10", "mobile": "9000000007", "expiry_date": "10-10-2026", "note": ""},
+                  {"policy_no": "X1", "mobile": "9000000008", "expiry_date": "10-10-2026", "note": ""}]
+        notes = main.missing_family_policies(ws, listed, listed, "notice")
+        self.assertIn("P12 due 12-10-2026", notes[0])
+        self.assertIn("widen the dates", notes[0])
+        self.assertNotIn("FAR", notes[0], "a policy months away isn't a reason to widen")
+        self.assertEqual(notes[1], "")
+        both = listed + [{"policy_no": "P12", "mobile": "9000000007", "expiry_date": "12-10-2026", "note": ""}]
+        self.assertEqual(main.missing_family_policies(ws, both, both, "notice")[0], "", "both in the list: no note")
+
     def test_advisor_own_number_starts_unticked(self):
         self.cfg(ADVISOR_PHONE="9000000006")
         note, ticked = main.pending_note(main.get_workspace("dad"), {"mobile": "+91 90000 00006", "pdf_path": ""},
