@@ -682,6 +682,7 @@ def _family_text(rows: list, style: str, part: int, parts: int, total: int) -> s
         about=(f"{total} of your health policies are" if one_person
                else f"{total} health policies on this number are"),
         count=len(rows),
+        headline=f"{total} POLICIES" + (f" (PART {part} OF {parts})" if parts > 1 else ""),
         policies=policies,
         due_in=_due_in(rows[0]["expiry_date"]),
         **_signature(),

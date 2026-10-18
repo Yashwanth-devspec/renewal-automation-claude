@@ -192,7 +192,8 @@ class FamilySends(SenderRules):
         w._process_family(None, list(df.iterrows()), part=1, parts=2, total=5)
         self.assertIn("5 health policies on this number", self.sent[0])
         self.assertIn("Part 1 of 2", self.sent[0])
-        self.assertIn("3 POLICIES DUE", self.sent[0])
+        self.assertIn("5 POLICIES (PART 1 OF 2) DUE", self.sent[0])
+        self.assertIn("3 renewal notices attached", self.sent[0])
 
     def test_very_long_names_and_plans_still_fit_a_caption(self):
         long = "VENKATA SATYANARAYANA SUBRAHMANYESWARA RAO CHOWDARY"
@@ -243,7 +244,7 @@ class FamilySends(SenderRules):
         self.assertEqual([st for _, st, _ in results], ["Sent", "Sent"])
         self.assertEqual(self.first_pdf, [None])
         self.assertEqual(self.pdfs, [])
-        self.assertIn("2 policies pending renewal", self.sent[0])
+        self.assertIn("2 POLICIES pending renewal", self.sent[0])
 
 
 if __name__ == "__main__":

@@ -68,9 +68,10 @@ REMINDER_MESSAGE = "⏰ *REMINDER · Renewal due {due_in}*\n\n*{name}*, your Sta
 # children's policies), they go together: ONE message listing them all, instead
 # of the same long message 2-3 times. {greeting} is "Venkat Reddy" when all the
 # policies carry the same name, else a plain hello; {about} is "2 of your health
-# policies are" / "3 health policies on this number are"; {policies} is the list.
-FAMILY_NOTICE_MESSAGE = "🔔 *{count} POLICIES DUE FOR RENEWAL* · Star Health\n\n*{greeting}*, {about} due for renewal:\n\n{policies}\n\n📎 *{count} renewal notices attached* — one PDF for each policy above. This PDF is 1️⃣; the others follow just below, numbered the same way.\n\n_{advisor_name} · {advisor_title}_\n_{advisor_company} · 📞 {advisor_phone}_"
-FAMILY_REMINDER_MESSAGE = "⏰ *REMINDER · {count} policies pending renewal*\n\n*{greeting}*, {about} still pending renewal:\n\n{policies}\n\nAlready renewed? Please ignore this 🙏\n\n_{advisor_name} · {advisor_title} · 📞 {advisor_phone}_"
+# policies are" / "3 health policies on this number are"; {policies} is the list;
+# {headline} is "3 POLICIES" (or "5 POLICIES (PART 1 OF 2)" when split).
+FAMILY_NOTICE_MESSAGE = "🔔 *{headline} DUE FOR RENEWAL* · Star Health\n\n*{greeting}*, {about} due for renewal:\n\n{policies}\n\n📎 *{count} renewal notices attached* — one PDF for each policy above. This PDF is 1️⃣; the others follow just below, numbered the same way.\n\n_{advisor_name} · {advisor_title}_\n_{advisor_company} · 📞 {advisor_phone}_"
+FAMILY_REMINDER_MESSAGE = "⏰ *REMINDER · {headline} pending renewal*\n\n*{greeting}*, {about} still pending renewal:\n\n{policies}\n\nAlready renewed? Please ignore this 🙏\n\n_{advisor_name} · {advisor_title} · 📞 {advisor_phone}_"
 
 # ─────────────────────────────────────────────
 # BEHAVIOUR FLAGS
