@@ -61,6 +61,15 @@ CREATE TABLE IF NOT EXISTS members (       -- everyone insured on a policy (port
     PRIMARY KEY (policy_no, n)
 );
 
+CREATE TABLE IF NOT EXISTS wishes (        -- birthday wishes sent: once a year per person
+    person  TEXT NOT NULL,                    -- name_key(name)
+    dob     TEXT NOT NULL,                    -- YYYY-MM-DD
+    year    INTEGER NOT NULL,
+    mobile  TEXT DEFAULT '',
+    sent_at TEXT DEFAULT '',
+    PRIMARY KEY (person, dob, year)
+);
+
 CREATE TABLE IF NOT EXISTS endorsements (
     policy_no      TEXT NOT NULL,
     endorsement_no TEXT DEFAULT '',
@@ -457,4 +466,66 @@ def also_due(conn, mobile: str, around: list, leave_out: set, days: int = 20) ->
     rows = conn.execute("SELECT policy_no, proposer_name, to_date FROM policies WHERE mobile=? AND renewed_by='' "
                         "AND to_date BETWEEN ? AND ? ORDER BY to_date", (ten_digits(mobile), lo, hi))
     return [dict(r) for r in rows if r["policy_no"] not in leave_out]
+
+
+# ── birthdays ────────────────────────────────────────────────────────────────
+BIRTHDAY_DAYS_BACK = 2          # a missed birthday is still offered as a belated wish for 2 days
+RELATION_WORDS = {"SON": "son", "DAUGHTER": "daughter", "FATHER": "father", "MOTHER": "mother",
+                  "WIFE": "wife", "HUSBAND": "husband", "FATHER IN LAW": "father-in-law",
+                  "MOTHER IN LAW": "mother-in-law", "GRANDSON": "grandson", "GRANDDAUGHTER": "granddaughter",
+                  "BROTHER": "brother", "SISTER": "sister"}
+
+
+def _birthday_in(year: int, dob: date) -> date:
+    """This year's birthday; 29 Feb falls on 28 Feb in other years."""
+    try:
+        return dob.replace(year=year)
+    except ValueError:
+        return date(year, 2, 28)
+
+
+def birthdays(conn, today: date = None, days_back: int = BIRTHDAY_DAYS_BACK) -> list:
+    """Insured members whose birthday is today (or up to `days_back` days ago), grouped by the
+    WhatsApp number of their policy — one card per number per day. Only policies that are
+    current or lapsed within ~6 months. Each person: name, relation, dob, age, policy_no,
+    days_ago, wished (already wished this year)."""
+    today = today or date.today()
+    since = (today - timedelta(days=183)).isoformat()
+    rows = conn.execute(
+        "SELECT m.name, m.relation, m.dob, p.policy_no, p.mobile, p.proposer_name FROM members m "
+        "JOIN policies p ON p.policy_no = m.policy_no "
+        "WHERE p.renewed_by='' AND p.mobile != '' AND m.dob != '' AND (p.to_date = '' OR p.to_date >= ?)",
+        (since,)).fetchall()
+    wished = {(r["person"], r["dob"]) for r in conn.execute("SELECT person, dob FROM wishes WHERE year=?",
+                                                            (today.year,))}
+    groups, seen = {}, set()
+    for r in rows:
+        try:
+            dob = date.fromisoformat(r["dob"])
+        except ValueError:
+            continue
+        days_ago = (today - _birthday_in(today.year, dob)).days
+        if not 0 <= days_ago <= days_back:
+            continue
+        person = name_key(r["name"])
+        if (r["mobile"], person, r["dob"]) in seen:      # same person on a base policy and its top-up
+            continue
+        seen.add((r["mobile"], person, r["dob"]))
+        key = f"{r['mobile']}:{days_ago}"
+        g = groups.setdefault(key, {"key": key, "mobile": r["mobile"], "days_ago": days_ago, "people": [],
+                                    "proposer": name_key(r["proposer_name"]).title()})
+        g["people"].append({"name": person.title(), "relation": r["relation"], "dob": r["dob"],
+                            "age": today.year - dob.year, "policy_no": r["policy_no"],
+                            "wished": (person, r["dob"]) in wished})
+    out = sorted(groups.values(), key=lambda g: (g["days_ago"], g["mobile"]))
+    for g in out:
+        g["wished"] = all(p["wished"] for p in g["people"])
+    return out
+
+
+def record_wish(conn, person: str, dob: str, mobile: str, year: int = None):
+    with conn:
+        conn.execute("INSERT OR REPLACE INTO wishes (person, dob, year, mobile, sent_at) VALUES (?, ?, ?, ?, ?)",
+                     (name_key(person), dob, year or date.today().year, ten_digits(mobile),
+                      datetime.now().isoformat(timespec="seconds")))
 
