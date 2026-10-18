@@ -51,12 +51,27 @@ class Birthdays(unittest.TestCase):
             self.policy(pno, "9000000001", [("RAVI KUMAR", "SELF", "14/12/1980")])
         self.assertEqual(len(book.birthdays(self.conn, TODAY)[0]["people"]), 1)
 
+    def test_someone_on_two_policies_is_wished_once_on_their_own_number(self):
+        self.policy("1111000000000007", "9000000001", [("RAVI KUMAR", "SELF", "14/12/1960"),
+                                                      ("ARJUN", "SON", "14/12/1992")])            # father's policy
+        self.policy("1111000000000008", "9000000009", [("ARJUN", "SELF", "14/12/1992")])          # Arjun's own
+        groups = book.birthdays(self.conn, TODAY)
+        arjun = [g["mobile"] for g in groups for p in g["people"] if p["name"] == "Arjun"]
+        self.assertEqual(arjun, ["9000000009"], "once, on his own number")
+
     def test_wished_once_a_year(self):
         self.policy("1111000000000001", "9000000001", [("RAVI KUMAR", "SELF", "14/12/1980")], to_date="2028-03-01")
         book.record_wish(self.conn, "RAVI KUMAR", "1980-12-14", "9000000001", 2026)
         g = book.birthdays(self.conn, TODAY)[0]
         self.assertTrue(g["wished"])
         self.assertFalse(book.birthdays(self.conn, date(2027, 12, 14))[0]["wished"], "next year it's due again")
+
+    def test_new_years_eve_birthday_is_still_belated_on_new_years_day(self):
+        self.policy("1111000000000010", "9000000001", [("EVE", "SELF", "31/12/1980")], to_date="2027-06-01")
+        g = book.birthdays(self.conn, date(2027, 1, 1))
+        self.assertEqual([(x["days_ago"], x["year"]) for x in g], [(1, 2026)])
+        book.record_wish(self.conn, "EVE", "1980-12-31", "9000000001", 2026)
+        self.assertTrue(book.birthdays(self.conn, date(2027, 1, 1))[0]["wished"])
 
     def test_29_february_is_wished_on_28_february(self):
         self.policy("1111000000000001", "9000000001", [("LEAP", "SELF", "29/02/1984")])

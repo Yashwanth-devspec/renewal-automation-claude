@@ -1636,6 +1636,8 @@ def birthday_list(ws: Workspace) -> list:
     finally:
         conn.close()
     s = settings(ws)
+    own = re.sub(r"\D", "", str(s["ADVISOR_PHONE"]))[-10:]
+    groups = [g for g in groups if g["mobile"] != own]     # the portal had the advisor's own number
     used_captions, used_designs = set(), set()
     for g in groups:
         g["design"] = birthday_card.pick_design(g["people"], used=None if g["wished"] else used_designs)

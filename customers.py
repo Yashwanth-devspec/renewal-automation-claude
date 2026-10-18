@@ -496,27 +496,34 @@ def birthdays(conn, today: date = None, days_back: int = BIRTHDAY_DAYS_BACK) -> 
         "JOIN policies p ON p.policy_no = m.policy_no "
         "WHERE p.renewed_by='' AND p.mobile != '' AND m.dob != '' AND (p.to_date = '' OR p.to_date >= ?)",
         (since,)).fetchall()
-    wished = {(r["person"], r["dob"]) for r in conn.execute("SELECT person, dob FROM wishes WHERE year=?",
-                                                            (today.year,))}
-    groups, seen = {}, set()
+    wished = {(r["person"], r["dob"], r["year"]) for r in conn.execute(
+        "SELECT person, dob, year FROM wishes WHERE year IN (?, ?)", (today.year, today.year - 1))}
+    # One wish per PERSON, even when they are insured on several policies (a base policy and
+    # its top-up, or a son on his father's family policy AND on his own). Prefer the policy
+    # where they are SELF — that's their own number.
+    chosen = {}
     for r in rows:
         try:
             dob = date.fromisoformat(r["dob"])
         except ValueError:
             continue
-        days_ago = (today - _birthday_in(today.year, dob)).days
-        if not 0 <= days_ago <= days_back:
+        # this year's birthday — or last year's, for a belated wish on 1–2 January
+        bday = next((b for b in (_birthday_in(today.year, dob), _birthday_in(today.year - 1, dob))
+                     if 0 <= (today - b).days <= days_back), None)
+        if bday is None:
             continue
-        person = name_key(r["name"])
-        if (r["mobile"], person, r["dob"]) in seen:      # same person on a base policy and its top-up
-            continue
-        seen.add((r["mobile"], person, r["dob"]))
+        days_ago = (today - bday).days
+        who = (name_key(r["name"]), r["dob"])
+        if who not in chosen or (r["relation"] == "SELF" and chosen[who][0]["relation"] != "SELF"):
+            chosen[who] = (r, dob, days_ago, bday.year)
+    groups = {}
+    for (person, _), (r, dob, days_ago, year) in chosen.items():
         key = f"{r['mobile']}:{days_ago}"
-        g = groups.setdefault(key, {"key": key, "mobile": r["mobile"], "days_ago": days_ago, "people": [],
+        g = groups.setdefault(key, {"key": key, "mobile": r["mobile"], "days_ago": days_ago, "year": year, "people": [],
                                     "proposer": name_key(r["proposer_name"]).title()})
         g["people"].append({"name": person.title(), "relation": r["relation"], "dob": r["dob"],
-                            "age": today.year - dob.year, "policy_no": r["policy_no"],
-                            "wished": (person, r["dob"]) in wished})
+                            "age": year - dob.year, "policy_no": r["policy_no"],
+                            "wished": (person, r["dob"], year) in wished})
     out = sorted(groups.values(), key=lambda g: (g["days_ago"], g["mobile"]))
     for g in out:
         g["wished"] = all(p["wished"] for p in g["people"])

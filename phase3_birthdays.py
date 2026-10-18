@@ -42,11 +42,24 @@ def render_cards(jobs: list) -> None:
     log(f"🎨 {len(jobs)} card(s) ready.")
 
 
+def clean_old_cards(days: int = 30):
+    """Sent cards and previews are only needed for a while — keep the last month."""
+    cutoff = time.time() - days * 86400
+    for folder in (CARDS_DIR, os.path.join(CARDS_DIR, "preview")):
+        try:
+            for name in os.listdir(folder):
+                path = os.path.join(folder, name)
+                if name.endswith(".png") and os.path.getmtime(path) < cutoff:
+                    os.remove(path)
+        except OSError:
+            pass
+
+
 def record(job: dict):
     conn = book.connect(BOOK_DB)
     try:
         for p in job["people"]:
-            book.record_wish(conn, p["name"], p["dob"], job["mobile"])
+            book.record_wish(conn, p["name"], p["dob"], job["mobile"], job.get("year"))
     finally:
         conn.close()
 
@@ -67,6 +80,7 @@ def main() -> bool:
     if wa.SAFE_TEST_MODE:
         log(f"🟡 TEST MODE — every card goes to {wa.TEST_NUMBER}; nothing is recorded as wished.")
 
+    clean_old_cards()
     render_cards(jobs)
     log("Starting Chrome for WhatsApp Web…")
     chrome.launch("whatsapp")
@@ -116,12 +130,24 @@ def send_all(jobs: list) -> bool:
                 except Exception as e:
                     wa._reset_ui(page)
                     status, reason = "Failed", f"unexpected error ({e})"
+            real = not (wa.SAFE_TEST_MODE or wa.DRY_RUN_WHATSAPP or job.get("sample"))
             if status == "Sent":
                 sent += 1
                 fails = 0
-                if not (wa.SAFE_TEST_MODE or wa.DRY_RUN_WHATSAPP or job.get("sample")):
+                if real:
                     record(job)
                 log(f"  ✅ Wished {names}")
+            elif status == "Unconfirmed":
+                # it may well have gone (internet dropped while confirming): record it, so it is
+                # never sent twice — a wish missed is better than the same wish two times
+                fails += 1
+                if real:
+                    record(job)
+                log(f"  ⚠️  {names} — not confirmed ({reason}); marked as wished so it isn't sent twice — "
+                    "check the chat on WhatsApp")
+                if fails >= MAX_FAILS_IN_A_ROW:
+                    log(f"❌ {MAX_FAILS_IN_A_ROW} wishes failed in a row — stopping so WhatsApp can be checked.")
+                    break
             else:
                 fails = fails + 1 if status in ("Failed", "Unconfirmed") else 0
                 log(f"  ⚠️  {names} — {status}{': ' + reason if reason else ''}")
