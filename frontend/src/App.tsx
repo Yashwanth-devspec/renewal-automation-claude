@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { LayoutDashboard, FileText, Settings, Star, LogOut, Users, BookUser } from 'lucide-react'
+import { LayoutDashboard, FileText, Settings, Star, LogOut, Users, BookUser, BookOpen } from 'lucide-react'
 import Dashboard from './components/Dashboard'
 import DataTable from './components/DataTable'
 import SettingsPage from './components/Settings'
 import AdminPage from './components/AdminPage'
 import CustomersPage from './components/CustomersPage'
+import GuidePage, { GUIDE_SEEN } from './components/GuidePage'
 import { BackendProvider } from './utils/BackendProvider'
 import { useBackend } from './utils/backendState'
 import { apiFetch, setActiveAdvisor, LOGGED_OUT_EVENT } from './utils/api'
@@ -23,7 +24,10 @@ const WORKSPACE_TABS = [
   { id: 'customers', label: 'Customers', icon: BookUser },
   { id: 'notices', label: 'Renewals CSV', icon: FileText },
   { id: 'settings', label: 'Settings', icon: Settings },
+  { id: 'guide', label: 'Guide', icon: BookOpen },
 ]
+// First visit on this computer → open the Guide (setup steps, how it works, precautions)
+const guideSeen = () => { try { return !!localStorage.getItem(GUIDE_SEEN) } catch { return true } }
 const ADMIN_TAB = { id: 'admin', label: 'Advisors', icon: Users }
 
 const remembered = () => { try { return localStorage.getItem('viewAdvisor') || '' } catch { return '' } }
@@ -61,7 +65,7 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
   const isAdmin = session.role === 'admin'
   const hasWorkspace = !isAdmin || !!advisor
   const tabs = [...(hasWorkspace ? WORKSPACE_TABS : []), ...(isAdmin ? [ADMIN_TAB] : [])]
-  const [activeTab, setActiveTab] = useState(hasWorkspace ? 'dashboard' : 'admin')
+  const [activeTab, setActiveTab] = useState(hasWorkspace ? (guideSeen() ? 'dashboard' : 'guide') : 'admin')
   const tab = tabs.some(t => t.id === activeTab) ? activeTab : tabs[0].id
   const viewing = isAdmin ? session.advisors?.find(a => a.id === advisor) : undefined
 
@@ -122,6 +126,7 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
           {tab === 'customers' && <CustomersPage />}
           {tab === 'notices' && <DataTable />}
           {tab === 'settings' && <SettingsPage />}
+          {tab === 'guide' && <GuidePage onOpenSettings={() => setActiveTab('settings')} onOpenDashboard={() => setActiveTab('dashboard')} />}
           {tab === 'admin' && (
             <AdminPage onOpen={id => { onSelectAdvisor(id); setActiveTab('dashboard') }} onChanged={onAdvisorsChanged} />
           )}

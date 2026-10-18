@@ -10,10 +10,10 @@ Needs: Windows 10 or 11, internet, and about 15 minutes the first time.
 3. Double-click "Star Renewals" on the desktop. The dashboard opens in the browser.
 
 FIRST TIME ONLY
-- Settings: your name, phone, the test number (keep Test mode ON for the first try).
-- Connections: log in to the Star Health portal (user ID, OTP) and scan the
-  WhatsApp QR code from your phone (WhatsApp -> Linked devices -> Link a device).
-  Both are remembered after that.
+- The "Guide" page opens by itself. Follow its 5 steps, top to bottom:
+  your details, link WhatsApp, log in to the portal, send a test, go live.
+  It also explains how everything works, what to always do / never do,
+  and answers common questions. Open it any time from "Guide" on the left.
 
 EVERY DAY
 - Double-click "Star Renewals" -> pick the dates -> Send Renewal Notices.
