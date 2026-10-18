@@ -63,6 +63,28 @@ class CustomerBook(unittest.TestCase):
         self.assertEqual(cards[0]["policies"], 2)
         self.assertEqual(cards[0]["next_status"]["key"], "due", "the sooner policy decides the card")
 
+    def test_every_insured_member_is_kept_for_birthdays(self):
+        self.scrape([{"name": "G N V RAVI KUMAR", "policy_no": "1111000000000009", "mobile": "9000000001",
+                      "expiry_date": IN_10_DAYS, "dob": "27/05/1983"}])
+        path = os.path.join(self.dir, "scrape_members.csv")
+        rows = [("1", "Adult 1", "RAVI HISHAL", "SON", "25/04/2015"), ("2", "Adult 2", "LAKSHMI", "SPOUSE", "01/01/1990"),
+                ("3", "Adult 3", "G N V RAVI KUMAR", "SELF", "27/05/1983")]
+        with open(path, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["policy_no", "n", "label", "name", "relation", "dob"])
+            w.writerows([("1111000000000009", *r) for r in rows])
+        self.assertEqual(book.ingest_members(self.conn, path), 3)
+        self.assertEqual(book.ingest_members(self.conn, path), 3, "a second scrape replaces, never duplicates")
+        members = book.customer(self.conn, "9000000001")["policies"][0]["members"]
+        self.assertEqual([(m["relation"], m["dob"]) for m in members],
+                         [("SON", "2015-04-25"), ("SPOUSE", "1990-01-01"), ("SELF", "1983-05-27")])
+        with open(path, "w", newline="") as f:   # next year the spouse is no longer on the policy
+            w = csv.writer(f)
+            w.writerow(["policy_no", "n", "label", "name", "relation", "dob"])
+            w.writerow(["1111000000000009", "1", "Adult 1", "G N V RAVI KUMAR", "SELF", "27/05/1983"])
+        book.ingest_members(self.conn, path)
+        self.assertEqual(len(book.customer(self.conn, "9000000001")["policies"][0]["members"]), 1)
+
     def test_scraping_again_updates_instead_of_duplicating(self):
         row = {"name": "RAVI KUMAR", "policy_no": "1111000000000001", "mobile": "9000000001", "premium": "14775"}
         self.assertEqual(self.scrape([row])["added"], 1)

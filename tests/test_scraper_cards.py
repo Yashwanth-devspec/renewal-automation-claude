@@ -32,6 +32,24 @@ CARDS = """
   <div><p>Total Premium</p><p>&#8377;30,276</p></div></div>
 """
 
+# The View Insured Details panel as the portal shows it: label above value, two columns,
+# Adult 1 is NOT the proposer here (SELF is the 4th), empty Height/Weight/Occupation.
+def _member(n, first, relation, dob):
+    cell = lambda label, value: f"<div><p>{label}</p><p>{value}</p></div>"
+    return (f"<div class='member'><h6>Adult {n}</h6><div class='grid'>"
+            + cell("Title", "-") + cell("First Name", first) + cell("Middle Name", "-") + cell("Last Name", "-")
+            + cell("Relation With Proposer", relation) + cell("Date Of Birth", dob)
+            + "<div><p>Height</p><p></p></div><div><p>Weight</p><p></p></div><div><p>Occupation</p></div>"
+            + "</div></div>")
+
+
+PANEL = ("<div class='card'><div>SOMEONE ELSE</div><div><p>Policy Number</p><p>5555</p></div></div>"
+         "<div class='ant-drawer' style='position:fixed;right:0;top:0;width:400px;height:300px;overflow:auto'>"
+         "<h5>MEMBERS</h5>"
+         + _member(1, "RAVI HISHAL", "SON", "2015-04-25") + _member(2, "RAVI DEVARSH", "SON", "2020-07-02")
+         + _member(3, "LAKSHMI PRAVALLIKA", "SPOUSE", "1990-01-01") + _member(4, "G N V RAVI KUMAR", "SELF", "1983-05-27")
+         + "</div>")
+
 
 def chrome_path():
     try:
@@ -71,6 +89,42 @@ class CardReading(unittest.TestCase):
         self.assertEqual(card["name"], "D'SOUZA ANITA")
         self.assertEqual(card["grace_expiry"], "20-11-2026")
         self.assertEqual(card["sum_insured"], 1000000)
+
+
+    def test_insured_members_panel_is_read_and_self_is_found_anywhere(self):
+        page = self.browser.new_page()
+        page.set_content(PANEL)
+        text = page.evaluate(scraper._MEMBERS_TEXT_JS, scraper.MEMBERS_RELATION_LABEL)
+        page.close()
+        self.assertNotIn("SOMEONE ELSE", text, "only the panel, not the cards behind it")
+        members = scraper.parse_members(text)
+        self.assertEqual([(m["label"], m["relation"], m["dob"]) for m in members],
+                         [("Adult 1", "SON", "25/04/2015"), ("Adult 2", "SON", "02/07/2020"),
+                          ("Adult 3", "SPOUSE", "01/01/1990"), ("Adult 4", "SELF", "27/05/1983")])
+        self.assertEqual(members[3]["name"], "G N V RAVI KUMAR")
+        self.assertEqual(scraper.self_dob(members), "27/05/1983", "the SELF member's DOB, not Adult 1's")
+
+
+class MembersText(unittest.TestCase):
+    """The panel's text without a browser — the shapes the portal may use."""
+    def test_empty_values_do_not_steal_the_next_label(self):
+        text = ("MEMBERS\nAdult 1\nTitle\n-\nFirst Name\nASHA\nMiddle Name\n-\nLast Name\nRAO\n"
+                "Relation With Proposer\nSELF\nDate Of Birth\n1970-02-01\nHeight\nWeight\nOccupation\n"
+                "Child 1\nFirst Name\nARJUN\nRelation With Proposer\nSON\nDate Of Birth\n2012-12-14\nHeight\n")
+        members = scraper.parse_members(text)
+        self.assertEqual([(m["label"], m["name"], m["relation"], m["dob"]) for m in members],
+                         [("Adult 1", "ASHA RAO", "SELF", "01/02/1970"), ("Child 1", "ARJUN", "SON", "14/12/2012")])
+
+    def test_proposer_not_insured_gives_no_dob(self):
+        members = scraper.parse_members("Adult 1\nFirst Name\nFATHER\nRelation With Proposer\nFATHER\n"
+                                        "Date Of Birth\n1950-01-01\nAdult 2\nFirst Name\nMOTHER\n"
+                                        "Relation With Proposer\nMOTHER\nDate Of Birth\n1955-03-03\n")
+        self.assertEqual(len(members), 2)
+        self.assertEqual(scraper.self_dob(members), "", "the son pays but isn't insured: no DOB rather than a wrong one")
+
+    def test_nothing_readable_gives_no_members(self):
+        self.assertEqual(scraper.parse_members(""), [])
+        self.assertEqual(scraper.parse_members("Loading..."), [])
 
 
 if __name__ == "__main__":

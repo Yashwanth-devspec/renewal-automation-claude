@@ -50,6 +50,17 @@ CREATE TABLE IF NOT EXISTS policies (
 );
 CREATE INDEX IF NOT EXISTS policies_mobile ON policies(mobile);
 CREATE INDEX IF NOT EXISTS policies_previous ON policies(previous_policy_no);
+CREATE TABLE IF NOT EXISTS members (       -- everyone insured on a policy (portal: View Insured Details)
+    policy_no  TEXT NOT NULL,
+    n          INTEGER NOT NULL,              -- order on the portal (Adult 1 = 1 …)
+    label      TEXT DEFAULT '',               -- 'Adult 1', 'Child 1'
+    name       TEXT DEFAULT '',
+    relation   TEXT DEFAULT '',               -- SELF / SPOUSE / SON / DAUGHTER / FATHER / MOTHER …
+    dob        TEXT DEFAULT '',               -- YYYY-MM-DD
+    updated_at TEXT DEFAULT '',
+    PRIMARY KEY (policy_no, n)
+);
+
 CREATE TABLE IF NOT EXISTS endorsements (
     policy_no      TEXT NOT NULL,
     endorsement_no TEXT DEFAULT '',
@@ -173,6 +184,30 @@ def link_renewals(conn) -> dict:
         if not changed:
             break
     return {"renewals_linked": linked, "mobiles_carried": carried}
+
+
+def ingest_members(conn, path: str) -> int:
+    """A scrape's members file (renewals_members.csv) → the members table. Each policy's
+    list is replaced as a whole, so someone removed from the policy disappears too."""
+    try:
+        df = pd.read_csv(path, dtype=str).fillna("")
+    except (FileNotFoundError, pd.errors.EmptyDataError):
+        return 0
+    now = datetime.now().isoformat(timespec="seconds")
+    count = 0
+    with conn:
+        for pno, rows in df.groupby("policy_no", sort=False):
+            pno = policy_number(pno)
+            if not pno:
+                continue
+            conn.execute("DELETE FROM members WHERE policy_no=?", (pno,))
+            for r in rows.to_dict("records"):
+                conn.execute("INSERT OR REPLACE INTO members (policy_no, n, label, name, relation, dob, updated_at) "
+                             "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                             (pno, int(r.get("n") or 0), clean(r.get("label")), clean(r.get("name")).upper(),
+                              clean(r.get("relation")).upper(), iso_date(r.get("dob")), now))
+                count += 1
+    return count
 
 
 def ingest_scrape(conn, csv_path: str) -> dict:
@@ -380,7 +415,9 @@ def customer(conn, key: str, advisor_phone: str = "") -> dict:
             prev = old["previous_policy_no"]
         notes = [dict(e) for e in conn.execute("SELECT * FROM endorsements WHERE policy_no=? ORDER BY date",
                                                (p["policy_no"],))]
-        out.append({**_policy_view(p, today), "history": history, "endorsements": notes})
+        members = [dict(m) for m in conn.execute("SELECT label, name, relation, dob FROM members WHERE policy_no=? "
+                                                 "ORDER BY n", (p["policy_no"],))]
+        out.append({**_policy_view(p, today), "history": history, "endorsements": notes, "members": members})
     names = list(dict.fromkeys(name_key(p["proposer_name"]) for p in current if p["proposer_name"]))
     return {"mobile": mobile, "names": [n.title() for n in names], "policies": out,
             "flags": _flags(mobile, names, advisor_phone)}

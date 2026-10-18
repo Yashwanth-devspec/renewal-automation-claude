@@ -21,6 +21,7 @@ Modes (set via RENEWAL_MODE env var, defaults to "notice"):
                 it into the customer book (RENEWALS_CSV points at its own file).
 """
 
+import csv
 import os
 import re
 import sys
@@ -40,7 +41,7 @@ from fileutil import safe_replace  # Windows: retry if the dashboard is reading 
 from sites import (  # everything specific to the portal's pages — the one file to update when it changes
     PORTAL_URL, PORTAL_RENEWAL_PATH, PORTAL_LOGIN_HINTS, PORTAL_TOKEN_COOKIE,
     CARD_POLICY_LABEL, CARD_EXPIRY_LABEL, CARD_PREMIUM_LABEL, CARD_GRACE_LABEL, CARD_SUM_INSURED_LABEL,
-    TAB_UPCOMING, TAB_GRACE, MENU_CALL, MENU_DOWNLOAD_NOTICE, MENU_VIEW_INSURED,
+    TAB_UPCOMING, TAB_GRACE, MENU_CALL, MENU_DOWNLOAD_NOTICE, MENU_VIEW_INSURED, MEMBERS_RELATION_LABEL,
     FILTER_EXPIRY_IN, FILTER_CUSTOM_DATE,
 )
 
@@ -210,6 +211,8 @@ def run_scraper() -> bool:
     # Note: PDFs on disk are reused if they exist (no unnecessary re-download).
     df = pd.DataFrame(columns=COLUMNS)
     df.to_csv(CSV_PATH, index=False)  # write headers-only file immediately
+    if os.path.exists(members_path()):
+        os.remove(members_path())     # the members list is fresh with every scrape too
     log("🗑️  renewals.csv cleared — starting fresh scrape")
 
     log(f"Mode: {RENEWAL_MODE}  (skip_download={SKIP_DOWNLOAD})")
@@ -449,17 +452,21 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                     card_data["send_status"] = "PDF failed"
                     log(f"  ❌  No PDF for {policy_no} — marked 'PDF failed', continuing.")
 
-            # ── DOB (Adult 1) — notice mode only ────────────────────
-            # Read from the renewal PDF (works for ~99% of notices, no clicks);
-            # open the portal's View Insured Details panel only if that fails.
+            # ── Insured members — notice / book mode ─────────────────
+            # View Insured Details lists every member (Adult 1, 2…, Child 1…) with
+            # relation and DOB. The CSV's dob is the SELF member's (Adult 1 isn't
+            # always the proposer); every member goes to the customer book for birthdays.
             if not SKIP_DOB:
-                if card_data["pdf_path"]:
+                members = _read_members(page, policy_no)
+                if members:
+                    _save_members(policy_no, members)
+                    card_data["dob"] = self_dob(members)
+                    log(f"  👪 {len(members)} insured: " + ", ".join(
+                        f"{m['relation'] or '?'} {m['dob'] or '(no DOB)'}" for m in members)
+                        + ("" if card_data["dob"] else " — proposer not insured, no DOB"))
+                elif card_data["pdf_path"]:      # panel didn't open: the PDF's Self row
                     card_data["dob"] = _extract_dob_from_pdf(card_data["pdf_path"])
-                if card_data["dob"]:
-                    log(f"  📅 DOB (from PDF): {card_data['dob']}")
-                else:
-                    card_data["dob"] = _get_adult1_dob(page, policy_no)
-                    log(f"  📅 DOB (from portal): {card_data['dob'] or 'not found'}")
+                    log(f"  📅 DOB (from PDF): {card_data['dob'] or 'not found'}")
 
             # "No" = this mode still has to send it; "" = not applicable to this run
             card_data["notice_sent"]   = "No" if RENEWAL_MODE == "notice" else ""
@@ -1119,29 +1126,18 @@ def _get_mobile_number(page, policy_no: str) -> str:
     return mobile
 
 
-def _get_adult1_dob(page, policy_no: str) -> str:
+def _read_members(page, policy_no: str) -> list:
     """
-    Opens View Insured Details panel, extracts Adult 1 DOB.
-    Returns DOB as DD/MM/YYYY string or empty string on failure.
+    ••• → View Insured Details → every insured member on the policy:
+    [{'n', 'label', 'name', 'relation', 'dob' (DD/MM/YYYY)}]. [] if the panel didn't open.
+    Adult 1 is NOT always the proposer — use self_dob() for the policyholder's DOB.
     """
     try:
         if not _click_three_dot_menu(page, policy_no):
-            log(f"  ⚠️  Could not click ••• menu for DOB: {policy_no}")
-            return ""
-
-        # Click View Insured Details
+            log(f"  ⚠️  Could not click ••• menu for insured details: {policy_no}")
+            return []
         details_btn = None
-        for sel in [
-            f"text={MENU_VIEW_INSURED}",
-            "text=/View.*Insured.*Details/i",
-            "text=/Insured.*Details/i",
-            "text=/Member.*Details/i",
-            "text=/Insured.*Member/i",
-            "li:has-text('Insured')",
-            "div:has-text('Insured Details')",
-            "button:has-text('Insured Details')",
-            "[role='menuitem']:has-text('Insured')",
-        ]:
+        for sel in (f"text={MENU_VIEW_INSURED}", "text=/View.*Insured.*Details/i", "text=/Insured.*Details/i"):
             try:
                 b = page.locator(sel).first
                 if b.is_visible(timeout=1000):
@@ -1149,119 +1145,114 @@ def _get_adult1_dob(page, policy_no: str) -> str:
                     break
             except Exception:
                 continue
-
         if not details_btn:
-            log(f"  ⚠️  'View Insured Details' not visible in menu for {policy_no}")
+            log(f"  ⚠️  'View Insured Details' not in the menu for {policy_no}")
             page.keyboard.press("Escape")
-            return ""
-
+            return []
         details_btn.click(timeout=5000)
-
-        # Wait for the insured details panel to actually render
         try:
-            page.wait_for_selector(
-                "text=/Date of Birth|DOB|Insured Details/i",
-                timeout=5000
-            )
+            page.wait_for_selector(f"text=/{MEMBERS_RELATION_LABEL}/i", timeout=8000)
         except Exception:
-            time.sleep(0.8)  # fallback
-
-        # Extract Adult 1 DOB via comprehensive JavaScript strategies
-        dob_raw = page.evaluate("""
-        () => {
-            const modal = document.querySelector(
-                "[role='dialog'], [class*='drawer'], [class*='modal'], [class*='panel'], [class*='popup']"
-            ) || document.body;
-
-            const modalText = modal.innerText || '';
-
-            // Strategy 1: Direct regex on text for label + date
-            const regexList = [
-                /(?:Date\s*of\s*Birth|DOB|D\.O\.B)\s*[:\n\r\t]+\s*([0-9]{1,4}[-/][0-9A-Za-z]{2,3}[-/][0-9]{2,4})/i,
-                /(?:Date\s*of\s*Birth|DOB|D\.O\.B)[\s\S]{1,40}?([0-9]{1,4}[-/][0-9A-Za-z]{2,3}[-/][0-9]{2,4})/i
-            ];
-            for (const r of regexList) {
-                const m = modalText.match(r);
-                if (m && m[1]) {
-                    return m[1].trim();
-                }
-            }
-
-            // Strategy 2: Walk DOM leaf elements inside modal
-            const allEls = Array.from(modal.querySelectorAll('*'));
-            for (let i = 0; i < allEls.length; i++) {
-                const el = allEls[i];
-                if (el.children.length > 0) continue;
-                const txt = (el.textContent || '').trim();
-                if (/^(Date\s*of\s*Birth|DOB|D\.O\.B)[:]?$/i.test(txt)) {
-                    for (let j = i + 1; j < Math.min(i + 10, allEls.length); j++) {
-                        const siblingText = (allEls[j].textContent || '').trim();
-                        const dateMatch = siblingText.match(/\b([0-9]{1,4}[-/][0-9A-Za-z]{2,3}[-/][0-9]{2,4})\b/);
-                        if (dateMatch) {
-                            return dateMatch[1];
-                        }
-                    }
-                    let parent = el.parentElement;
-                    if (parent && parent.nextElementSibling) {
-                        const nextText = (parent.nextElementSibling.textContent || '').trim();
-                        const dateMatch = nextText.match(/\b([0-9]{1,4}[-/][0-9A-Za-z]{2,3}[-/][0-9]{2,4})\b/);
-                        if (dateMatch) return dateMatch[1];
-                    }
-                }
-            }
-
-            // Strategy 3: Check input fields inside modal
-            const inputs = modal.querySelectorAll('input');
-            for (const inp of inputs) {
-                const val = inp.value || '';
-                if (/^[0-9]{1,4}[-/][0-9]{1,2}[-/][0-9]{2,4}$/.test(val)) {
-                    return val;
-                }
-            }
-
-            return '';
-        }
-        """)
-
-        print(f"  📅 DOB raw value: '{dob_raw}'")
-
-        # Close panel — prefer explicit close button, fallback to Escape
-        try:
-            close_btn = page.locator(
-                "[aria-label='Close'], button:has-text('×'), "
-                "button:has-text('✕')"
-            ).first
-            if close_btn.count() > 0 and close_btn.is_visible(timeout=500):
-                close_btn.click()
-            else:
-                page.keyboard.press("Escape")
-        except Exception:
-            page.keyboard.press("Escape")
-
-        time.sleep(0.3)  # brief settle before next action
-
-        if not dob_raw:
-            return ""
-
-        # Convert to DD/MM/YYYY
-        from datetime import datetime
-        for fmt in ["%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y", "%d/%b/%Y"]:
-            try:
-                dt = datetime.strptime(dob_raw.strip(), fmt)
-                return dt.strftime("%d/%m/%Y")
-            except:
-                continue
-
-        return dob_raw.strip()
-
+            time.sleep(1)
+        text = page.evaluate(_MEMBERS_TEXT_JS, MEMBERS_RELATION_LABEL)
+        _close_panel(page)
+        return parse_members(text)
     except Exception as e:
-        print(f"  ⚠️  DOB extraction failed for {policy_no}: {e}")
+        log(f"  ⚠️  Insured details failed for {policy_no}: {e}")
+        _close_panel(page)
+        return []
+
+
+# The smallest visible panel that holds the members (falls back to the whole page)
+_MEMBERS_TEXT_JS = """(label) => {
+  const re = new RegExp(label, 'i');
+  const panels = [...document.querySelectorAll("[role='dialog'], [class*='drawer'], [class*='Drawer'], [class*='modal'], [class*='offcanvas'], [class*='sidebar'], [class*='panel']")]
+    .filter(el => el.getClientRects().length > 0 && re.test(el.innerText || ''))   // offsetParent is null for fixed drawers
+    .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+  return (panels[0] || document.body).innerText || '';
+}"""
+
+
+def _close_panel(page):
+    try:
+        close_btn = page.locator("[aria-label='Close'], button:has-text('×'), button:has-text('✕')").first
+        if close_btn.count() > 0 and close_btn.is_visible(timeout=500):
+            close_btn.click()
+        else:
+            page.keyboard.press("Escape")
+    except Exception:
         try:
             page.keyboard.press("Escape")
-            time.sleep(0.3)
-        except:
+        except Exception:
             pass
-        return ""
+    time.sleep(0.3)
+
+
+_MEMBER_HEAD = re.compile(r"^(Adult|Child)\s*(\d+)$", re.I)
+_MEMBER_LABELS = {"title", "first name", "middle name", "last name", "relation with proposer", "date of birth",
+                  "height", "weight", "occupation"}
+
+
+def _to_ddmmyyyy(raw: str) -> str:
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y", "%d %b %Y"):
+        try:
+            return datetime.strptime(raw.strip(), fmt).strftime("%d/%m/%Y")
+        except ValueError:
+            continue
+    return ""
+
+
+def parse_members(text: str) -> list:
+    """The View Insured Details panel's text → one dict per 'Adult N' / 'Child N' block.
+    Each label is followed by its value; an empty value ('-' or nothing) stays ''."""
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    members, cur = [], None
+    for i, line in enumerate(lines):
+        head = _MEMBER_HEAD.match(line)
+        if head:
+            cur = {"n": len(members) + 1, "label": f"{head.group(1).title()} {head.group(2)}", "fields": {}}
+            members.append(cur)
+            continue
+        if cur is None or line.lower() not in _MEMBER_LABELS:
+            continue
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        value = "" if (nxt.lower() in _MEMBER_LABELS or _MEMBER_HEAD.match(nxt) or nxt == "-") else nxt
+        cur["fields"].setdefault(line.lower(), value)
+    out = []
+    for m in members:
+        f = m["fields"]
+        name = " ".join(x for x in (f.get("first name"), f.get("middle name"), f.get("last name")) if x)
+        name = re.sub(r"\s+", " ", name).strip()
+        if not name and not f.get("date of birth"):
+            continue
+        out.append({"n": m["n"], "label": m["label"], "name": name,
+                    "relation": (f.get("relation with proposer") or "").upper(),
+                    "dob": _to_ddmmyyyy(f.get("date of birth") or "")})
+    return out
+
+
+def self_dob(members: list) -> str:
+    """The policyholder's DOB: the member whose relation is SELF (wherever it is in the list);
+    '' when the proposer isn't insured on this policy — a wrong DOB is worse than none."""
+    return next((m["dob"] for m in members if m["relation"] == "SELF" and m["dob"]), "")
+
+
+MEMBER_COLUMNS = ["policy_no", "n", "label", "name", "relation", "dob"]
+
+
+def members_path() -> str:
+    """renewals.csv → renewals_members.csv (every insured member, for the customer book)."""
+    return os.path.splitext(CSV_PATH)[0] + "_members.csv"
+
+
+def _save_members(policy_no: str, members: list):
+    path = members_path()
+    new = not os.path.exists(path)
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=MEMBER_COLUMNS, extrasaction="ignore")
+        if new:
+            w.writeheader()
+        w.writerows({**m, "policy_no": policy_no} for m in members)
 
 
 def _extract_dob_from_pdf(pdf_path: str) -> str:

@@ -32,6 +32,7 @@ interface Policy {
   status: Status
   history: (Partial<Policy> & { policy_no: string, known: boolean })[]
   endorsements: { endorsement_no: string, type: string, date: string }[]
+  members?: { label: string, name: string, relation: string, dob: string }[]
 }
 interface Detail { mobile: string, names: string[], policies: Policy[], flags: string[] }
 interface Summary { customers: number, policies: number, due_30_days: number, renewed_30_days: number, no_mobile: number, last_update: string }
@@ -222,7 +223,18 @@ function PolicyBlock({ p, needsMobile, onMobileSet }: { p: Policy, needsMobile: 
       {row('Due date', nice(p.to_date))}
       {row('Premium', rupees(p.premium))}
       {row('Cover', rupees(p.sum_insured))}
-      {p.dob && row('Date of birth', p.dob)}
+      {p.dob && !p.members?.length && row('Date of birth', p.dob)}
+      {!!p.members?.length && row('Insured', (
+        <div style={{ display: 'grid', gap: 2 }}>
+          {p.members.map(m => (
+            <span key={m.label}>
+              {m.name ? m.name.replace(/\b\w+/g, w => w[0] + w.slice(1).toLowerCase()) : m.label}
+              <span style={{ color: 'var(--text-muted)' }}> · {m.relation ? m.relation[0] + m.relation.slice(1).toLowerCase() : '—'}
+                {' · '}{m.dob ? `🎂 ${nice(m.dob)}` : 'no date of birth'}</span>
+            </span>
+          ))}
+        </div>
+      ))}
       {p.claims_paid && row('Claims paid', rupees(p.claims_paid))}
       {(p.payment_term || p.payment_mode) && row('Payment', [p.payment_term && `${p.payment_term} yr term`, p.payment_mode].filter(Boolean).join(' · '))}
       {p.history.length > 0 && row('Earlier terms', p.history.map(h => h.known

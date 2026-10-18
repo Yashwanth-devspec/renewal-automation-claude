@@ -33,7 +33,8 @@ TAB_GRACE = "Grace"
 # Items in a card's ••• menu
 MENU_CALL = "Call"                                # shows the customer's mobile number
 MENU_DOWNLOAD_NOTICE = "Download Renewal Notice"
-MENU_VIEW_INSURED = "View Insured Details"        # DOB fallback
+MENU_VIEW_INSURED = "View Insured Details"        # every insured member: name, relation, DOB
+MEMBERS_RELATION_LABEL = "Relation With Proposer"  # a label only the members panel has
 
 # Date filter drawer (used only if the filter in the URL isn't accepted)
 FILTER_EXPIRY_IN = "Expiry In"

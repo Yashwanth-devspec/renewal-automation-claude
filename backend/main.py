@@ -1170,11 +1170,13 @@ def save_to_book(ws: Workspace, csv_path: str) -> dict:
         conn = customers.connect(ws.book_db)
         try:
             result = customers.ingest_scrape(conn, csv_path)
+            result["members"] = customers.ingest_members(conn, os.path.splitext(csv_path)[0] + "_members.csv")
         finally:
             conn.close()
         if result["read"]:
             log_append(ws, f"📇 Customer book: {result['added']} new, {result['updated']} updated"
-                           + (f", {result['renewals_linked']} renewal(s) linked" if result.get("renewals_linked") else ""), "ok")
+                           + (f", {result['renewals_linked']} renewal(s) linked" if result.get("renewals_linked") else "")
+                           + (f", {result['members']} insured member(s) saved" if result.get("members") else ""), "ok")
         return result
     except Exception as e:
         log_append(ws, f"⚠  Couldn't update the customer book: {e}", "warn")
