@@ -751,7 +751,8 @@ def _process_family(page, rows: list, part: int = 1, parts: int = 1, total: int 
         phone = _normalise_phone(TEST_NUMBER)
     one_person = len({_display_name(r["name"]) for _, r in ready}) == 1
     try:
-        message = _family_message([r for _, r in ready], part, parts, total or len(rows))
+        # policies that can't go (no PDF…) aren't counted in the message — it only lists what it sends
+        message = _family_message([r for _, r in ready], part, parts, (total or len(rows)) - len(results))
     except (KeyError, IndexError, ValueError) as e:
         return results + [(idx, "Failed", f"family message template error ({e})") for idx, _ in ready]
 
