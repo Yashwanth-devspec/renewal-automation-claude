@@ -236,6 +236,8 @@ class BackendRules(unittest.TestCase):
         self.assertEqual(notes[1], "")
         both = listed + [{"policy_no": "P12", "mobile": "9000000007", "expiry_date": "12-10-2026", "note": ""}]
         self.assertEqual(main.missing_family_policies(ws, both, both, "notice")[0], "", "both in the list: no note")
+        self.assertEqual(main.missing_family_policies(ws, listed, listed, "reminder")[0], "",
+                         "in a reminder run the missing one has most likely been paid")
 
     def test_advisor_own_number_starts_unticked(self):
         self.cfg(ADVISOR_PHONE="9000000006")

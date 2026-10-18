@@ -220,6 +220,26 @@ class FamilySends(SenderRules):
         for raw in ("9000000001", "+91 90000 00001", "09000000001", "0091-9000000001", "91 9000000001"):
             self.assertEqual(w._normalise_phone(raw), "919000000001", raw)
 
+    def test_grouped_policies_are_marked_exactly_sent_for_the_dashboard(self):
+        import pandas as pd
+        df = self.family(("A", "20-10-2026"), ("B", "25-10-2026"))
+        for col in ("notice_sent", "send_status", "sent_at"):
+            df[col] = ""
+        pending = df.copy()
+        for name in ("_connect_with_retry", "_wait_for_whatsapp_ready", "_preflight_check", "_self_check",
+                     "_dismiss_popups", "_save", "_record_sent"):
+            self.addCleanup(setattr, w, name, getattr(w, name))
+        w._connect_with_retry = lambda p, url, max_attempts=3: (type("B", (), {"close": lambda s: None})(),
+                                                                 type("P", (), {"goto": lambda *a, **k: None})())
+        w._wait_for_whatsapp_ready = w._preflight_check = lambda *a, **k: True
+        w._self_check = lambda page: None
+        w._dismiss_popups = w._save = w._record_sent = lambda *a, **k: None
+        self.addCleanup(setattr, w.time, "sleep", w.time.sleep)
+        w.time.sleep = lambda s: None
+        w._run_sender_session(df, pending)
+        self.assertEqual(list(df["send_status"]), ["Sent", "Sent"])
+        self.assertEqual(list(df["notice_sent"]), ["Yes", "Yes"])
+
     def test_no_reply_yes_line(self):
         df = self.family(("A", "20-10-2026"), ("B", "25-10-2026"))
         w._process_family(None, list(df.iterrows()))

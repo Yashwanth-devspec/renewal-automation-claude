@@ -992,7 +992,8 @@ def missing_family_policies(ws: Workspace, pending: list, rows: list, mode: str)
     same number, due within 20 days, that isn't in this list (and wasn't sent already) —
     the date range was probably too narrow to send them together."""
     out = [""] * len(pending)
-    if not os.path.exists(ws.book_db):
+    # notices only: in a reminder run a policy missing from the list has usually been paid
+    if mode != "notice" or not os.path.exists(ws.book_db):
         return out
     in_list = {r.get("policy_no", "") for r in rows}
     sent = sent_history(ws)

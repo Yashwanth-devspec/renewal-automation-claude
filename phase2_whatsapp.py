@@ -405,9 +405,10 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
                 row = pending.loc[idx]
                 if status == "Sent":
                     df.loc[idx, TRACKING_COLUMN] = "Yes"
-                    df.loc[idx, "send_status"] = "Sent" if len(rows) == 1 else f"Sent (together with {len(rows) - 1} more)"
+                    df.loc[idx, "send_status"] = "Sent"      # exactly "Sent": the dashboard counts it
                     _record_sent(row)
-                    log(f"  ✅ Sent to {row['name']} — Policy {row['policy_no']}")
+                    log(f"  ✅ Sent to {row['name']} — Policy {row['policy_no']}"
+                        + (" (together with the others on this number)" if len(rows) > 1 else ""))
                 else:
                     df.loc[idx, "send_status"] = f"{status}: {reason}" if reason else status
                     log(f"  ⚠️  {row['name']} — {status}{': ' + reason if reason else ''}")
