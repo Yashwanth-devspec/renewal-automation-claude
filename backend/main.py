@@ -968,6 +968,9 @@ def pending_note(ws: Workspace, row: dict, mode: str):
     st = (row.get("send_status") or "").strip()
     if not mobile:
         return "No mobile number", False
+    own = re.sub(r"\D", "", str(settings(ws)["ADVISOR_PHONE"]))[-10:]
+    if len(own) == 10 and re.sub(r"\D", "", mobile)[-10:] == own:
+        return "This is your own number — the portal has no customer number", False
     if mode == "notice" and not (pdf and os.path.exists(pdf)):
         return "No renewal PDF", False
     sent_before = sent_history(ws).get((mode, row.get("policy_no", ""), row.get("expiry_date", "")))

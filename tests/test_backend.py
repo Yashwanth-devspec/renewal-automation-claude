@@ -211,10 +211,17 @@ class BackendRules(unittest.TestCase):
         self.assertEqual(r["status"], "ok", r)
 
     def test_unconfirmed_send_is_not_re_ticked(self):
-        note, ticked = main.pending_note(main.get_workspace("dad"), {"mobile": "9876543210", "pdf_path": "",
+        note, ticked = main.pending_note(main.get_workspace("dad"), {"mobile": "9000000005", "pdf_path": "",
             "send_status": "Unconfirmed: still pending"}, "reminder")
         self.assertFalse(ticked)
         self.assertIn("Not confirmed", note)
+
+    def test_advisor_own_number_starts_unticked(self):
+        self.cfg(ADVISOR_PHONE="9000000006")
+        note, ticked = main.pending_note(main.get_workspace("dad"), {"mobile": "+91 90000 00006", "pdf_path": ""},
+                                         "reminder")
+        self.assertFalse(ticked)
+        self.assertIn("your own number", note)
 
     def test_notice_must_fit_a_whatsapp_caption(self):
         r = self.cfg(WHATSAPP_MESSAGE="Hi {name} " + "x" * 1100)

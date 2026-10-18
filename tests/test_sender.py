@@ -48,7 +48,7 @@ class SenderRules(unittest.TestCase):
 
     def message(self, row=ROW, day=(2026, 10, 14)):
         FixedDay.day = real_datetime(*day)
-        w._process_customer(None, row, "9876543210", self.pdf)
+        w._process_customer(None, row, "9000000009", self.pdf)
         return self.sent[-1]
 
     # ── countdown, counted on the day it's sent ──
@@ -144,7 +144,7 @@ class FamilySends(SenderRules):
         df = pd.concat([self.family(("SON", "28-10-2026"), ("FATHER", "20-10-2026")),
                         pd.DataFrame([dict(ROW, policy_no="999", mobile="9000000002")]),
                         pd.DataFrame([dict(ROW, policy_no="998", mobile="")])], ignore_index=True)
-        self.assertEqual(w._group_by_number(df), [[1, 0], [2], [3]])
+        self.assertEqual([g for g, *_ in w._group_by_number(df)], [[1, 0], [2], [3]])
 
     def test_one_clear_message_then_each_pdf_labelled(self):
         df = self.family(("RAVI KUMAR", "20-10-2026"), ("LAKSHMI DEVI", "25-10-2026"), ("ANIL KUMAR", "30-10-2026"))
@@ -178,6 +178,44 @@ class FamilySends(SenderRules):
         self.assertIn("*2️⃣ Super Surplus (top-up)*", msg)
         self.assertEqual(msg.count("Ravi Kumar"), 1, "the name isn't repeated on every policy")
         self.assertIn("*2️⃣ Super Surplus (top-up)*", self.pdfs[0][1])
+
+    def test_shop_owner_number_on_many_policies_goes_in_even_parts(self):
+        import pandas as pd
+        for count, sizes in ((4, [4]), (5, [3, 2]), (9, [3, 3, 3]), (13, [4, 3, 3, 3])):
+            df = pd.DataFrame([dict(ROW, name=f"WORKER {n}", policy_no=str(n), mobile="9000000001") for n in range(count)])
+            groups = w._group_by_number(df)
+            self.assertEqual([len(g) for g, *_ in groups], sizes, count)
+            self.assertEqual([(p, ps, t) for _, p, ps, t in groups], [(n + 1, len(sizes), count) for n in range(len(sizes))])
+
+    def test_part_message_says_how_many_in_all(self):
+        df = self.family(("A", "20-10-2026"), ("B", "21-10-2026"), ("C", "22-10-2026"))
+        w._process_family(None, list(df.iterrows()), part=1, parts=2, total=5)
+        self.assertIn("5 health policies on this number", self.sent[0])
+        self.assertIn("Part 1 of 2", self.sent[0])
+        self.assertIn("3 POLICIES DUE", self.sent[0])
+
+    def test_very_long_names_and_plans_still_fit_a_caption(self):
+        long = "VENKATA SATYANARAYANA SUBRAHMANYESWARA RAO CHOWDARY"
+        df = self.family(*[(long + f" {n}", "20-10-2026") for n in range(4)])
+        df["product_type"] = "STAR COMPREHENSIVE INSURANCE POLICY WITH OPTIONAL COVERS AND ADDONS"
+        df["premium"] = "1,23,456"
+        msg = w._family_message([r for _, r in df.iterrows()], 1, 3, 12)
+        self.assertLessEqual(len(msg), 1024)
+        self.assertIn("4️⃣", msg)
+
+    def test_whole_number_not_on_whatsapp(self):
+        w._send_whatsapp_message = lambda page, phone, msg, pdf: ("Not on WhatsApp", "")
+        df = self.family(("A", "20-10-2026"), ("B", "25-10-2026"))
+        self.assertEqual([st for _, st, _ in w._process_family(None, list(df.iterrows()))],
+                         ["Not on WhatsApp", "Not on WhatsApp"])
+
+    def test_advisor_own_number_is_never_messaged(self):
+        self.assertEqual(w._cannot_send("+91 98765 43210", self.pdf)[0], "Advisor's own number")
+        self.assertIsNone(w._cannot_send("9000000001", self.pdf))
+
+    def test_number_formats_are_the_same_number(self):
+        for raw in ("9000000001", "+91 90000 00001", "09000000001", "0091-9000000001", "91 9000000001"):
+            self.assertEqual(w._normalise_phone(raw), "919000000001", raw)
 
     def test_no_reply_yes_line(self):
         df = self.family(("A", "20-10-2026"), ("B", "25-10-2026"))

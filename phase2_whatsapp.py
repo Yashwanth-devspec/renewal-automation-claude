@@ -379,7 +379,7 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
         if len(groups) < len(pending):
             log(f"📦 {len(pending)} policies go to {len(groups)} WhatsApp number(s) — "
                 "policies on the same number are sent together in one message.")
-        for i, group in enumerate(groups):
+        for i, (group, part, parts, total) in enumerate(groups):
             if _stop_requested():
                 log("🛑 Stop requested — not starting any more customers.")
                 break
@@ -388,17 +388,18 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
             rows = [(idx, pending.loc[idx]) for idx in group]
             first = rows[0][1]
             mobile = first["mobile"].strip()
-            if len(rows) == 1:
+            if len(rows) == 1 and parts == 1:
                 log(f"\n→ [{i+1}/{len(groups)}] {first['name']} ({mobile}) — Policy {first['policy_no']}")
             else:
-                log(f"\n→ [{i+1}/{len(groups)}] {mobile} — {len(rows)} policies together: "
+                log(f"\n→ [{i+1}/{len(groups)}] {mobile} — {len(rows)} policies together"
+                    + (f" (part {part} of {parts})" if parts > 1 else "") + ": "
                     + ", ".join(f"{r['name']} ({r['policy_no']})" for _, r in rows))
             _dismiss_popups(page)
 
-            if len(rows) == 1:
+            if len(rows) == 1 and parts == 1:
                 results = [(group[0], *_process_customer(page, first, mobile, first.get("pdf_path", "").strip()))]
             else:
-                results = _process_family(page, rows)
+                results = _process_family(page, rows, part, parts, total)
 
             for idx, status, reason in results:
                 row = pending.loc[idx]
@@ -483,7 +484,12 @@ def _indian_number(raw: str) -> str:
 
 
 def _normalise_phone(mobile: str) -> str:
+    """'98765 43210' / '+91-98765-43210' / '098765 43210' / '0091…' → '919876543210'."""
     phone = re.sub(r"\D", "", mobile)
+    if len(phone) == 14 and phone.startswith("0091"):
+        phone = phone[2:]
+    elif len(phone) == 11 and phone.startswith("0"):
+        phone = phone[1:]
     return "91" + phone if len(phone) == 10 else phone
 
 
@@ -500,6 +506,9 @@ def _cannot_send(mobile: str, pdf_path: str) -> Optional[Tuple[str, str]]:
     phone = _normalise_phone(mobile)
     if not (len(phone) == 12 and phone.startswith("91")):
         return "Invalid number", mobile
+    if _valid_phone(ADVISOR_PHONE) and phone == _normalise_phone(ADVISOR_PHONE):
+        # agents often fill in their own number when the customer gave none
+        return "Advisor's own number", "the portal has your number, not the customer's"
     if not IS_REMINDER and not (pdf_path and os.path.exists(pdf_path)):
         return "PDF missing", os.path.basename(pdf_path) if pdf_path else "not downloaded"
     return None
@@ -596,16 +605,31 @@ def _fill(template: str, row) -> str:
 # Several policies on one number → one message
 # ─────────────────────────────────────────────────────────────
 
+MAX_PER_MESSAGE = 4   # more policies on one number (a shop owner's number on every worker's
+                      # policy) are split into parts — a caption holds at most 1024 characters
+
+
 def _group_by_number(pending: pd.DataFrame) -> list:
-    """[[idx, idx…], …] — rows sharing a valid mobile number together (soonest due first),
-    in the order the numbers first appear. A row without a usable number stays on its own."""
+    """[(idx list, part, parts, total), …] — rows sharing a valid mobile number together
+    (soonest due first), in the order the numbers first appear, at most MAX_PER_MESSAGE
+    per message. A row without a usable number stays on its own."""
     groups = {}
     for idx, r in pending.iterrows():
         mobile = r["mobile"].strip()
         key = _normalise_phone(mobile) if _valid_phone(mobile) else f"row-{idx}"
         groups.setdefault(key, []).append(idx)
-    return [sorted(g, key=lambda i: (_expiry_key(pending.loc[i, "expiry_date"]), str(pending.loc[i, "policy_no"])))
-            for g in groups.values()]
+    out = []
+    for g in groups.values():
+        g = sorted(g, key=lambda i: (_expiry_key(pending.loc[i, "expiry_date"]), str(pending.loc[i, "policy_no"])))
+        count = -(-len(g) // MAX_PER_MESSAGE)            # even parts: 5 → 3 + 2, never 4 + 1
+        size, extra = divmod(len(g), count)
+        parts, start = [], 0
+        for n in range(count):
+            end = start + size + (1 if n < extra else 0)
+            parts.append(g[start:end])
+            start = end
+        out += [(part, n, len(parts), len(g)) for n, part in enumerate(parts, 1)]
+    return out
 
 
 def _expiry_key(expiry_date: str):
@@ -615,27 +639,50 @@ def _expiry_key(expiry_date: str):
         return datetime.max
 
 
-def _family_message(rows: list) -> str:
+def _family_message(rows: list, part: int = 1, parts: int = 1, total: int = 0) -> str:
     """The one message for several policies on one number (rows: soonest due first).
-    Each policy is its own numbered block, matching the numbered PDFs that follow."""
+    Each policy is its own numbered block, matching the numbered PDFs that follow.
+    Long names/plans switch to one line per policy so it always fits a caption."""
+    for style in ("full", "short", "shortest"):
+        text = _family_text(rows, style, part, parts, total or len(rows))
+        if len(text) <= CAPTION_LIMIT:
+            break
+    return text
+
+
+CAPTION_LIMIT = 1024
+
+
+def _family_text(rows: list, style: str, part: int, parts: int, total: int) -> str:
     names = {_display_name(r["name"]) for r in rows}
     one_person = len(names) == 1
     blocks = []
     for n, r in enumerate(rows, 1):
         premium = r.get("premium", "").strip()
-        block = [f"*{_number_emoji(n)} {_policy_title(r, one_person)}*",
-                 f"> 📅 Due: *{_due_date(r['expiry_date'])}* ({_due_in(r['expiry_date'])})"]
-        if premium:
-            block.append(f"> 💰 Premium: *₹{premium}*")
-        block.append(f"> 📄 Policy No: {r['policy_no']}")
+        title = _policy_title(r, one_person)
+        if style == "full":
+            block = [f"*{_number_emoji(n)} {title}*",
+                     f"> 📅 Due: *{_due_date(r['expiry_date'])}* ({_due_in(r['expiry_date'])})"]
+            if premium:
+                block.append(f"> 💰 Premium: *₹{premium}*")
+            block.append(f"> 📄 Policy No: {r['policy_no']}")
+        elif style == "short":
+            block = [f"*{_number_emoji(n)} {title}*",
+                     f"> 📅 *{_due_date(r['expiry_date'])}*" + (f" · ₹{premium}" if premium else "")
+                     + f" · No. {r['policy_no']}"]
+        else:   # very long names: name only, the PDFs carry the rest
+            block = [f"*{_number_emoji(n)} {_display_name(r['name'])[:40]}* · {_due_date(r['expiry_date'])}"]
         blocks.append("\n".join(block))
+    policies = ("\n\n" if style == "full" else "\n").join(blocks)
+    if parts > 1:
+        policies += f"\n\n_Part {part} of {parts} — {total} policies in all; the rest come in the next message._"
     template = FAMILY_REMINDER_MESSAGE if IS_REMINDER else FAMILY_NOTICE_MESSAGE
     return template.replace("\r\n", "\n").format(
         greeting=names.pop() if one_person else "Hello",
-        about=(f"{len(rows)} of your health policies are" if one_person
-               else f"{len(rows)} health policies on this number are"),
+        about=(f"{total} of your health policies are" if one_person
+               else f"{total} health policies on this number are"),
         count=len(rows),
-        policies="\n\n".join(blocks),
+        policies=policies,
         due_in=_due_in(rows[0]["expiry_date"]),
         **_signature(),
     )
@@ -677,7 +724,7 @@ def _notice_label(n: int, total: int, row, one_person: bool) -> str:
             f"Policy No: {row['policy_no']} · Due {_due_date(row['expiry_date'])}")
 
 
-def _process_family(page, rows: list) -> list:
+def _process_family(page, rows: list, part: int = 1, parts: int = 1, total: int = 0) -> list:
     """Send several policies on one number together. rows: [(idx, row)], soonest due first.
     Returns [(idx, status, reason)] — one result per policy.
 
@@ -703,7 +750,7 @@ def _process_family(page, rows: list) -> list:
         phone = _normalise_phone(TEST_NUMBER)
     one_person = len({_display_name(r["name"]) for _, r in ready}) == 1
     try:
-        message = _family_message([r for _, r in ready])
+        message = _family_message([r for _, r in ready], part, parts, total or len(rows))
     except (KeyError, IndexError, ValueError) as e:
         return results + [(idx, "Failed", f"family message template error ({e})") for idx, _ in ready]
 
@@ -715,6 +762,8 @@ def _process_family(page, rows: list) -> list:
         first_idx, first = ready[0]
         status, reason = _send_whatsapp_message(page, phone, message,
                                                 None if IS_REMINDER else first.get("pdf_path", "").strip())
+        if status == "Not on WhatsApp":    # the same number for all of them
+            return results + [(idx, status, reason) for idx, _ in ready]
         if IS_REMINDER or status != "Sent":
             # a reminder is one text for all of them; a notice whose first part didn't go stops here
             later = (status, reason) if IS_REMINDER else \
