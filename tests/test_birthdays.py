@@ -101,6 +101,14 @@ class Captions(unittest.TestCase):
 
 
 class Card(unittest.TestCase):
+    def test_designs_rotate_by_year_and_differ_on_one_day(self):
+        ravi = [{"name": "Ravi Kumar", "dob": "1980-12-14"}]
+        self.assertGreater(len({card.pick_design(ravi, y) for y in range(2026, 2034)}), 2)
+        used = set()
+        today = [card.pick_design([{"name": f"P{n}", "dob": "1980-01-01"}], 2026, used) for n in range(5)]
+        self.assertEqual(sorted(today), sorted(card.ROTATION), "five people today, five different designs")
+        self.assertTrue(set(card.ROTATION) <= set(card.DESIGNS) | set(card.THEMES))
+
     def test_every_design_makes_a_page_with_the_name(self):
         people = [{"name": "D'Souza & Sons <Test>", "relation": "SELF"}]
         for design in list(card.DESIGNS) + list(card.THEMES):

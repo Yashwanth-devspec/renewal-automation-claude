@@ -104,8 +104,12 @@ TEST_NUMBER    = ""
 # settings survive redeploys. Values there override the defaults above.
 import json as _json
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
+# Birthday wishes go from ONE computer only (dad's laptop), so nobody is wished twice
+# from two computers — each computer's "already wished" list is its own.
+BIRTHDAY_SENDER = False
+
 EDITABLE_SETTINGS = ("SAFE_TEST_MODE", "TEST_NUMBER", "ADVISOR_NAME", "ADVISOR_TITLE", "ADVISOR_COMPANY",
-                     "ADVISOR_PHONE", "WHATSAPP_MESSAGE", "REMINDER_MESSAGE")
+                     "ADVISOR_PHONE", "WHATSAPP_MESSAGE", "REMINDER_MESSAGE", "BIRTHDAY_SENDER")
 try:
     with open(SETTINGS_PATH, encoding="utf-8") as _f:
         _saved = _json.load(_f)

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { Save, AlertCircle, CheckCircle2, FlaskConical, UserRound, MessageSquareText } from 'lucide-react'
+import { Save, AlertCircle, CheckCircle2, FlaskConical, UserRound, MessageSquareText, Cake } from 'lucide-react'
 import { apiFetch } from '../utils/api'
 import PhoneInput from './PhoneInput'
 import UpdatesCard from './UpdatesCard'
@@ -15,12 +15,13 @@ type Config = {
   ADVISOR_PHONE: string
   WHATSAPP_MESSAGE: string
   REMINDER_MESSAGE: string
+  BIRTHDAY_SENDER: boolean
 }
 type TemplateKey = 'WHATSAPP_MESSAGE' | 'REMINDER_MESSAGE'
 
 const EMPTY: Config = {
   SAFE_TEST_MODE: true, TEST_NUMBER: '', ADVISOR_NAME: '', ADVISOR_TITLE: '', ADVISOR_COMPANY: '',
-  ADVISOR_PHONE: '', WHATSAPP_MESSAGE: '', REMINDER_MESSAGE: '',
+  ADVISOR_PHONE: '', WHATSAPP_MESSAGE: '', REMINDER_MESSAGE: '', BIRTHDAY_SENDER: false,
 }
 
 const PLACEHOLDERS = ['name', 'due_in', 'due_date', 'expiry_date', 'premium', 'sum_insured', 'product_type', 'policy_no',
@@ -78,6 +79,7 @@ export default function Settings() {
           ADVISOR_NAME: d.ADVISOR_NAME ?? '', ADVISOR_TITLE: d.ADVISOR_TITLE ?? '', ADVISOR_COMPANY: d.ADVISOR_COMPANY ?? '',
           ADVISOR_PHONE: toTenDigits(d.ADVISOR_PHONE ?? ''),
           WHATSAPP_MESSAGE: d.WHATSAPP_MESSAGE ?? '', REMINDER_MESSAGE: d.REMINDER_MESSAGE ?? '',
+          BIRTHDAY_SENDER: Boolean(d.BIRTHDAY_SENDER),
         }
         setConfig(c); setSaved(c); setLoaded(true)
       })
@@ -212,6 +214,22 @@ export default function Settings() {
           <Save size={18} /> Save Settings
         </button>
       </div>
+      <section className="glass-card settings-section">
+        <h3><Cake size={18} color="#f6c445" /> Birthday wishes</h3>
+        <p className="sub">
+          The Dashboard lists customers and family members with a birthday today, each with a greeting card and a short
+          wish. Turn this on for <b>one computer only</b> (usually dad's laptop) — each computer keeps its own list of who
+          was already wished, so two computers could wish the same person twice.
+        </p>
+        <label className="switch">
+          <input type="checkbox" checked={config.BIRTHDAY_SENDER} onChange={e => set('BIRTHDAY_SENDER', e.target.checked)} />
+          <span className="track" />
+          <span style={{ fontWeight: 600 }}>
+            {config.BIRTHDAY_SENDER ? 'On — this computer sends birthday wishes' : 'Off — birthday wishes go from another computer'}
+          </span>
+        </label>
+      </section>
+
       <UpdatesCard />
     </motion.div>
   )

@@ -105,7 +105,7 @@ from sites import (  # noqa: E402
     NEW_CHAT_BTN, DRAWER_SEARCH, DRAWER_SPINNER, DRAWER_ROWS, DRAWER_NO_RESULT,
     DRAWER_NEW_GROUP, DRAWER_OUTSIDE, COMPOSE_BOX, ATTACH_BTN, CAPTION_BOX,
     PREVIEW_DOC, PREVIEW_SEND, WA_CHAT_LIST, WA_QR, WHATSAPP_URL, WHATSAPP_DISMISS_POPUP_JS,
-    CHAT_TITLE, MESSAGE_ROW, MESSAGE_LEFT_STATUSES, MESSAGE_PENDING_STATUS,
+    CHAT_TITLE, MESSAGE_ROW, MESSAGE_LEFT_STATUSES, MESSAGE_PENDING_STATUS, ATTACH_DOCUMENT, ATTACH_PHOTOS,
 )
 
 
@@ -1027,7 +1027,8 @@ def _search_new_chat(page, phone: str):
     return "found", row, (title or "").strip()
 
 
-def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[str]) -> Tuple[str, str]:
+def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[str],
+                           image_path: Optional[str] = None) -> Tuple[str, str]:
     """
     Open the chat for `phone` and send `message` (as the PDF's caption when
     pdf_path is given). Returns (status, reason).
@@ -1067,6 +1068,8 @@ def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[st
     if not opened_ok:
         return "Failed", f"opened chat '{header or aria}' is not the search result '{title}'"
 
+    if image_path:
+        return _send_file_with_caption(page, image_path, message, photo=True)
     if not pdf_path:
         if not _paste_into(page, COMPOSE_BOX, message):
             return "Failed", "message did not paste into the chat box"
@@ -1083,9 +1086,19 @@ def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[st
 
 def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]:
     """Attach → Document → pick PDF → paste caption → Send (one message)."""
+    return _send_file_with_caption(page, pdf_path, message, photo=False)
+
+
+def _send_file_with_caption(page, pdf_path: str, message: str, photo: bool) -> Tuple[str, str]:
+    """Attach → Document (a PDF) or Photos & videos (a card image) → pick the file →
+    paste caption → Send (one message)."""
     with open(pdf_path, "rb") as f:
-        if f.read(4) != b"%PDF":
-            return "Failed", "PDF file is corrupt"
+        head = f.read(8)
+    if not photo and head[:4] != b"%PDF":
+        return "Failed", "PDF file is corrupt"
+    if photo and head != b"\x89PNG\r\n\x1a\n":
+        return "Failed", "card image is missing or damaged"
+    menu_item = ATTACH_PHOTOS if photo else ATTACH_DOCUMENT
 
     abs_path = os.path.abspath(pdf_path)
     file_name = os.path.basename(abs_path)
@@ -1098,7 +1111,7 @@ def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]
     for attempt in (1, 2):
         _dismiss_popups(page)
         page.locator(ATTACH_BTN).first.click(timeout=10000)
-        item = page.get_by_text("Document", exact=True).filter(visible=True).last
+        item = page.get_by_text(menu_item, exact=True).filter(visible=True).last
         try:
             item.wait_for(state="visible", timeout=6000)
             doc_item = item
@@ -1116,11 +1129,12 @@ def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]
     # The preview must show THIS customer's file before anything is sent.
     try:
         page.wait_for_selector(CAPTION_BOX, timeout=20000)
-        css_name = file_name.replace("\\", "\\\\").replace("'", "\\'")   # e.g. D'SOUZA_123.pdf
-        page.wait_for_selector(PREVIEW_DOC.format(file_name=css_name), timeout=10000)
+        if not photo:      # a photo preview has no file name to check — the editor opening is enough
+            css_name = file_name.replace("\\", "\\\\").replace("'", "\\'")   # e.g. D'SOUZA_123.pdf
+            page.wait_for_selector(PREVIEW_DOC.format(file_name=css_name), timeout=10000)
     except Exception:
         _reset_ui(page)
-        return "Failed", "document preview did not show the right PDF"
+        return "Failed", "the photo editor did not open" if photo else "document preview did not show the right PDF"
     time.sleep(1)
 
     if not _paste_into(page, CAPTION_BOX, message):

@@ -79,6 +79,26 @@ def _pick(kind: str, people: list, year: int, used) -> str:
     return options[i]
 
 
+ROTATION = ("minimal", "botanical", "deco", "mandala", "midnight")   # every card design in turn
+
+
+def pick_design(people: list, year: int = None, used: set = None) -> str:
+    """The card design for this person this year — rotates like the captions, and people
+    wished on the same day get different designs while there are designs left."""
+    import zlib
+    from datetime import date
+    seed = "|".join(f"{p['name']}:{p.get('dob', '')}" for p in people) + f"|{year or date.today().year}|card"
+    start = zlib.crc32(seed.encode()) % len(ROTATION)
+    if used is None:
+        return ROTATION[start]
+    if len(used) >= len(ROTATION):
+        used.clear()
+    design = next(ROTATION[(start + i) % len(ROTATION)] for i in range(len(ROTATION))
+                  if ROTATION[(start + i) % len(ROTATION)] not in used)
+    used.add(design)
+    return design
+
+
 def caption(people: list, days_ago: int, advisor_name: str, advisor_company: str, year: int = None,
             used: set = None) -> str:
     """The WhatsApp caption under the card — one of several, chosen per person and year.

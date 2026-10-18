@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import BirthdaysCard from './BirthdaysCard'
 import { motion } from 'framer-motion'
 import {
   Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
@@ -456,6 +457,8 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
         )}
 
         {renderNow()}
+
+        <BirthdaysCard />
 
         {/* Start a run */}
         <section>

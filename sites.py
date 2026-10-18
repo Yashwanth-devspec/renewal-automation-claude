@@ -65,6 +65,7 @@ DRAWER_OUTSIDE = f"{DRAWER} [data-testid='section-header']:text('Not in your con
 COMPOSE_BOX = "#main [data-testid='conversation-compose-box-input']"
 ATTACH_BTN = "#main button[aria-label='Attach']"
 ATTACH_DOCUMENT = "Document"                                # text of the attach-menu item
+ATTACH_PHOTOS = "Photos & videos"                          # attach-menu item for an image (birthday card)
 CAPTION_BOX = "[data-testid='media-caption-input-container']"
 PREVIEW_DOC = "[aria-label^='Open document, {file_name}']"  # the preview tile for this customer's PDF
 PREVIEW_SEND = "div[role='button'][aria-label^='Send']"

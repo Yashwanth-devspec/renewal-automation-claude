@@ -12,6 +12,7 @@ import os
 import sys
 import csv
 import re
+import hashlib
 import json
 import threading
 import subprocess
@@ -26,7 +27,7 @@ import pandas as pd
 from datetime import datetime
 from urllib.parse import urlparse
 from pydantic import BaseModel, Field
-from typing import List
+from typing import List, Optional
 from fastapi import FastAPI, Request, HTTPException, Response, Depends, UploadFile, File
 from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -42,11 +43,13 @@ import screen                      # noqa: E402  remote screen (portal OTP, What
 import sites                       # noqa: E402  everything specific to the two websites
 import backup                      # noqa: E402  encrypted backups of DATA_DIR
 import customers                   # noqa: E402  the customer book (policies, renewals, mobiles)
+import birthday_card               # noqa: E402  birthday wishes: card designs and captions
 import updater                     # noqa: E402  automatic updates of the desktop install
 from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
 
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
+BIRTHDAY_SCRIPT = os.path.join(BASE_DIR, "phase3_birthdays.py")
 HEALTH_SCRIPT = os.path.join(BASE_DIR, "health_check.py")
 HEALTH_CHECK_TIME = os.environ.get("HEALTH_CHECK_TIME", "08:00")   # daily, server time (Asia/Kolkata in Docker)
 BACKUP_TIME = os.environ.get("BACKUP_TIME", "02:30")               # nightly encrypted backup, server time
@@ -1120,10 +1123,12 @@ class ConfigUpdate(BaseModel):
     ADVISOR_PHONE: str
     WHATSAPP_MESSAGE: str = ""
     REMINDER_MESSAGE: str = ""
+    BIRTHDAY_SENDER: Optional[bool] = None      # left out by an older screen: keep what's saved
 
 @app.post("/api/config")
 def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
-    values = {k: v for k, v in data.model_dump().items() if not (k.endswith("_MESSAGE") and not v)}
+    values = {k: v for k, v in data.model_dump().items()
+              if not (k.endswith("_MESSAGE") and not v) and v is not None}
     try:
         values["TEST_NUMBER"] = ten_digits(values["TEST_NUMBER"], "Test number")
         values["ADVISOR_PHONE"] = ten_digits(values["ADVISOR_PHONE"], "Phone number")
@@ -1617,6 +1622,94 @@ async def update_install(ws: Workspace = Depends(workspace_for)):
         raise HTTPException(status_code=400, detail=str(e))
     log_append(ws, f"⬇️  Installing {rel['version']} — the dashboard reopens by itself in a few minutes", "ok")
     return {"status": "installing", "version": rel["version"]}
+
+
+# ── Birthday wishes ─────────────────────────────────────────────────────────
+def birthday_list(ws: Workspace) -> list:
+    """Today's (and the last 2 days') birthdays, each number with its card design and caption
+    already chosen — so the preview dad sees is exactly what goes out."""
+    if not os.path.exists(ws.book_db):
+        return []
+    conn = customers.connect(ws.book_db)
+    try:
+        groups = customers.birthdays(conn)
+    finally:
+        conn.close()
+    s = settings(ws)
+    used_captions, used_designs = set(), set()
+    for g in groups:
+        g["design"] = birthday_card.pick_design(g["people"], used=None if g["wished"] else used_designs)
+        g["caption"] = birthday_card.caption(g["people"], g["days_ago"], s["ADVISOR_NAME"], s["ADVISOR_COMPANY"],
+                                             used=None if g["wished"] else used_captions)
+    return groups
+
+
+@app.get("/api/birthdays")
+def get_birthdays(ws: Workspace = Depends(workspace_for)):
+    return {"enabled": bool(settings(ws)["BIRTHDAY_SENDER"]), "groups": birthday_list(ws)}
+
+
+@app.get("/api/birthdays/card/{key}")
+async def birthday_card_preview(key: str, ws: Workspace = Depends(workspace_for)):
+    """The card exactly as it will be sent (drawn by Chrome, cached until it changes)."""
+    group = next((g for g in birthday_list(ws) if g["key"] == key), None)
+    if not group:
+        raise HTTPException(status_code=404, detail="No birthday with that key today")
+    s = settings(ws)
+    page = birthday_card.card_html(group["people"], group["days_ago"], s["ADVISOR_NAME"], s["ADVISOR_COMPANY"],
+                                   group["design"])
+    path = os.path.join(ws.dir, "birthday_cards", "preview",
+                        hashlib.sha256(page.encode()).hexdigest()[:20] + ".png")
+    if not os.path.exists(path):
+        try:
+            await asyncio.to_thread(birthday_card.render, page, path, chrome.find_chrome())
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Couldn't draw the card: {e}")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+class BirthdaySend(BaseModel):
+    keys: list
+
+
+@app.post("/api/birthdays/send")
+def send_birthdays(req: BirthdaySend, ws: Workspace = Depends(workspace_for)):
+    s = settings(ws)
+    if not s["BIRTHDAY_SENDER"]:
+        raise HTTPException(status_code=400, detail="Birthday wishes are sent from one computer only — "
+                                                    "turn it on in Settings on that computer")
+    if s["SAFE_TEST_MODE"] and not _show_phone(s["TEST_NUMBER"]):
+        raise HTTPException(status_code=400, detail="Test mode is on but there's no test number — add it in Settings")
+    jobs = [g for g in birthday_list(ws) if g["key"] in set(req.keys) and not g["wished"]]
+    if not jobs:
+        raise HTTPException(status_code=400, detail="Nothing to send — everyone ticked was already wished")
+    if not try_begin(ws, "send", "birthday"):
+        raise HTTPException(status_code=409, detail="The daily check is running — try again in a minute."
+                            if ws.checking else "Something is already running — wait for it to finish")
+    path = os.path.join(ws.dir, "birthday_jobs.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(jobs, f, ensure_ascii=False)
+    env = ws.script_env(BIRTHDAY_JOBS=path, BOOK_DB=ws.book_db)
+    log_append(ws, f"▶ Sending {len(jobs)} birthday wish(es)…")
+
+    def worker():
+        ok = run_script(ws, BIRTHDAY_SCRIPT, env)
+        left = [g for g in birthday_list(ws) if g["key"] in {j["key"] for j in jobs} and not g["wished"]]
+        sent = len(jobs) - len(left)
+        if ws.stop_requested:
+            finish(ws, "stopped", f"Birthday wishes stopped — {sent} sent.")
+        elif ok:
+            msg = (f"Birthday wishes sent: {sent} of {len(jobs)}." if not s["SAFE_TEST_MODE"]
+                   else f"Test birthday wishes sent to {_show_phone(s['TEST_NUMBER'])} (nothing recorded as wished).")
+            log_append(ws, "🎂 " + msg, "ok")
+            finish(ws, "birthday_done", msg)
+        else:
+            msg = f"Birthday wishes failed: {ws.last_error}" if ws.last_error else "Birthday wishes failed — see the log."
+            log_append(ws, "❌ " + msg, "err")
+            finish(ws, "failed", msg)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"status": "started", "count": len(jobs)}
 
 
 # ── Unlink WhatsApp: log this computer out and forget the session ───────────
