@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { Save, AlertCircle, CheckCircle2, FlaskConical, UserRound, MessageSquareText } from 'lucide-react'
 import { apiFetch } from '../utils/api'
 import PhoneInput from './PhoneInput'
+import UpdatesCard from './UpdatesCard'
 import { toTenDigits } from '../utils/format'
 
 type Config = {
@@ -211,6 +212,7 @@ export default function Settings() {
           <Save size={18} /> Save Settings
         </button>
       </div>
+      <UpdatesCard />
     </motion.div>
   )
 }

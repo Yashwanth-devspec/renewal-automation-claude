@@ -7,7 +7,10 @@
 #   Data:     %LOCALAPPDATA%\StarRenewals\data    (never touched by an install)
 #
 # Plain ASCII on purpose: Windows PowerShell 5.1 misreads other characters.
+#
+# -Auto: started by "Update now" in the dashboard - no questions, reopens the dashboard at the end.
 
+param([switch]$Auto)
 $ErrorActionPreference = 'Stop'
 $Package = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)   # the unzipped folder
 $Root = Join-Path $env:LOCALAPPDATA 'StarRenewals'
@@ -36,7 +39,8 @@ function Find-Python {
 
 try {
     Write-Host ""
-    Write-Host "  Star Renewals - install" -ForegroundColor Green
+    if ($Auto) { Write-Host "  Star Renewals - updating to the new version" -ForegroundColor Green }
+    else { Write-Host "  Star Renewals - install" -ForegroundColor Green }
     Write-Host "  This takes a few minutes the first time. Keep this window open."
 
     Step '[1/6] Checking Python'
@@ -61,7 +65,7 @@ try {
     Get-CimInstance Win32_Process |
         Where-Object { $_.CommandLine -and $_.CommandLine -like '*StarRenewals*backend*main.py*' } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Say 'Stopped the running copy.' }
-    Start-Sleep -Seconds 1
+    Start-Sleep -Seconds 2
 
     Step '[3/6] Copying the program'
     New-Item -ItemType Directory -Force -Path $Root | Out-Null
@@ -110,7 +114,7 @@ try {
     Step 'All done'
     Say 'Double-click "Star Renewals" on the desktop to open it.'
     Say "Your data is kept in $Root\data - installing an update never touches it."
-    $answer = Read-Host '   Open it now? (Y/n)'
+    if ($Auto) { $answer = 'y'; Say 'Opening the dashboard again...' } else { $answer = Read-Host '   Open it now? (Y/n)' }
     if ($answer -ne 'n' -and $answer -ne 'N') {
         Start-Process -FilePath $Target -ArgumentList ('"' + $Launcher + '"') -WorkingDirectory $App
     }
@@ -119,5 +123,6 @@ try {
     Write-Host "   Something went wrong:" -ForegroundColor Red
     Write-Host "   $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "   Take a photo of this window and send it - nothing was lost." -ForegroundColor Yellow
+    if ($Auto) { Read-Host '   Press Enter to close' }
     exit 1
 }

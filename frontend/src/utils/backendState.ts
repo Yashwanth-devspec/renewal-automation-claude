@@ -56,11 +56,23 @@ export interface Status {
   details_ready: boolean                 // name, phone and (in test mode) a test number are set
   checking: boolean                      // the daily health check is running
   health: Health                         // last health check ({} if never)
+  update?: UpdateInfo | null             // desktop install only: installed / latest version
 }
 
 export type ConnectionState = 'linked' | 'unlinked' | 'logged_in' | 'logged_out' | 'not_setup' | 'unknown'
 
 export type ScreenName = 'portal' | 'whatsapp'
+
+export interface UpdateInfo {
+  current: string
+  latest: string
+  available: boolean
+  notes: string
+  error: string
+  checked_at: string
+  installing: boolean
+  configured: boolean
+}
 
 export type HealthStatus = 'ok' | 'needs_login' | 'needs_link' | 'broken' | 'skipped'
 export interface Health {

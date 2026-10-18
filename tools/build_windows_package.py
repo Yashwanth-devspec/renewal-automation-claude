@@ -1,13 +1,19 @@
 """
 build_windows_package.py — makes StarRenewals-Windows-<version>.zip to send to a Windows laptop.
 
-    python3 tools/build_windows_package.py
+    python3 tools/build_windows_package.py             # just the zip
+    python3 tools/build_windows_package.py --publish   # zip + publish it: laptops offer "Update now"
+
+--publish creates a release of the private GitHub repo (via the gh CLI) with the
+zip and SHA256.txt. The commit must be pushed first. Versions are v<build>-<commit>,
+where <build> is the number of commits — so a newer version always has a bigger number.
 
 The program comes ONLY from what's committed in git (git archive), so customer
 data, logins, phone numbers or browser sessions on this Mac can never end up in
 the zip. The dashboard is built here, so the laptop doesn't need Node.
 Output: dist/StarRenewals-Windows-<date>-<commit>.zip
 """
+import hashlib
 import io
 import os
 import subprocess
@@ -31,8 +37,15 @@ def main() -> int:
     if run(["git", "status", "--porcelain"]).strip():
         print("Commit your changes first — the package is built from git only.")
         return 1
+    publish = "--publish" in sys.argv
     commit = run(["git", "rev-parse", "--short", "HEAD"]).strip()
-    version = f"{date.today():%Y-%m-%d}-{commit}"
+    build = run(["git", "rev-list", "--count", "HEAD"]).strip()
+    version = f"v{build}-{commit}"
+    if publish:
+        branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"]).strip()
+        run(["git", "fetch", "-q", "origin"])
+        if run(["git", "rev-parse", "HEAD"]).strip() != run(["git", "rev-parse", f"origin/{branch}"]).strip():
+            print(f"Push {branch} first — a published version must match GitHub."); return 1
 
     print("Building the dashboard…")
     subprocess.run(["npm", "ci", "--no-audit", "--no-fund", "--silent"], cwd=os.path.join(ROOT, "frontend"), check=True)
@@ -65,9 +78,28 @@ def main() -> int:
                 full = os.path.join(folder, n)
                 z.write(full, f"{top}/frontend/dist/{os.path.relpath(full, dist).replace(os.sep, '/')}")
                 files += 1
-        z.writestr(f"{top}/VERSION.txt", f"Star Renewals {version}\r\n")
+        z.writestr(f"{top}/VERSION.txt", f"Star Renewals {version}  ({date.today():%Y-%m-%d})\r\n")
     print(f"✅ {out_path}  ({files} files, {os.path.getsize(out_path) // 1024} KB)")
+    if not publish:
+        return 0
+
+    sha_path = os.path.join(ROOT, "dist", "SHA256.txt")
+    with open(out_path, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
+    with open(sha_path, "w") as f:
+        f.write(f"{digest}  {os.path.basename(out_path)}\n")
+    previous = subprocess.run(["gh", "release", "list", "--limit", "1", "--json", "tagName", "-q", ".[0].tagName"],
+                              cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    since = f"{previous.removeprefix('win-').split('-')[-1]}..HEAD" if previous else "-10"
+    notes = run(["git", "log", "--no-merges", "--format=- %s", since]).strip() or "- Small improvements"
+    subprocess.run(["gh", "release", "create", f"win-{version}", out_path, sha_path, "--target", commit_full(),
+                    "--title", f"Star Renewals {version}", "--notes", notes, "--latest"], cwd=ROOT, check=True)
+    print(f"🚀 Published {version} — laptops will offer \"Update now\" within 12 hours (or at their next start).")
     return 0
+
+
+def commit_full() -> str:
+    return run(["git", "rev-parse", "HEAD"]).strip()
 
 
 if __name__ == "__main__":

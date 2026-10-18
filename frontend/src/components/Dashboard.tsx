@@ -152,10 +152,40 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
   // The browser a running phase is using must stay open when the remote screen closes
   const runUses = (name: ScreenName) => running && ((name === 'portal' && status?.phase === 'scrape') || (name === 'whatsapp' && status?.phase === 'send'))
 
+  const [updating, setUpdating] = useState(false)
+  const updateNow = async () => {
+    if (!window.confirm('Install the new version now?\n\nThe app closes, a window shows the progress, and the dashboard opens again by itself '
+      + 'in a few minutes. Your customers, logins and settings are kept.')) return
+    setActionError(''); setUpdating(true)
+    try {
+      const res = await apiFetch('/api/update/install', { method: 'POST' })
+      const d = await res.json()
+      if (!res.ok) { setActionError(d.detail || 'The update could not start.'); setUpdating(false) }
+    } catch { setActionError('Could not reach the app.'); setUpdating(false) }
+  }
+
   // ── What's happening now / what to do next ───────────────────
   const renderNow = () => {
     if (!status) return null
     const out = []
+
+    // Desktop install: a newer version is published
+    const up = status.update
+    if (up?.available && !status.attention) {
+      out.push(
+        <div key="update" className="banner banner-run">
+          <Download size={20} color="#a5b0ff" />
+          <div className="grow">
+            <div className="title">{updating || up.installing ? 'Installing the new version — the dashboard reopens by itself in a few minutes'
+                                                               : `A new version is available (${up.latest})`}</div>
+            {!(updating || up.installing) && <div className="detail">{running ? 'You can update after this run finishes.' : 'One click — your customers, logins and settings are kept.'}</div>}
+          </div>
+          {!(updating || up.installing) && (
+            <button className="premium-btn btn-sm" onClick={updateNow} disabled={running || !!status.checking}>Update now</button>
+          )}
+        </div>
+      )
+    }
 
     // A step only a person can do: portal login (OTP) or WhatsApp QR
     if (status.attention) {

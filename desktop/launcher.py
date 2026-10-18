@@ -69,6 +69,7 @@ def start_app(root: str) -> subprocess.Popen:
         "HOST": "127.0.0.1",                # only this computer can open the dashboard
         "PORT": str(PORT),
         "DATA_DIR": data,
+        "STAR_RENEWALS_HOME": root,         # where the update key lives (outside the program folder)
         "BACKUP_DIR": os.path.join(root, "backups"),
         "HEADLESS": "0",                    # Chrome windows can be seen (they work in the background)
         "HEALTH_CHECK_TIME": "off",         # no automatic check: it would block Send right when the app opens

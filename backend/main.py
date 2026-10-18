@@ -42,6 +42,7 @@ import screen                      # noqa: E402  remote screen (portal OTP, What
 import sites                       # noqa: E402  everything specific to the two websites
 import backup                      # noqa: E402  encrypted backups of DATA_DIR
 import customers                   # noqa: E402  the customer book (policies, renewals, mobiles)
+import updater                     # noqa: E402  automatic updates of the desktop install
 from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
 
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
@@ -561,6 +562,41 @@ def screens_open(ws: Workspace) -> dict:
     return value
 
 
+# ── Automatic updates (laptop install only) ─────────────────────────────────
+UPDATE_HOME = os.environ.get("STAR_RENEWALS_HOME") or os.path.dirname(os.path.abspath(config.DATA_DIR))
+UPDATE = {"current": updater.current_version(), "latest": "", "notes": "", "error": "", "checked_at": "",
+          "installing": False}
+
+
+def check_for_update() -> dict:
+    key = updater.read_key(UPDATE_HOME)
+    if not key:
+        UPDATE.update(error="", latest="")
+        return UPDATE
+    try:
+        rel = updater.latest_release(key)
+        UPDATE.update(latest=rel["version"], notes=rel["notes"], error="")
+    except updater.UpdateError as e:
+        UPDATE.update(error=str(e))
+    UPDATE["checked_at"] = datetime.now().isoformat(timespec="seconds")
+    return UPDATE
+
+
+def update_view() -> dict:
+    return {"current": UPDATE["current"] or "development copy", "latest": UPDATE["latest"],
+            "available": updater.is_newer(UPDATE["latest"], UPDATE["current"]), "notes": UPDATE["notes"],
+            "error": UPDATE["error"], "checked_at": UPDATE["checked_at"], "installing": UPDATE["installing"],
+            "configured": bool(updater.read_key(UPDATE_HOME))}
+
+
+async def _update_checks():
+    """Laptop install: look for a new version shortly after start, then every 12 hours."""
+    await asyncio.sleep(20)
+    while True:
+        await asyncio.to_thread(check_for_update)
+        await asyncio.sleep(12 * 3600)
+
+
 def status(ws: Workspace) -> dict:
     """Everything one advisor's dashboard needs, pushed by /api/events."""
     s = settings(ws)
@@ -581,6 +617,7 @@ def status(ws: Workspace) -> dict:
         "advisor": advisor_info(ws),
         "checking": ws.checking,
         "health": read_health(ws),
+        "update": update_view() if LAPTOP_MODE else None,
     }
 
 
@@ -736,6 +773,7 @@ async def _startup():
     if LAPTOP_MODE:
         if accounts.get(LAPTOP_ID) is None:   # first start on this computer: its one user
             accounts.create(LAPTOP_ID, "You", secrets.token_urlsafe(24))
+        asyncio.create_task(_update_checks())
     else:
         accounts.bootstrap_admin()
     asyncio.create_task(_close_idle_screens())
@@ -1474,6 +1512,61 @@ async def screen_key(name: str, req: KeyRequest, ws: Workspace = Depends(workspa
         raise HTTPException(status_code=400, detail="Unsupported key")
     await screen.press_key(_screen_port(ws, name), req.key)
     return {"status": "ok"}
+
+
+# ── Updates (laptop install) ─────────────────────────────────────────────────
+def laptop_only():
+    if not LAPTOP_MODE:
+        raise HTTPException(status_code=404, detail="Updates are for the desktop install")
+
+
+@app.get("/api/update")
+def get_update(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    return update_view()
+
+
+class UpdateKey(BaseModel):
+    key: str = Field(max_length=300)
+
+@app.post("/api/update/key")
+async def set_update_key(req: UpdateKey, ws: Workspace = Depends(workspace_for)):
+    """Save the read-only GitHub key (checked against GitHub first). It's never sent back or logged."""
+    laptop_only()
+    try:
+        await asyncio.to_thread(updater.save_key, UPDATE_HOME, req.key)
+    except updater.UpdateError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await asyncio.to_thread(check_for_update)
+    return update_view()
+
+
+@app.post("/api/update/check")
+async def update_check_now(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    await asyncio.to_thread(check_for_update)
+    return update_view()
+
+
+@app.post("/api/update/install")
+async def update_install(ws: Workspace = Depends(workspace_for)):
+    """Download + verify the new version, then hand over to its installer (which restarts the app)."""
+    laptop_only()
+    if any(w.running or w.checking for w in list(_workspaces.values())):
+        raise HTTPException(status_code=409, detail="A run is going — update after it finishes")
+    if not updater.is_newer(UPDATE["latest"], UPDATE["current"]):
+        raise HTTPException(status_code=400, detail="There's no newer version")
+    key = updater.read_key(UPDATE_HOME)
+    UPDATE["installing"] = True
+    try:
+        rel = await asyncio.to_thread(updater.latest_release, key)
+        pkg = await asyncio.to_thread(updater.download_and_verify, rel, key, os.path.join(UPDATE_HOME, "update"))
+        updater.run_installer(pkg)
+    except updater.UpdateError as e:
+        UPDATE["installing"] = False
+        raise HTTPException(status_code=400, detail=str(e))
+    log_append(ws, f"⬇️  Installing {rel['version']} — the dashboard reopens by itself in a few minutes", "ok")
+    return {"status": "installing", "version": rel["version"]}
 
 
 # ── Unlink WhatsApp: log this computer out and forget the session ───────────
