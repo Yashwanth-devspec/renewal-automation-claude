@@ -142,6 +142,11 @@ export default function GuidePage({ onOpenSettings, onOpenDashboard }: Props) {
           The app stops by itself if WhatsApp misbehaves three times in a row, so nothing goes wrong. Check WhatsApp
           is linked and the internet works, then use Review &amp; send to continue with whoever is left.
         </Faq>
+        <Faq q="How do I unlink WhatsApp from the automation?">
+          Dashboard → Connections → WhatsApp → <b>Unlink</b> (not possible during a run). It logs this computer out of
+          WhatsApp and forgets the session — chats and customer data stay. To send again, use <b>Link WhatsApp</b> and scan
+          the QR. You can also do it from the phone: WhatsApp → ⋮ → Linked devices → tap the computer → Log out.
+        </Faq>
         <Faq q="Can I change the message?">
           Yes — Settings → the message boxes, with a live preview. Send yourself a test after changing it.
         </Faq>

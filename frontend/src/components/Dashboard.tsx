@@ -136,6 +136,19 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
       if (d.status !== 'started') setActionError(d.message || 'Could not start the check.')
     } catch { setActionError('Could not reach the server.') }
   }
+  const [unlinking, setUnlinking] = useState(false)
+  const unlinkWhatsApp = async () => {
+    if (!window.confirm('Unlink WhatsApp from this automation?\n\nIt logs this computer out of WhatsApp and forgets the session. '
+      + 'Nothing is deleted from the phone or your customer data. To send again, use Link WhatsApp and scan the QR.')) return
+    setActionError(''); setUnlinking(true)
+    try {
+      const res = await apiFetch('/api/screen/whatsapp/unlink', { method: 'POST' })
+      const d = await res.json()
+      if (!res.ok) setActionError(d.detail || 'Could not unlink WhatsApp.')
+      else window.alert(d.message)
+    } catch { setActionError('Could not reach the server.') }
+    finally { setUnlinking(false) }
+  }
   // The browser a running phase is using must stay open when the remote screen closes
   const runUses = (name: ScreenName) => running && ((name === 'portal' && status?.phase === 'scrape') || (name === 'whatsapp' && status?.phase === 'send'))
 
@@ -502,6 +515,10 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
                 <button className="outline-btn btn-sm" onClick={() => setScreenOpen(n)} disabled={running && !runUses(n)}>
                   <Monitor size={14} /> Open
                 </button>
+                {n === 'whatsapp' && (
+                  <button className="outline-btn btn-sm" onClick={unlinkWhatsApp} disabled={running || unlinking || !!status?.checking}
+                    title="Log this computer out of WhatsApp">{unlinking ? 'Unlinking…' : 'Unlink'}</button>
+                )}
               </span>
             ))}
             <span style={{ marginLeft: 'auto' }}><HealthLine health={status?.health} checking={!!status?.checking} onCheck={checkNow} disabled={busy} /></span>
@@ -527,10 +544,17 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
                   </span>
                 </h4>
                 <p className="desc">{c.text}</p>
-                <button className="outline-btn" onClick={() => setScreenOpen(c.name)}
-                  disabled={running && !runUses(c.name)}>
-                  <Monitor size={17} /> Open {c.name === 'portal' ? 'portal' : 'WhatsApp'} screen
-                </button>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button className="outline-btn" onClick={() => setScreenOpen(c.name)}
+                    disabled={running && !runUses(c.name)}>
+                    <Monitor size={17} /> Open {c.name === 'portal' ? 'portal' : 'WhatsApp'} screen
+                  </button>
+                  {c.name === 'whatsapp' && status?.connections?.whatsapp?.state === 'linked' && (
+                    <button className="outline-btn" onClick={unlinkWhatsApp} disabled={running || unlinking || !!status?.checking}>
+                      {unlinking ? 'Unlinking…' : 'Unlink WhatsApp'}
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

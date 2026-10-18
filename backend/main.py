@@ -1476,6 +1476,82 @@ async def screen_key(name: str, req: KeyRequest, ws: Workspace = Depends(workspa
     return {"status": "ok"}
 
 
+# ── Unlink WhatsApp: log this computer out and forget the session ───────────
+def unlink_whatsapp(ws: Workspace) -> dict:
+    """
+    Log the automation's WhatsApp out properly (WhatsApp's own Log out, so it also
+    leaves the phone's Linked devices list), then delete the saved session so
+    nothing of it stays on this computer. If WhatsApp's menu can't be used, the
+    session is still deleted and the reply says to remove it on the phone too.
+    """
+    port, profile = ws.port("whatsapp"), ws.profile("whatsapp")
+    logged_out = False
+    try:
+        if not chrome.is_running("whatsapp", port):
+            chrome.launch("whatsapp", port, profile)
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            b = p.chromium.connect_over_cdp(chrome.cdp_url("whatsapp", port))
+            ctx = b.contexts[0] if b.contexts else b.new_context()
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.goto(sites.WHATSAPP_URL, wait_until="domcontentloaded", timeout=60_000)
+            page.locator(f"{sites.WA_CHAT_LIST}, {sites.WA_QR}").first.wait_for(timeout=60_000)
+            if page.locator(sites.WA_QR).count():
+                logged_out = True                      # already not linked
+            else:
+                page.evaluate(sites.WHATSAPP_DISMISS_POPUP_JS)
+                for sel in sites.WA_MENU_BUTTONS:
+                    btn = page.locator(sel).first
+                    if not btn.count():
+                        continue
+                    btn.click(timeout=5000)
+                    item = page.get_by_text(sites.WA_LOGOUT_TEXT, exact=True).filter(visible=True).first
+                    try:
+                        item.wait_for(timeout=4000)
+                    except Exception:
+                        page.keyboard.press("Escape")
+                        continue
+                    item.click(timeout=5000)
+                    # WhatsApp asks "Log out?" — its confirm button says Log out too
+                    page.get_by_role("button", name=sites.WA_LOGOUT_TEXT).filter(visible=True).last.click(timeout=8000)
+                    page.locator(sites.WA_QR).first.wait_for(timeout=30_000)   # back to the QR = logged out
+                    logged_out = True
+                    break
+    except Exception as e:
+        log_append(ws, f"⚠  WhatsApp's own Log out didn't work ({str(e).splitlines()[0][:120]}) — removing the session here anyway", "warn")
+    finally:
+        chrome.stop("whatsapp", port)
+    # only ever delete the app's own session folder (never a folder pointed to for testing)
+    inside_app = os.path.realpath(profile).startswith(os.path.realpath(ws.dir) + os.sep)
+    if inside_app:
+        shutil.rmtree(profile, ignore_errors=True)
+    ws.connections["whatsapp"] = {"state": "unknown", "checked_at": ""}   # shows as "not set up"
+    tmp = ws.connections_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(ws.connections, f)
+    safe_replace(tmp, ws.connections_path)
+    ws._caches.pop("screens", None)
+    if logged_out:
+        msg = "WhatsApp is unlinked — logged out and removed from this computer. Use Link WhatsApp to link again."
+    else:
+        msg = ("WhatsApp is removed from this computer. To be sure, also remove it on the phone: "
+               "WhatsApp → ⋮ → Linked devices → tap this computer → Log out.")
+    log_append(ws, ("✅ " if logged_out else "⚠  ") + msg, "ok" if logged_out else "warn")
+    return {"status": "ok", "logged_out": logged_out, "message": msg}
+
+
+@app.post("/api/screen/whatsapp/unlink")
+async def screen_unlink_whatsapp(ws: Workspace = Depends(workspace_for)):
+    if ws.running or ws.checking:
+        raise HTTPException(status_code=409, detail="A run or check is using WhatsApp — wait until it finishes")
+    with ws.start_lock:              # nothing may start while unlinking
+        ws.checking = True
+    try:
+        return await asyncio.to_thread(unlink_whatsapp, ws)
+    finally:
+        ws.checking = False
+
+
 # ── Live stream for one advisor's dashboard ──────────────────────────────────
 @app.get("/api/events")
 async def stream_events(request: Request, ws: Workspace = Depends(workspace_for)):

@@ -73,6 +73,11 @@ MESSAGE_ROW = "#main [data-id]"
 MESSAGE_LEFT_STATUSES = ("sent", "delivered", "read")
 MESSAGE_PENDING_STATUS = "pending"
 
+# Logging this computer out of WhatsApp (Unlink WhatsApp): WhatsApp's own menu → "Log out" → confirm.
+# Tried in order — the chat-list menu (⋮) or, in newer layouts, Settings in the left bar.
+WA_MENU_BUTTONS = ("#side header [aria-label='Menu']", "[aria-label='Menu']", "[aria-label='Settings']")
+WA_LOGOUT_TEXT = "Log out"
+
 # Is WhatsApp linked (chats showing) or asking for a QR scan?
 WHATSAPP_STATE_JS = """(() => {
   if (document.querySelector('#pane-side')) return 'linked';

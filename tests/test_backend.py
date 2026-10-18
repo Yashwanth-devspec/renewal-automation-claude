@@ -356,6 +356,40 @@ class BackendRules(unittest.TestCase):
                                        json={"mobile": "90000 00009"}).status_code, 200)
         self.assertEqual(self.dad.get("/api/customers/9000000009").json()["names"], ["New Customer"])
 
+    # ── unlink WhatsApp ──
+    def test_unlink_whatsapp_forgets_the_session(self):
+        from unittest import mock
+        ws = main.get_workspace("uncle")
+        profile = ws.profile("whatsapp")
+        os.makedirs(profile, exist_ok=True)
+        with open(os.path.join(profile, "Cookies"), "w") as f:
+            f.write("session")
+        ws.set_connection("whatsapp", "linked")
+        # WhatsApp's own Log out can't run here (no Chrome) → session still removed, phone hint given
+        with mock.patch.object(main.chrome, "launch", side_effect=RuntimeError("no chrome in tests")), \
+                mock.patch.object(main.chrome, "is_running", return_value=False), mock.patch.object(main.chrome, "stop"):
+            r = self.uncle.post("/api/screen/whatsapp/unlink")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertFalse(r.json()["logged_out"])
+        self.assertIn("Linked devices", r.json()["message"], "tells them to remove it on the phone too")
+        self.assertFalse(os.path.exists(profile), "the saved session is gone")
+        self.assertEqual(self.uncle.get("/api/status").json()["connections"]["whatsapp"]["state"], "not_setup")
+
+    def test_unlink_refused_during_a_run(self):
+        ws = main.get_workspace("uncle")
+        ws.running = True
+        self.addCleanup(setattr, ws, "running", False)
+        self.assertEqual(self.uncle.post("/api/screen/whatsapp/unlink").status_code, 409)
+
+    def test_unlink_never_deletes_a_folder_outside_the_app(self):
+        from unittest import mock
+        outside = tempfile.mkdtemp(prefix="sr_real_session_")
+        with mock.patch.dict(os.environ, {"WHATSAPP_PROFILE_DIR_UNCLE": outside}), \
+                mock.patch.object(main.chrome, "launch", side_effect=RuntimeError("no chrome")), \
+                mock.patch.object(main.chrome, "is_running", return_value=False), mock.patch.object(main.chrome, "stop"):
+            self.uncle.post("/api/screen/whatsapp/unlink")
+        self.assertTrue(os.path.exists(outside), "a session folder pointed to from outside is left alone")
+
 
 
 if __name__ == "__main__":
