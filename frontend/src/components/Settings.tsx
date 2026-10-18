@@ -87,6 +87,17 @@ export default function Settings() {
   }, [])
 
   const set = <K extends keyof Config>(k: K, v: Config[K]) => setConfig(prev => ({ ...prev, [k]: v }))
+  const [sampleBusy, setSampleBusy] = useState(false)
+  const [sampleMsg, setSampleMsg] = useState('')
+  const sendSample = async () => {
+    setSampleBusy(true); setSampleMsg('')
+    try {
+      const res = await apiFetch('/api/birthdays/sample', { method: 'POST' })
+      setSampleMsg(res.ok ? '✓ Sending — WhatsApp opens; the card arrives on your test number in a minute.'
+        : (await res.json()).detail || 'Could not send the sample')
+    } catch { setSampleMsg('Could not reach the app.') }
+    finally { setSampleBusy(false) }
+  }
   const dirty = loaded && JSON.stringify(config) !== JSON.stringify(saved)
 
   // Put {placeholder} where the cursor is in the message box last used
@@ -228,6 +239,14 @@ export default function Settings() {
             {config.BIRTHDAY_SENDER ? 'On — this computer sends birthday wishes' : 'Off — birthday wishes go from another computer'}
           </span>
         </label>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: '1rem' }}>
+          <button className="outline-btn btn-sm" onClick={sendSample} disabled={sampleBusy}>
+            Send a sample card to my test number
+          </button>
+          <span className="desc" style={{ fontSize: '0.85rem', color: sampleMsg.startsWith('✓') ? '#86efac' : undefined }}>
+            {sampleMsg || 'Each sample uses the next card design — see them all on your phone. Never goes to a customer.'}
+          </span>
+        </div>
       </section>
 
       <UpdatesCard />

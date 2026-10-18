@@ -1683,6 +1683,26 @@ def send_birthdays(req: BirthdaySend, ws: Workspace = Depends(workspace_for)):
     jobs = [g for g in birthday_list(ws) if g["key"] in set(req.keys) and not g["wished"]]
     if not jobs:
         raise HTTPException(status_code=400, detail="Nothing to send — everyone ticked was already wished")
+    return start_birthday_run(ws, jobs, s)
+
+
+@app.post("/api/birthdays/sample")
+def send_birthday_sample(ws: Workspace = Depends(workspace_for)):
+    """A sample card + caption to the advisor's own test number — to see what customers get.
+    Works on any computer; never goes to a customer and is never recorded."""
+    s = settings(ws)
+    test = _show_phone(s["TEST_NUMBER"])
+    if not test:
+        raise HTTPException(status_code=400, detail="Add your test number in Settings first")
+    people = [{"name": "Ravi Kumar", "relation": "SELF", "dob": "1980-01-01", "age": 46}]
+    ws.sample_turn = getattr(ws, "sample_turn", -1) + 1           # each sample shows the next design
+    job = {"key": "sample", "mobile": re.sub(r"\D", "", test)[-10:], "days_ago": 0, "people": people, "sample": True,
+           "design": birthday_card.ROTATION[ws.sample_turn % len(birthday_card.ROTATION)],
+           "caption": birthday_card.caption(people, 0, s["ADVISOR_NAME"], s["ADVISOR_COMPANY"])}
+    return start_birthday_run(ws, [job], s)
+
+
+def start_birthday_run(ws: Workspace, jobs: list, s: dict):
     if not try_begin(ws, "send", "birthday"):
         raise HTTPException(status_code=409, detail="The daily check is running — try again in a minute."
                             if ws.checking else "Something is already running — wait for it to finish")
@@ -1699,7 +1719,9 @@ def send_birthdays(req: BirthdaySend, ws: Workspace = Depends(workspace_for)):
         if ws.stop_requested:
             finish(ws, "stopped", f"Birthday wishes stopped — {sent} sent.")
         elif ok:
-            msg = (f"Birthday wishes sent: {sent} of {len(jobs)}." if not s["SAFE_TEST_MODE"]
+            msg = (f"Sample card sent to {_show_phone(s['TEST_NUMBER'])} — check your phone."
+                   if jobs[0].get("sample") else
+                   f"Birthday wishes sent: {sent} of {len(jobs)}." if not s["SAFE_TEST_MODE"]
                    else f"Test birthday wishes sent to {_show_phone(s['TEST_NUMBER'])} (nothing recorded as wished).")
             log_append(ws, "🎂 " + msg, "ok")
             finish(ws, "birthday_done", msg)

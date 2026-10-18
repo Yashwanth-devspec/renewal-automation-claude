@@ -104,7 +104,7 @@ def send_all(jobs: list) -> bool:
             names = ", ".join(p["name"] for p in job["people"])
             log(f"\n→ [{i + 1}/{len(jobs)}] 🎂 {names} ({job['mobile']})")
             phone = wa._normalise_phone(job["mobile"])
-            if wa.SAFE_TEST_MODE:
+            if wa.SAFE_TEST_MODE and not job.get("sample"):   # a sample already goes to the test number
                 log(f"  🟡 [SAFE TEST] Redirecting {phone} → {wa.TEST_NUMBER}")
                 phone = wa._normalise_phone(wa.TEST_NUMBER)
             wa._dismiss_popups(page)
@@ -119,7 +119,7 @@ def send_all(jobs: list) -> bool:
             if status == "Sent":
                 sent += 1
                 fails = 0
-                if not (wa.SAFE_TEST_MODE or wa.DRY_RUN_WHATSAPP):
+                if not (wa.SAFE_TEST_MODE or wa.DRY_RUN_WHATSAPP or job.get("sample")):
                     record(job)
                 log(f"  ✅ Wished {names}")
             else:
