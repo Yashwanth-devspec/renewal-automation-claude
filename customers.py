@@ -132,9 +132,10 @@ def policy_number(value) -> str:
 
 
 def name_key(name: str) -> str:
-    """For telling family members apart: 'MR. RAVI KUMAR .' → 'RAVI KUMAR'."""
-    s = re.sub(r"^(MR|MRS|MS|MISS|DR|SMT|SHRI|SRI)\.?\s+", "", clean(name).upper())
-    return re.sub(r"[^A-Z ]", "", s).strip()
+    """For telling family members apart: 'MR. RAVI KUMAR .' → 'RAVI KUMAR', 'MRS.A.SRIVIDYA' → 'A SRIVIDYA'."""
+    s = re.sub(r"[^A-Z ]", " ", clean(name).upper())          # dots between initials are separators
+    s = re.sub(r"\s+", " ", s).strip()
+    return re.sub(r"^(MR|MRS|MS|MISS|DR|SMT|SHRI|SRI) ", "", s)
 
 
 # ── writing ──────────────────────────────────────────────────────────────────

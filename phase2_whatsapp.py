@@ -515,8 +515,11 @@ def _cannot_send(mobile: str, pdf_path: str) -> Optional[Tuple[str, str]]:
 
 
 def _display_name(name: str) -> str:
-    """'VENKAT REDDY .' → 'Venkat Reddy' — the portal's all-caps names read like shouting."""
+    """'VENKAT REDDY .' → 'Venkat Reddy', 'MRS.A.SRIVIDYA' → 'Mrs. A. Srividya' — the portal's
+    all-caps names read like shouting."""
     name = re.sub(r"[\s\-–,.]+$", "", (name or "").strip())
+    name = re.sub(r"\.(?=\S)", ". ", name)              # initials: 'V.KRISHNA' → 'V. KRISHNA'
+    name = re.sub(r"\s+", " ", name)
     return name.title() if name.isupper() else name
 
 

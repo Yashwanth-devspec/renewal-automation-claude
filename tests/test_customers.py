@@ -85,6 +85,12 @@ class CustomerBook(unittest.TestCase):
         book.ingest_members(self.conn, path)
         self.assertEqual(len(book.customer(self.conn, "9000000001")["policies"][0]["members"]), 1)
 
+    def test_initials_without_spaces_keep_their_words(self):
+        self.assertEqual(book.name_key("MRS.A.SRIVIDYA"), "A SRIVIDYA")
+        self.assertEqual(book.name_key("MR. RAVI KUMAR ."), "RAVI KUMAR")
+        self.assertEqual(book.name_key("V.KRISHNA MURTHY"), "V KRISHNA MURTHY")
+        self.assertEqual(book.name_key("SRINIVAS"), "SRINIVAS", "a name that starts like 'SRI' stays whole")
+
     def test_scraping_again_updates_instead_of_duplicating(self):
         row = {"name": "RAVI KUMAR", "policy_no": "1111000000000001", "mobile": "9000000001", "premium": "14775"}
         self.assertEqual(self.scrape([row])["added"], 1)

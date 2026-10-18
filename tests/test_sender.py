@@ -69,6 +69,8 @@ class SenderRules(unittest.TestCase):
         self.assertEqual(w._display_name("VENKAT REDDY ."), "Venkat Reddy")
         self.assertEqual(w._display_name("GOLIPERAYU -"), "Goliperayu")
         self.assertEqual(w._display_name("Anita deSouza"), "Anita deSouza", "mixed case is left alone")
+        self.assertEqual(w._display_name("MRS.A.SRIVIDYA"), "Mrs. A. Srividya")
+        self.assertEqual(w._display_name("V.KRISHNA MURTHY ."), "V. Krishna Murthy")
 
     # ── message content ──
     def test_notice_has_headline_facts_and_signature(self):
