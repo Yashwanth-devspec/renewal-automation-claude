@@ -1090,10 +1090,23 @@ def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]
     file_name = os.path.basename(abs_path)
     log(f"  Attaching: {file_name}")
 
-    page.locator(ATTACH_BTN).first.click(timeout=10000)
-    time.sleep(1)
     # The attach menu is rendered last; a chat bubble saying "Document" must not match.
-    doc_item = page.get_by_text("Document", exact=True).filter(visible=True).last
+    # Two tries: right after WhatsApp opens, a tooltip (e.g. "Now you can make voice and
+    # video calls") can appear by the chat header and the first click opens nothing.
+    doc_item = None
+    for attempt in (1, 2):
+        _dismiss_popups(page)
+        page.locator(ATTACH_BTN).first.click(timeout=10000)
+        item = page.get_by_text("Document", exact=True).filter(visible=True).last
+        try:
+            item.wait_for(state="visible", timeout=6000)
+            doc_item = item
+            break
+        except Exception:
+            log(f"  ⚠️  Attach menu didn't open (try {attempt}/2)")
+            time.sleep(1)     # no Escape: with no menu open it would close the (verified) chat
+    if doc_item is None:
+        return "Failed", "the attach menu didn't open — nothing was sent"
 
     with page.expect_file_chooser(timeout=10000) as fc:
         doc_item.click(timeout=10000)

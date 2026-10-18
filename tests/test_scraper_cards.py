@@ -105,6 +105,18 @@ class CardReading(unittest.TestCase):
         self.assertEqual(scraper.self_dob(members), "27/05/1983", "the SELF member's DOB, not Adult 1's")
 
 
+    def test_whatsapp_tooltip_pinned_to_the_screen_is_closed(self):
+        from sites import WHATSAPP_DISMISS_POPUP_JS
+        page = self.browser.new_page()
+        page.set_content("<div id='main'><button aria-label='Attach'>+</button></div>"
+                         "<div role='dialog' data-testid='voip-calling-nux-tooltip' style='position:fixed;top:72px;left:80px'>"
+                         "<span>Now you can make voice and video calls on WhatsApp Web.</span>"
+                         "<button role='button' aria-label='Close' onclick='this.parentNode.remove()'><svg width=10 height=10></svg></button>"
+                         "</div>")
+        self.assertEqual(page.evaluate(WHATSAPP_DISMISS_POPUP_JS), "Close")
+        self.assertEqual(page.locator("[role=dialog]").count(), 0)
+        page.close()
+
 class MembersText(unittest.TestCase):
     """The panel's text without a browser — the shapes the portal may use."""
     def test_empty_values_do_not_steal_the_next_label(self):

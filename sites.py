@@ -90,7 +90,7 @@ WHATSAPP_STATE_JS = """(() => {
 # Continue / OK / close button; returns the button text, or '' if none.
 WHATSAPP_DISMISS_POPUP_JS = """(() => {
   const words = ['continue', 'ok', 'got it', 'not now', 'skip', 'close', 'dismiss'];
-  const visible = el => el && el.offsetParent !== null;
+  const visible = el => el && el.getClientRects().length > 0;   // offsetParent is null for fixed pop-ups/tooltips
   const dialogs = [...document.querySelectorAll('[role="dialog"], [data-animate-modal-popup="true"]')].filter(visible);
   for (const d of dialogs) {
     // never touch our own work: the document preview / caption editor
