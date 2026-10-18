@@ -76,7 +76,7 @@ def main() -> int:
                 data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")   # Windows line endings
             info = zipfile.ZipInfo(f"{top}/{name}", date_time=(2020, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = (0o755 if name.endswith(EXECUTABLE) else 0o644) << 16
+            info.external_attr = (0o100755 if name.endswith(EXECUTABLE) else 0o100644) << 16
             z.writestr(info, data)
             files += 1
         dist = os.path.join(ROOT, "frontend", "dist")
