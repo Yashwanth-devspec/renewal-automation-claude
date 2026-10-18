@@ -153,6 +153,20 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
   const runUses = (name: ScreenName) => running && ((name === 'portal' && status?.phase === 'scrape') || (name === 'whatsapp' && status?.phase === 'send'))
 
   const [updating, setUpdating] = useState(false)
+  // While the new version installs, this tab waits for it and then reloads itself into it,
+  // so the old page never sits there saying "installing"
+  const fromVersion = status?.update?.current
+  useEffect(() => {
+    if (!updating && !status?.update?.installing) return
+    const timer = setInterval(async () => {
+      try {
+        const res = await apiFetch('/api/update', { cache: 'no-store' })
+        const d = res.ok ? await res.json() : null
+        if (d?.current && fromVersion && d.current !== fromVersion) window.location.reload()
+      } catch { /* the app is restarting */ }
+    }, 3000)
+    return () => clearInterval(timer)
+  }, [updating, status?.update?.installing, fromVersion])
   const updateNow = async () => {
     if (!window.confirm('Install the new version now?\n\nThe app closes, a window shows the progress, and the dashboard opens again by itself '
       + 'in a few minutes. Your customers, logins and settings are kept.')) return
