@@ -1,5 +1,6 @@
 """
-build_windows_package.py — makes StarRenewals-Windows-<version>.zip to send to a Windows laptop.
+build_windows_package.py — makes StarRenewals-<version>.zip: ONE package for Windows and Mac.
+Windows: double-click Install.bat.  Mac: double-click Install.command.
 
     python3 tools/build_windows_package.py             # just the zip
     python3 tools/build_windows_package.py --publish   # zip + publish it: laptops offer "Update now"
@@ -11,7 +12,7 @@ where <build> is the number of commits — so a newer version always has a bigge
 The program comes ONLY from what's committed in git (git archive), so customer
 data, logins, phone numbers or browser sessions on this Mac can never end up in
 the zip. The dashboard is built here, so the laptop doesn't need Node.
-Output: dist/StarRenewals-Windows-<date>-<commit>.zip
+Output: dist/StarRenewals-<version>.zip
 """
 import hashlib
 import io
@@ -26,6 +27,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LEAVE_OUT = ("Dockerfile", "docker-compose.yml", "Caddyfile", ".dockerignore", ".env.example", "DEPLOY.md",
              ".githooks/", "tests/", "tools/", "frontend/src/", "frontend/public/", "frontend/node_modules/")
 WINDOWS_TEXT = (".bat", ".ps1", ".txt")
+EXECUTABLE = (".command", ".sh")       # Mac: must keep "can run" permission inside the zip
 FORBIDDEN = (".csv", ".pdf", ".db", ".sqlite", ".age", ".env", "settings.json", "accounts.json", "local_settings.json")
 
 
@@ -53,7 +55,7 @@ def main() -> int:
 
     archive = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=ROOT, check=True, capture_output=True).stdout
     os.makedirs(os.path.join(ROOT, "dist"), exist_ok=True)
-    out_path = os.path.join(ROOT, "dist", f"StarRenewals-Windows-{version}.zip")
+    out_path = os.path.join(ROOT, "dist", f"StarRenewals-{version}.zip")
     top = "StarRenewals"
     files = 0
     with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as z, tarfile.open(fileobj=io.BytesIO(archive)) as tar:
@@ -66,11 +68,16 @@ def main() -> int:
             name = m.name
             if name == "windows/Install.bat":
                 name = "Install.bat"                       # at the top, where people look
+            elif name == "mac/Install.command":
+                name = "Install.command"
             elif name == "windows/How to install.txt":
                 name = "How to install.txt"
             if name.endswith(WINDOWS_TEXT):
                 data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")   # Windows line endings
-            z.writestr(f"{top}/{name}", data)
+            info = zipfile.ZipInfo(f"{top}/{name}", date_time=(2020, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = (0o755 if name.endswith(EXECUTABLE) else 0o644) << 16
+            z.writestr(info, data)
             files += 1
         dist = os.path.join(ROOT, "frontend", "dist")
         for folder, _, names in os.walk(dist):
@@ -94,7 +101,7 @@ def main() -> int:
     notes = run(["git", "log", "--no-merges", "--format=- %s", since]).strip() or "- Small improvements"
     subprocess.run(["gh", "release", "create", f"win-{version}", out_path, sha_path, "--target", commit_full(),
                     "--title", f"Star Renewals {version}", "--notes", notes, "--latest"], cwd=ROOT, check=True)
-    print(f"🚀 Published {version} — laptops will offer \"Update now\" within 12 hours (or at their next start).")
+    print(f"🚀 Published {version} — Windows laptops and Macs will offer \"Update now\" within 12 hours (or at their next start).")
     return 0
 
 

@@ -2,7 +2,7 @@
 updater.py — automatic updates for the desktop (laptop) install.
 
 New versions are published as releases of the PRIVATE GitHub repo
-(tools/build_windows_package.py --publish): the Windows zip plus SHA256.txt.
+(tools/build_windows_package.py --publish): one zip for Windows and Mac, plus SHA256.txt.
 Each laptop holds a read-only GitHub key (fine-grained token: this one repo,
 Contents: Read-only) saved once in Settings → Updates. It's kept outside the
 program folder, so updates keep it, and it's never shown again or logged.
@@ -147,16 +147,28 @@ def download_and_verify(release: dict, key: str, workdir: str) -> str:
                 raise UpdateError("The update contains an unsafe file name")
         z.extractall(out)
     pkg = os.path.join(out, "StarRenewals")
-    if not os.path.exists(os.path.join(pkg, "windows", "install.ps1")):
+    if not os.path.exists(os.path.join(pkg, *installer_path())):
         raise UpdateError("The update is missing its installer")
     return pkg
+
+
+def installer_path() -> tuple:
+    return ("mac", "install.sh") if sys.platform == "darwin" else ("windows", "install.ps1")
 
 
 def run_installer(pkg: str):
     """Start the new version's installer in automatic mode, in its own window. It stops this app,
     installs, and opens the dashboard again — so this process may end any moment after."""
+    if sys.platform == "darwin":
+        # a .command file opens in its own Terminal window, so progress and errors can be seen
+        script = os.path.join(pkg, "Run update.command")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write('#!/bin/bash\nbash "%s" --auto\n' % os.path.join(pkg, "mac", "install.sh").replace('"', '\\"'))
+        os.chmod(script, 0o700)
+        subprocess.Popen(["open", script], close_fds=True, start_new_session=True)
+        return
     if sys.platform != "win32":
-        raise UpdateError("Automatic install is for the Windows desktop version")
+        raise UpdateError("Automatic install is for the Windows and Mac desktop versions")
     subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                       os.path.join(pkg, "windows", "install.ps1"), "-Auto"],
                      cwd=pkg, creationflags=subprocess.CREATE_NEW_CONSOLE, close_fds=True)

@@ -1,5 +1,5 @@
-STAR RENEWALS - HOW TO INSTALL (Windows)
-========================================
+STAR RENEWALS - HOW TO INSTALL (Windows, and Mac at the bottom)
+===============================================================
 
 Needs: Windows 10 or 11, internet, and about 15 minutes the first time.
 
@@ -20,7 +20,15 @@ EVERY DAY
 - You can keep using the laptop while it works. Don't close the Chrome windows it opens.
 
 UPDATING
-- Extract the new zip and double-click "Install" again.
+- Paste the update key once in Settings -> Updates. After that the Dashboard
+  shows "Update now" when a new version is out: one click, nothing else.
   Your customers, logins and settings are kept.
 
 Your data is kept in:  %LOCALAPPDATA%\StarRenewals\data
+
+ON A MAC
+1. Double-click the zip to unpack it, open the folder, double-click "Install.command".
+   - If the Mac says it can't be opened: right-click it -> Open -> Open.
+   - A Terminal window shows the progress. Wait until it says "All done".
+2. Double-click "Star Renewals" on the Desktop. Everything else is the same.
+   Data is kept in:  ~/Library/Application Support/StarRenewals/data

@@ -24,6 +24,7 @@ def package_zip(extra_name=None) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("StarRenewals/windows/install.ps1", "param([switch]$Auto)")
+        z.writestr("StarRenewals/mac/install.sh", "#!/bin/bash")
         z.writestr("StarRenewals/VERSION.txt", "Star Renewals v200-abcdef1")
         if extra_name:
             z.writestr(extra_name, "x")
@@ -68,7 +69,7 @@ class Updater(unittest.TestCase):
     def test_verified_update_unpacks_with_its_installer(self):
         data = package_zip()
         pkg = self.download_with(data, hashlib.sha256(data).hexdigest())
-        self.assertTrue(os.path.exists(os.path.join(pkg, "windows", "install.ps1")))
+        self.assertTrue(os.path.exists(os.path.join(pkg, *updater.installer_path())))
 
     def test_damaged_download_is_refused(self):
         with self.assertRaises(updater.UpdateError):
@@ -98,9 +99,17 @@ class Updater(unittest.TestCase):
         self.assertEqual(seen[1], ("download host", None))
         self.assertEqual(open(dest, "rb").read(), b"zipbytes")
 
-    def test_installer_only_runs_on_windows(self):
-        with mock.patch.object(updater.sys, "platform", "darwin"), self.assertRaises(updater.UpdateError):
+    def test_installer_runs_on_windows_and_mac_only(self):
+        with mock.patch.object(updater.sys, "platform", "linux"), self.assertRaises(updater.UpdateError):
             updater.run_installer(tempfile.mkdtemp())
+
+    def test_mac_update_opens_the_installer_in_a_terminal_window(self):
+        pkg = tempfile.mkdtemp()
+        with mock.patch.object(updater.sys, "platform", "darwin"), mock.patch("subprocess.Popen") as popen:
+            updater.run_installer(pkg)
+        script = os.path.join(pkg, "Run update.command")
+        self.assertEqual(popen.call_args[0][0], ["open", script])
+        self.assertIn("mac/install.sh\" --auto", open(script).read())
 
 
 class UpdateEndpoints(unittest.TestCase):
