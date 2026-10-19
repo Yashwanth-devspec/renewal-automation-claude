@@ -44,6 +44,7 @@ import sites                       # noqa: E402  everything specific to the two 
 import backup                      # noqa: E402  encrypted backups of DATA_DIR
 import customers                   # noqa: E402  the customer book (policies, renewals, mobiles)
 import birthday_card               # noqa: E402  birthday wishes: card designs and captions
+import sync                        # noqa: E402  one customer register on every computer (Google Drive)
 import updater                     # noqa: E402  automatic updates of the desktop install
 from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
 
@@ -232,6 +233,8 @@ def finish(ws: Workspace, kind: str, message: str, **extra):
     ws.last_event = {"id": ws.event_seq, "type": kind, "mode": ws.mode, "phase": ws.phase,
                      "message": message, "at": datetime.now().isoformat(timespec="seconds"), **extra}
     ws.running, ws.phase, ws.current_proc, ws.attention = False, None, None, None
+    if LAPTOP_MODE:                     # share what this run scraped/sent with the other computers
+        threading.Thread(target=run_sync, args=(ws, "after the run"), daemon=True).start()
 
 
 _RE_CARD = re.compile(r"Processing card #(\d+)")
@@ -777,6 +780,7 @@ async def _startup():
         if accounts.get(LAPTOP_ID) is None:   # first start on this computer: its one user
             accounts.create(LAPTOP_ID, "You", secrets.token_urlsafe(24))
         asyncio.create_task(_update_checks())
+        asyncio.create_task(_sync_loop())
     else:
         accounts.bootstrap_admin()
     asyncio.create_task(_close_idle_screens())
@@ -1385,6 +1389,7 @@ def start_phase2(req: Phase2Request, ws: Workspace = Depends(workspace_for)):
     log_append(ws, "▶ Phase 2: Sending WhatsApp messages…")
 
     def worker():
+        run_sync(ws, "before sending")       # know what the other computer sent a moment ago
         p2_ok = run_script(ws, PHASE2_SCRIPT, env)
         summary = csv_summary(ws)
         counts = {"sent": summary["sent"], "not_sent": summary["not_sent"]}
@@ -1572,7 +1577,7 @@ async def screen_key(name: str, req: KeyRequest, ws: Workspace = Depends(workspa
 # ── Updates (laptop install) ─────────────────────────────────────────────────
 def laptop_only():
     if not LAPTOP_MODE:
-        raise HTTPException(status_code=404, detail="Updates are for the desktop install")
+        raise HTTPException(status_code=404, detail="Only for the desktop install")
 
 
 @app.get("/api/update")
@@ -1622,6 +1627,97 @@ async def update_install(ws: Workspace = Depends(workspace_for)):
         raise HTTPException(status_code=400, detail=str(e))
     log_append(ws, f"⬇️  Installing {rel['version']} — the dashboard reopens by itself in a few minutes", "ok")
     return {"status": "installing", "version": rel["version"]}
+
+
+# ── Sync between computers (laptop install): one customer register everywhere ──
+SYNC_EVERY = 5 * 60
+
+
+def run_sync(ws: Workspace, why: str = "") -> dict:
+    """One sync round, never two at once; never raises. Skipped when sync is off."""
+    if not LAPTOP_MODE or not sync.read_key(ws.dir):
+        return {}
+    lock = ws._caches.setdefault("sync_lock", threading.Lock())
+    if not lock.acquire(timeout=60):
+        return {}
+    try:
+        result = sync.sync_once(ws.dir, ws.book_db, ws.history)
+        ws._caches["sync_status"] = {"ok": True, "error": "", **result}
+        got = [f"{result[k]} {label}" for k, label in (("added", "new customer(s)"), ("updated", "updated"),
+                                                        ("sent", "sent record(s)"), ("wishes", "birthday wish(es)"))
+               if result.get(k)]
+        if got:
+            log_append(ws, f"🔄 Synced with {', '.join(c['name'] for c in result['computers']) or 'the other computer'}: "
+                           + ", ".join(got), "ok")
+        return result
+    except Exception as e:
+        ws._caches["sync_status"] = {"ok": False, "error": str(e),
+                                     "at": datetime.now().isoformat(timespec="seconds")}
+        if why:
+            log_append(ws, f"⚠  Sync {why} didn't work: {e}", "warn")
+        return {}
+    finally:
+        lock.release()
+
+
+async def _sync_loop():
+    """Laptop install: sync shortly after start, then every 5 minutes (not during a run)."""
+    await asyncio.sleep(15)
+    while True:
+        ws = get_workspace(LAPTOP_ID)
+        if not (ws.running or ws.checking):
+            await asyncio.to_thread(run_sync, ws)
+        await asyncio.sleep(SYNC_EVERY)
+
+
+def sync_view(ws: Workspace) -> dict:
+    state = sync.load_state(ws.dir)
+    on = bool(sync.read_key(ws.dir) and state.get("folder"))
+    return {"on": on, "folder": state.get("folder", ""), "name": state.get("name", ""),
+            "status": ws._caches.get("sync_status", {}), "last": state.get("last", ""),
+            "computers": [{"name": v.get("name", ""), "at": v.get("at", "")} for v in state.get("seen", {}).values()],
+            "suggested": [] if on else sync.drive_folders()}
+
+
+@app.get("/api/sync")
+def get_sync(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    return sync_view(ws)
+
+
+class SyncSetup(BaseModel):
+    folder: str
+    passphrase: str
+    name: str = ""
+
+
+@app.post("/api/sync/setup")
+async def setup_sync(req: SyncSetup, ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    try:
+        await asyncio.to_thread(sync.setup, ws.dir, req.folder, req.passphrase, req.name.strip())
+    except sync.SyncError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    log_append(ws, "🔄 Sync between computers turned on", "ok")
+    await asyncio.to_thread(run_sync, ws, "after turning it on")
+    return sync_view(ws)
+
+
+@app.post("/api/sync/now")
+async def sync_now(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    if ws.running:
+        raise HTTPException(status_code=409, detail="A run is going — it syncs by itself when it finishes")
+    await asyncio.to_thread(run_sync, ws, "now")
+    return sync_view(ws)
+
+
+@app.post("/api/sync/off")
+def sync_off(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    sync.turn_off(ws.dir)
+    ws._caches.pop("sync_status", None)
+    return sync_view(ws)
 
 
 # ── Birthday wishes ─────────────────────────────────────────────────────────
@@ -1715,6 +1811,7 @@ def start_birthday_run(ws: Workspace, jobs: list, s: dict):
     log_append(ws, f"▶ Sending {len(jobs)} birthday wish(es)…")
 
     def worker():
+        run_sync(ws, "before sending")
         ok = run_script(ws, BIRTHDAY_SCRIPT, env)
         left = [g for g in birthday_list(ws) if g["key"] in {j["key"] for j in jobs} and not g["wished"]]
         sent = len(jobs) - len(left)

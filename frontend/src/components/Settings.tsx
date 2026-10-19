@@ -4,6 +4,7 @@ import { Save, AlertCircle, CheckCircle2, FlaskConical, UserRound, MessageSquare
 import { apiFetch } from '../utils/api'
 import PhoneInput from './PhoneInput'
 import UpdatesCard from './UpdatesCard'
+import SyncCard from './SyncCard'
 import { toTenDigits } from '../utils/format'
 
 type Config = {
@@ -248,6 +249,8 @@ export default function Settings() {
           </span>
         </div>
       </section>
+
+      <SyncCard />
 
       <UpdatesCard />
     </motion.div>

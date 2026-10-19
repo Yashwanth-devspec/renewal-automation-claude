@@ -77,6 +77,26 @@ class LaptopMode(unittest.TestCase):
             self.assertEqual(list(json.load(f)["users"]), ["me"])
         self.assertTrue(os.path.exists(os.path.join(self.home, "logs", "app.log")))
 
+    def test_sync_turns_on_with_a_folder_and_passphrase(self):
+        drive = os.path.join(tempfile.mkdtemp(prefix="sr_drive_"), "Star Renewals Sync")
+        status, body = call(self.port, "/api/sync")
+        self.assertEqual((status, body["on"]), (200, False))
+
+        def post(path, data):
+            req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method="POST",
+                                         data=json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+        self.assertEqual(post("/api/sync/setup", {"folder": drive, "passphrase": "short"})[0], 400)
+        status, body = post("/api/sync/setup", {"folder": drive, "passphrase": "a long enough secret", "name": "Test PC"})
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["on"])
+        self.assertEqual(body["name"], "Test PC")
+        self.assertTrue(any(f.endswith(".srsync") for f in os.listdir(drive)), "this computer's register is in the folder")
+
     def test_second_double_click_just_opens_the_page(self):
         import launcher
         with mock.patch.object(launcher, "PORT", self.port), mock.patch.object(launcher, "start_app") as start, \
