@@ -158,6 +158,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
 
   const [updating, setUpdating] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  const [runMode, setRunMode] = useState<'notice' | 'reminder' | 'grace'>('notice')
   // How many policies in the customer book fall in the chosen dates
   const [dueCount, setDueCount] = useState<number | null>(null)
   useEffect(() => {
@@ -507,55 +508,58 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
         <BirthdaysCard />
 
 
-        {/* Start a run — the main thing on this page */}
+        {/* Start a run — the main thing on this page: pick what, pick dates, Start */}
         <section className="glass-card run-hero">
-          <div className="run-hero-title">Start a run</div>
-          <div className="run-step">1 · Which customers? <span>Policies expiring between</span></div>
-          <div className="run-dates">
-            <label>
-              <span>From</span>
-              <input type="date" className="input-field date-big" value={fromDate} onChange={e => setFromDate(e.target.value)} />
-            </label>
-            <span className="run-dates-arrow">→</span>
-            <label>
-              <span>To</span>
-              <input type="date" className="input-field date-big" value={toDate} min={fromDate} onChange={e => setToDate(e.target.value)} />
-            </label>
-            <div className="run-presets">
-              {([['Today', 0, 0], ['Next 7 days', 0, 6], ['Rest of this month', 0, -1], ['Next month', -2, -3]] as const).map(([label, a, b]) => (
-                <button key={label} className="outline-btn btn-sm" onClick={() => { const [f, t] = presetRange(a, b); setFromDate(f); setToDate(t) }}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="run-count">
-            {dueCount === null ? '' : dueCount === 0
-              ? 'No policies in your customer book expire in these dates (the portal may still have some).'
-              : <><b>{dueCount}</b> polic{dueCount === 1 ? 'y' : 'ies'} in your customer book expire in these dates.</>}
-          </div>
-
-          <div className="run-step" style={{ marginTop: '1.1rem' }}>2 · What to send?</div>
-          <div className="run-actions">
-            <button className="premium-btn run-big" disabled={busy} onClick={() => handleRun('notice')}>
-              <Send size={20} />
-              <span><b>{starting === 'notice' ? 'Starting…' : 'Send Renewal Notices'}</b>
-                <small>Message + renewal PDF · you review first</small></span>
-            </button>
-            <button className="run-big run-green" disabled={busy} onClick={() => handleRun('reminder')}>
-              <Bell size={20} />
-              <span><b>{starting === 'reminder' ? 'Starting…' : 'Send Reminders'}</b>
-                <small>Short text to those who haven't paid · ~5 days before</small></span>
-            </button>
-          </div>
-          <div className="run-more">
-            <button className="link-btn" disabled={busy} onClick={() => handleRun('grace')}>
-              <AlertTriangle size={14} /> {starting === 'grace' ? 'Starting…' : 'Scrape the Grace period list'} <span>(whole Grace tab, nothing is sent)</span>
-            </button>
+          <div className="run-hero-head">
+            <span className="run-hero-title">Start a run</span>
             {status?.update && (
               <button className="link-btn" onClick={openPdfs}><FileDown size={14} /> Open PDFs folder</button>
             )}
           </div>
+
+          <div className="run-choices" role="radiogroup" aria-label="What to do">
+            {([
+              ['notice', <Send size={22} key="i" />, 'Renewal notices', 'Message + PDF'],
+              ['reminder', <Bell size={22} key="i" />, 'Reminders', 'Short text'],
+              ['grace', <AlertTriangle size={22} key="i" />, 'Grace list', 'Nothing is sent'],
+            ] as const).map(([mode, icon, title, sub]) => (
+              <button key={mode} role="radio" aria-checked={runMode === mode}
+                className={`run-choice run-choice-${mode} ${runMode === mode ? 'on' : ''}`} onClick={() => setRunMode(mode)}>
+                {icon}<span><b>{title}</b><small>{sub}</small></span>
+              </button>
+            ))}
+          </div>
+
+          {runMode !== 'grace' ? (
+            <div className="run-dates">
+              <label><span>Expiring from</span>
+                <input type="date" className="input-field date-big" value={fromDate} onChange={e => setFromDate(e.target.value)} /></label>
+              <span className="run-dates-arrow">→</span>
+              <label><span>to</span>
+                <input type="date" className="input-field date-big" value={toDate} min={fromDate} onChange={e => setToDate(e.target.value)} /></label>
+              <div className="run-presets">
+                {([['Next 7 days', 0, 6], ['This month', 0, -1], ['Next month', -2, -3]] as const).map(([label, a, b]) => {
+                  const [f, t] = presetRange(a, b)
+                  return (
+                    <button key={label} className={`chip ${fromDate === f && toDate === t ? 'on' : ''}`}
+                      onClick={() => { setFromDate(f); setToDate(t) }}>{label}</button>
+                  )
+                })}
+              </div>
+              {dueCount !== null && <span className="chip chip-info" title="Policies in your customer book expiring in these dates">
+                {dueCount} in your book</span>}
+            </div>
+          ) : (
+            <div className="run-note">Reads every policy on the portal's Grace tab with its grace end date — then download the list. No WhatsApp.</div>
+          )}
+
+          <button className={`run-go run-go-${runMode}`} disabled={busy || (runMode !== 'grace' && (!fromDate || !toDate || toDate < fromDate))}
+            onClick={() => handleRun(runMode)}>
+            {runMode === 'notice' ? <Send size={20} /> : runMode === 'reminder' ? <Bell size={20} /> : <AlertTriangle size={20} />}
+            {starting === runMode ? 'Starting…' : runMode === 'grace' ? 'Start grace list'
+              : `Start ${runMode === 'notice' ? 'renewal notices' : 'reminders'} · ${shortRange(fromDate, toDate)}`}
+          </button>
+          {runMode !== 'grace' && <div className="run-hint">You review the list before anything is sent.</div>}
         </section>
 
         {/* Numbers for the list currently in renewals.csv */}
@@ -786,5 +790,14 @@ function presetRange(a: number, b: number): [string, string] {
     : n === -2 ? new Date(d.getFullYear(), d.getMonth() + 1, 1)
     : new Date(d.getFullYear(), d.getMonth() + 2, 0)
   return [ymd(pick(a)), ymd(pick(b))]
+}
+
+/** '1 – 30 Nov' / '28 Oct – 3 Nov' / '19 Oct' */
+function shortRange(from: string, to: string): string {
+  if (!from || !to) return ''
+  const f = new Date(from + 'T00:00:00'), t = new Date(to + 'T00:00:00')
+  const dm = (d: Date) => d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+  if (from === to) return dm(f)
+  return f.getMonth() === t.getMonth() && f.getFullYear() === t.getFullYear() ? `${f.getDate()} – ${dm(t)}` : `${dm(f)} – ${dm(t)}`
 }
 
