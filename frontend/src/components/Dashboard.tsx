@@ -4,7 +4,7 @@ import type { CustomerFilter } from './CustomersPage'
 import { motion } from 'framer-motion'
 import {
   Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
-  CalendarRange, FileDown, XCircle, Monitor, MessageCircle, ShieldCheck, Settings, RefreshCw,
+  FileDown, XCircle, Monitor, MessageCircle, ShieldCheck, Settings, RefreshCw,
 } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
@@ -158,6 +158,15 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
 
   const [updating, setUpdating] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  // How many policies in the customer book fall in the chosen dates
+  const [dueCount, setDueCount] = useState<number | null>(null)
+  useEffect(() => {
+    if (!fromDate || !toDate || toDate < fromDate) { setDueCount(null); return }
+    const t = setTimeout(() => apiFetch(`/api/customers/due?start=${fromDate}&end=${toDate}`)
+      .then(r => r.ok ? r.json() : { count: null }).then(d => setDueCount(d.count)).catch(() => {}), 250)
+    return () => clearTimeout(t)
+  }, [fromDate, toDate])
+  const openPdfs = () => { apiFetch('/api/open/pdfs', { method: 'POST' }).catch(() => {}) }
   const syncNow = async () => {
     setSyncing(true)
     try { await apiFetch('/api/sync/now', { method: 'POST' }) } catch { /* the banner stays */ }
@@ -489,86 +498,63 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
           </div>
         )}
 
-        <TodayBar status={status} connectedAll={connectedAll} running={running} unlinking={unlinking}
-          onOpenScreen={n => setScreenOpen(n)} canOpen={n => !(running && !runUses(n))} onUnlink={unlinkWhatsApp}
+        <TodayBar status={status}
+          onOpenScreen={n => setScreenOpen(n)} canOpen={n => !(running && !runUses(n))}
           onOpenSettings={onOpenSettings} health={<HealthLine health={status?.health} checking={!!status?.checking} onCheck={checkNow} disabled={busy} />} />
 
         {renderNow()}
 
         <BirthdaysCard />
 
-        {(book.policies ?? 0) > 0 && (
-          <section>
-            <div className="section-head"><span className="section-title">Coming up — from your customer book</span></div>
-            <div className="stat-grid">
-              {([
-                { label: 'Due this week', value: book.due_7_days, sub: 'policies, not renewed yet', color: '#fcd34d', icon: <Clock size={16} />, f: 'week' },
-                { label: 'Due in 30 days', value: book.due_30_days, sub: 'policies, not renewed yet', color: '#a5b0ff', icon: <CalendarRange size={16} />, f: 'month' },
-                { label: 'Lapsed', value: book.lapsed_30_days, sub: 'policies past due, no renewal seen', color: '#ff8a8d', icon: <AlertTriangle size={16} />, f: 'lapsed' },
-                { label: 'Renewed', value: book.renewed_30_days, sub: 'policies, last 30 days', color: '#5ed48c', icon: <CheckCircle2 size={16} />, f: 'all' },
-              ] as const).map(t => (
-                <button key={t.label} className="glass-card stat-card compact" onClick={() => onOpenCustomers?.(t.f)}
-                  style={{ textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit' }} title="Open in Customers">
-                  <div className="stat-header">{t.icon} {t.label}</div>
-                  <div className="stat-value" style={{ color: t.color }}>{t.value ?? 0}</div>
-                  <div className="stat-sub">{t.sub}</div>
+
+        {/* Start a run — the main thing on this page */}
+        <section className="glass-card run-hero">
+          <div className="run-hero-title">Start a run</div>
+          <div className="run-step">1 · Which customers? <span>Policies expiring between</span></div>
+          <div className="run-dates">
+            <label>
+              <span>From</span>
+              <input type="date" className="input-field date-big" value={fromDate} onChange={e => setFromDate(e.target.value)} />
+            </label>
+            <span className="run-dates-arrow">→</span>
+            <label>
+              <span>To</span>
+              <input type="date" className="input-field date-big" value={toDate} min={fromDate} onChange={e => setToDate(e.target.value)} />
+            </label>
+            <div className="run-presets">
+              {([['Today', 0, 0], ['Next 7 days', 0, 6], ['Rest of this month', 0, -1], ['Next month', -2, -3]] as const).map(([label, a, b]) => (
+                <button key={label} className="outline-btn btn-sm" onClick={() => { const [f, t] = presetRange(a, b); setFromDate(f); setToDate(t) }}>
+                  {label}
                 </button>
               ))}
             </div>
-          </section>
-        )}
-
-        {/* Start a run */}
-        <section>
-          <div className="section-head">
-            <span className="section-title">Start a run</span>
           </div>
-          <div className="glass-card" style={{ padding: '1rem 1.25rem', marginBottom: '1rem', display: 'flex', alignItems: 'flex-end', gap: '1rem', flexWrap: 'wrap' }}>
-            <CalendarRange size={20} color="#b5bac1" style={{ marginBottom: 12 }} />
-            <label style={{ flex: '1 1 170px' }}>
-              <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: 6 }}>Expiry from</div>
-              <input type="date" className="input-field" value={fromDate} onChange={e => setFromDate(e.target.value)} />
-            </label>
-            <label style={{ flex: '1 1 170px' }}>
-              <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: 6 }}>Expiry to</div>
-              <input type="date" className="input-field" value={toDate} onChange={e => setToDate(e.target.value)} />
-            </label>
-            <div style={{ flex: '2 1 220px', color: '#8b929c', fontSize: '0.82rem', paddingBottom: 12 }}>
-              Used by Renewal notices and Reminders. Grace scrapes the whole Grace tab.
-            </div>
+          <div className="run-count">
+            {dueCount === null ? '' : dueCount === 0
+              ? 'No policies in your customer book expire in these dates (the portal may still have some).'
+              : <><b>{dueCount}</b> polic{dueCount === 1 ? 'y' : 'ies'} in your customer book expire in these dates.</>}
           </div>
 
-          <div className="action-grid">
-            <div className="glass-card action-card accent-blue">
-              <span className="badge badge-blue" style={{ alignSelf: 'flex-start' }}>Monthly</span>
-              <h4>Renewal notices</h4>
-              <p className="desc">Scrapes customers expiring in the date range and downloads each renewal notice. You review, then WhatsApp sends message + PDF.</p>
-              <div className="meta">Date range · message + PDF · review first</div>
-              <button className="outline-btn" disabled={busy} onClick={() => handleRun('notice')}>
-                <Send size={17} /> {starting === 'notice' ? 'Starting…' : 'Send Renewal Notices'}
-              </button>
-            </div>
-
-            <div className="glass-card action-card accent-green">
-              <span className="badge badge-green" style={{ alignSelf: 'flex-start' }}>~5 days before expiry</span>
-              <h4>Reminders</h4>
-              <p className="desc">Re-checks the portal — customers who paid drop off the list — and sends a short text reminder to the rest.</p>
-              <div className="meta">Date range · text only · review first</div>
-              <button className="outline-btn" disabled={busy} onClick={() => handleRun('reminder')}>
-                <Bell size={17} /> {starting === 'reminder' ? 'Starting…' : 'Send Reminders'}
-              </button>
-            </div>
-
-            <div className="glass-card action-card accent-orange">
-              <span className="badge badge-orange" style={{ alignSelf: 'flex-start' }}>Scrape only</span>
-              <h4>Grace period</h4>
-              <p className="desc">Scrapes every policy on the portal's Grace tab with its grace expiry date. Nothing is sent — download the CSV.</p>
-              <div className="meta">Whole Grace tab · no WhatsApp</div>
-              <button className="outline-btn" disabled={busy} onClick={() => handleRun('grace')}
-                style={busy ? undefined : { borderColor: '#f97316', color: '#fdba74' }}>
-                <AlertTriangle size={17} /> {starting === 'grace' ? 'Starting…' : 'Scrape Grace Period'}
-              </button>
-            </div>
+          <div className="run-step" style={{ marginTop: '1.1rem' }}>2 · What to send?</div>
+          <div className="run-actions">
+            <button className="premium-btn run-big" disabled={busy} onClick={() => handleRun('notice')}>
+              <Send size={20} />
+              <span><b>{starting === 'notice' ? 'Starting…' : 'Send Renewal Notices'}</b>
+                <small>Message + renewal PDF · you review first</small></span>
+            </button>
+            <button className="run-big run-green" disabled={busy} onClick={() => handleRun('reminder')}>
+              <Bell size={20} />
+              <span><b>{starting === 'reminder' ? 'Starting…' : 'Send Reminders'}</b>
+                <small>Short text to those who haven't paid · ~5 days before</small></span>
+            </button>
+          </div>
+          <div className="run-more">
+            <button className="link-btn" disabled={busy} onClick={() => handleRun('grace')}>
+              <AlertTriangle size={14} /> {starting === 'grace' ? 'Starting…' : 'Scrape the Grace period list'} <span>(whole Grace tab, nothing is sent)</span>
+            </button>
+            {status?.update && (
+              <button className="link-btn" onClick={openPdfs}><FileDown size={14} /> Open PDFs folder</button>
+            )}
           </div>
         </section>
 
@@ -606,6 +592,21 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
             ))}
           </div>
         </section>
+
+        {(book.policies ?? 0) > 0 && (
+          <section className="glass-card coming-row">
+            <span className="section-title">Customer book</span>
+            {([
+              ['Due this week', book.due_7_days, '#fcd34d', 'week'], ['Due in 30 days', book.due_30_days, '#a5b0ff', 'month'],
+              ['Lapsed', book.lapsed_30_days, '#ff8a8d', 'lapsed'], ['Renewed (30 days)', book.renewed_30_days, '#5ed48c', 'all'],
+            ] as const).map(([label, value, color, f]) => (
+              <button key={label} className="link-btn" onClick={() => onOpenCustomers?.(f)} title="Open in Customers">
+                <b style={{ color, fontSize: '1.1rem' }}>{value ?? 0}</b> {label}
+              </button>
+            ))}
+            <span className="desc" style={{ fontSize: '0.78rem', marginLeft: 'auto' }}>policies · click to see them</span>
+          </section>
+        )}
 
         {/* Connections while setting up (once both are connected they live in the bar at the top) */}
         {connectedAll ? null : (
@@ -653,6 +654,12 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
             <button className={`tab ${tab === 'results' ? 'active' : ''}`} onClick={() => setTab('results')}>
               Send results{csv && csv.sent + csv.not_sent > 0 ? ` (${csv.sent + csv.not_sent})` : ''}
             </button>
+            {connectedAll && (
+              <button className="link-btn" style={{ marginLeft: 'auto' }} onClick={unlinkWhatsApp}
+                disabled={running || unlinking || !!status?.checking} title="Log this computer out of WhatsApp">
+                {unlinking ? 'Unlinking…' : 'Unlink WhatsApp'}
+              </button>
+            )}
           </div>
 
           {tab === 'log' ? (
@@ -723,9 +730,9 @@ const greeting = () => {
 
 /** One glance at the top: the day, and whether everything a run needs is ready —
  *  portal, WhatsApp, sync with the other computer, version. Each item opens what fixes it. */
-function TodayBar({ status, connectedAll, running, unlinking, onOpenScreen, canOpen, onUnlink, onOpenSettings, health }: {
-  status: Status | null, connectedAll: boolean, running: boolean, unlinking: boolean,
-  onOpenScreen: (n: ScreenName) => void, canOpen: (n: ScreenName) => boolean, onUnlink: () => void,
+function TodayBar({ status, onOpenScreen, canOpen, onOpenSettings, health }: {
+  status: Status | null,
+  onOpenScreen: (n: ScreenName) => void, canOpen: (n: ScreenName) => boolean,
   onOpenSettings: () => void, health: React.ReactNode,
 }) {
   if (!status) return null
@@ -754,23 +761,30 @@ function TodayBar({ status, connectedAll, running, unlinking, onOpenScreen, canO
           <span style={{ fontWeight: 500, fontSize: '0.9rem' }}>{n === 'portal' ? 'Portal' : 'WhatsApp'}</span>
           <ConnectionBadge state={status.connections?.[n]?.state} checkedAt={status.connections?.[n]?.checked_at}
             expires={status.connections?.[n]?.expires} />
-          {connectedAll && (
-            <button className="outline-btn btn-sm" onClick={() => onOpenScreen(n)} disabled={!canOpen(n)} title={`Open the ${n} screen`}>
-              <Monitor size={14} />
-            </button>
-          )}
-          {connectedAll && n === 'whatsapp' && (
-            <button className="outline-btn btn-sm" onClick={onUnlink} disabled={running || unlinking || status.checking}
-              title="Log this computer out of WhatsApp">{unlinking ? 'Unlinking…' : 'Unlink'}</button>
-          )}
+          <button className="link-btn" onClick={() => onOpenScreen(n)} disabled={!canOpen(n)} title={`Open the ${n} screen`}>
+            <Monitor size={14} />
+          </button>
         </span>
       ))}
       {syncChip}
       {up && <span className={`badge ${up.available ? 'badge-amber' : 'badge-grey'}`}
         title={up.available ? `Version ${up.latest} is ready — use Update now` : 'Installed version'}>
         {up.available ? 'Update available' : up.current}</span>}
-      {connectedAll && <span>{health}</span>}
+      {status.health?.overall && status.health.overall !== 'ok' && <span>{health}</span>}
     </section>
   )
+}
+
+/** [from, to] for a preset: offsets in days from today; -1 = end of this month,
+ *  -2/-3 = first/last day of next month. */
+function presetRange(a: number, b: number): [string, string] {
+  const d = new Date()
+  const ymd = (x: Date) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`
+  const day = (n: number) => { const x = new Date(d); x.setDate(x.getDate() + n); return x }
+  const pick = (n: number) => n >= 0 ? day(n)
+    : n === -1 ? new Date(d.getFullYear(), d.getMonth() + 1, 0)
+    : n === -2 ? new Date(d.getFullYear(), d.getMonth() + 1, 1)
+    : new Date(d.getFullYear(), d.getMonth() + 2, 0)
+  return [ymd(pick(a)), ymd(pick(b))]
 }
 

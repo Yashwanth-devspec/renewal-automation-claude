@@ -1301,6 +1301,36 @@ def customers_summary(ws: Workspace = Depends(workspace_for)):
         conn.close()
 
 
+@app.get("/api/customers/due")
+def customers_due(start: str, end: str, ws: Workspace = Depends(workspace_for)):
+    """How many policies in the customer book expire in a date range (YYYY-MM-DD) — shown
+    under the run dates so dad sees roughly how many a run will find."""
+    if not os.path.exists(ws.book_db):
+        return {"count": None}
+    conn = book_conn(ws)
+    try:
+        n = conn.execute("SELECT COUNT(*) FROM policies WHERE renewed_by='' AND to_date BETWEEN ? AND ?",
+                         (start, end)).fetchone()[0]
+        return {"count": n}
+    finally:
+        conn.close()
+
+
+@app.post("/api/open/pdfs")
+def open_pdf_folder(ws: Workspace = Depends(workspace_for)):
+    """Desktop install: open this computer's renewal-PDF folder in Finder / Explorer."""
+    laptop_only()
+    folder = os.path.join(ws.dir, "downloads")
+    os.makedirs(folder, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(folder)                 # noqa: S606 — a local folder on this computer
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", folder])
+    else:
+        subprocess.Popen(["xdg-open", folder])
+    return {"folder": folder}
+
+
 @app.get("/api/customers/{key}")
 def get_customer(key: str, ws: Workspace = Depends(workspace_for)):
     conn = book_conn(ws)
