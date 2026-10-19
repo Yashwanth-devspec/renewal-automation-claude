@@ -43,7 +43,7 @@ export default function GuidePage({ onOpenSettings, onOpenDashboard }: Props) {
       what: 'The portal opens. Click the User ID box, type it, Continue, then the OTP and security answer. When the portal home page shows, press Done. The login lasts about a week.',
       action: 'Log in to portal', go: () => setScreen('portal') },
     { done: tested || live, icon: <Send size={16} />, title: 'Send a test',
-      what: 'Dashboard → pick one day as both "Expiry from" and "Expiry to" → Send Renewal Notices → in the review, untick all but one customer → Confirm & Send. With Test mode on, it goes only to YOUR test number — check it arrived with the PDF.',
+      what: 'Dashboard → Start a run → Renewal notices → set "Expiring from" and "to" to the same single day → Start → in the review, untick all but one customer → Confirm & Send. With Test mode on, it goes only to YOUR test number — check it arrived with the PDF.',
       action: 'Go to Dashboard', go: onOpenDashboard },
     { done: live, icon: <Rocket size={16} />, title: 'Go live',
       what: 'Only after the test message looked right: Settings → Test mode OFF → Save. From then on messages go to the real customers.',
@@ -91,6 +91,11 @@ export default function GuidePage({ onOpenSettings, onOpenDashboard }: Props) {
           It reads the portal list again. Star Health removes customers once they've paid, so only those who still
           haven't renewed get a short text reminder — no PDF. Paid customers are never reminded.
         </Para>
+        <Para title="Family and shared numbers">
+          Policies on the same mobile number (own, parents', children's, a base policy and its top-up, a shop owner's
+          number on workers' policies) go together: one clear message listing every policy, numbered, then each renewal
+          PDF labelled "Renewal notice 2 of 3". Scrape the whole range at once (e.g. the month) so they can go together.
+        </Para>
         <Para title="Grace Period">
           Lists customers whose policy has expired but who can still renew (the portal's Grace tab). Nothing is sent —
           download the list and call them.
@@ -99,6 +104,17 @@ export default function GuidePage({ onOpenSettings, onOpenDashboard }: Props) {
           Keeps every customer's policies, due dates, cover and date of birth, so you can look anyone up when they call.
           "Read from portal" fills it (nothing is sent); uploading the portal's premium report links renewed policies to
           last year's. Every notice/reminder run also updates it.
+        </Para>
+        <Para title="Birthday wishes">
+          Every insured member's date of birth is read from the portal (View Insured Details). On the day, the Dashboard
+          shows "Birthdays today" — check the list, then Send wishes: a greeting card and a short wish, never any renewal
+          content, once a year per person. Turn it on in Settings for <b>one computer only</b>.
+        </Para>
+        <Para title="Sync between computers">
+          With sync on (Settings), every computer keeps the same customer book, the same "already sent" list and the same
+          "already wished" list — through your Google Drive, encrypted. So a notice sent from one laptop is known on the
+          other before it sends anything. Google Drive must be running on each computer. PDFs stay on the computer that
+          downloaded them (Dashboard → Open PDFs folder).
         </Para>
         <Para title="Test mode">
           While Test mode is ON, every message goes only to your test number — customers receive nothing. Use it to
@@ -143,7 +159,7 @@ export default function GuidePage({ onOpenSettings, onOpenDashboard }: Props) {
           is linked and the internet works, then use Review &amp; send to continue with whoever is left.
         </Faq>
         <Faq q="How do I unlink WhatsApp from the automation?">
-          Dashboard → Connections → WhatsApp → <b>Unlink</b> (not possible during a run). It logs this computer out of
+          Dashboard → the small <b>Unlink WhatsApp</b> link beside the log (not possible during a run). It logs this computer out of
           WhatsApp and forgets the session — chats and customer data stay. To send again, use <b>Link WhatsApp</b> and scan
           the QR. You can also do it from the phone: WhatsApp → ⋮ → Linked devices → tap the computer → Log out.
         </Faq>
@@ -154,7 +170,9 @@ export default function GuidePage({ onOpenSettings, onOpenDashboard }: Props) {
           Yes. It works in the background — just don't close its Chrome windows or the lid.
         </Faq>
         <Faq q="Where is my data kept?">
-          On this computer, in the Star Renewals data folder. Installing an update never touches it.
+          On this computer, in the Star Renewals data folder — installing an update never touches it. With sync on, the
+          customer book and the sent/wished lists are also shared (encrypted) with your other computers through Google
+          Drive. Renewal PDFs: Dashboard → Open PDFs folder.
         </Faq>
       </Section>
 

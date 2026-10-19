@@ -77,7 +77,7 @@ export default function SyncCard() {
           <div>Other computers: {info.computers.length
             ? info.computers.map(c => <span key={c.name} className="badge badge-grey" style={{ marginRight: 6 }}>
                 {c.name}{c.at ? ` · ${describeScrapedAt(c.at).label}` : ''}</span>)
-            : <span className="desc">none yet — turn sync on there with the same folder and passphrase</span>}</div>
+            : <span className="desc">none yet — turn sync on there with the same folder and this computer's sync code (Show sync code)</span>}</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
             <button className="premium-btn btn-sm" onClick={() => call('/api/sync/now')} disabled={busy}
               style={{ display: 'flex', alignItems: 'center', gap: 6 }}><RefreshCw size={15} /> Sync now</button>

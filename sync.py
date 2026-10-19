@@ -241,10 +241,18 @@ def export(ws_dir: str, db_path: str, history_path: str, key: bytes, folder: str
     # rewrite the same file in place: Google Drive then uploads it as a new version of the
     # same item (a rename over it can look like delete + new file to Drive). A reader that
     # catches it half-written just fails to decrypt and retries next round.
-    with open(target, "wb") as f:
-        f.write(blob)
-        f.flush()
-        os.fsync(f.fileno())
+    import time
+    for attempt in range(5):          # Windows: Drive may hold the file a moment while uploading it
+        try:
+            with open(target, "wb") as f:
+                f.write(blob)
+                f.flush()
+                os.fsync(f.fileno())
+            break
+        except PermissionError:
+            if attempt == 4:
+                raise SyncError("Google Drive is busy with this computer's sync file — will retry")
+            time.sleep(1 + attempt)
     state["exported"] = digest
     return True
 
@@ -369,7 +377,11 @@ def sync_once(ws_dir: str, db_path: str, history_path: str) -> dict:
         except (SyncError, OSError) as e:
             problems.append(f"{info.get('name') or name}: {e}")
         others.append({"name": info.get("name", name), "at": info.get("at", "")})
-    exported = export(ws_dir, db_path, history_path, key, folder, state.get("name") or socket.gethostname(), state)
+    try:
+        exported = export(ws_dir, db_path, history_path, key, folder, state.get("name") or socket.gethostname(), state)
+    except (SyncError, OSError) as e:          # what we merged in is kept; our upload is retried next round
+        exported = False
+        problems.append(f"this computer's file: {e}")
     state["last"] = datetime.now().isoformat(timespec="seconds")
     save_state(ws_dir, state)
     return {**totals, "computers": others, "exported": exported, "at": state["last"], "problems": problems}
