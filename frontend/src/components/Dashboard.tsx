@@ -4,7 +4,7 @@ import type { CustomerFilter } from './CustomersPage'
 import { motion } from 'framer-motion'
 import {
   Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
-  FileDown, XCircle, Monitor, MessageCircle, ShieldCheck, Settings, RefreshCw,
+  FileDown, FolderOpen, XCircle, Monitor, MessageCircle, ShieldCheck, Settings, RefreshCw,
 } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
@@ -513,7 +513,9 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
           <div className="run-hero-head">
             <span className="run-hero-title">Start a run</span>
             {status?.update && (
-              <button className="link-btn" onClick={openPdfs}><FileDown size={14} /> Open PDFs folder</button>
+              <button className="pdf-folder-btn" onClick={openPdfs} title="Opens this computer's renewal PDFs (one folder per month)">
+                <FolderOpen size={18} /> Open PDFs folder
+              </button>
             )}
           </div>
 
