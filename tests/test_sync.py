@@ -159,6 +159,16 @@ class TwoComputers(unittest.TestCase):
             self.assertEqual(pc.policy(PNO)[2], 3)
             self.assertEqual(len(sync.read_history(pc.history)), 3)
 
+    def test_a_generated_code_typed_loosely_on_the_other_computer_still_matches(self):
+        code = sync.new_code()
+        self.assertRegex(code, r"^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$")
+        a, b = tempfile.mkdtemp(), tempfile.mkdtemp()
+        drive = os.path.join(tempfile.mkdtemp(), sync.FOLDER_NAME)
+        sync.setup(a, drive, code, "A")
+        sync.sync_once(a, os.path.join(a, "c.db"), os.path.join(a, "h.csv"))
+        sync.setup(b, drive, code.replace("-", " ").lower(), "B")      # typed with spaces, small letters
+        self.assertEqual(sync.read_code(b), code, "shown the same way on both")
+
     def test_short_passphrase_refused(self):
         with self.assertRaises(sync.SyncError):
             sync.setup(tempfile.mkdtemp(), self.drive, "short", "x")

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { RefreshCw, Lock } from 'lucide-react'
+import { RefreshCw, Lock, Eye, EyeOff, KeyRound } from 'lucide-react'
 import { apiFetch } from '../utils/api'
 import { describeScrapedAt } from '../utils/format'
 
@@ -17,6 +17,17 @@ export default function SyncCard() {
   const [pass, setPass] = useState('')
   const [pass2, setPass2] = useState('')
   const [name, setName] = useState('')
+  const [visible, setVisible] = useState(false)
+  const [shownCode, setShownCode] = useState('')
+  const generate = async () => {
+    const d = await apiFetch('/api/sync/new-code').then(r => r.json()).catch(() => null)
+    if (d?.code) { setPass(d.code); setPass2(d.code); setVisible(true) }
+  }
+  const showCode = async () => {
+    if (shownCode) { setShownCode(''); return }
+    const d = await apiFetch('/api/sync/code').then(r => r.json()).catch(() => null)
+    setShownCode(d?.code || '(set before codes could be shown — Turn off and set a new code)')
+  }
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState({ type: '', text: '' })
 
@@ -44,7 +55,8 @@ export default function SyncCard() {
     } catch { setMsg({ type: 'error', text: 'Could not reach the app.' }) }
     finally { setBusy(false) }
   }
-  const canTurnOn = folder.trim() && pass.length >= 10 && pass === pass2
+  const same = (a: string, b: string) => a.replace(/[\s-]/g, '').toUpperCase() === b.replace(/[\s-]/g, '').toUpperCase()
+  const canTurnOn = folder.trim() && pass.trim().length >= 10 && same(pass, pass2)
 
   return (
     <section className="glass-card settings-section">
@@ -74,6 +86,12 @@ export default function SyncCard() {
               Turn off
             </button>
           </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <button className="outline-btn btn-sm" onClick={showCode} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <KeyRound size={14} /> {shownCode ? 'Hide sync code' : 'Show sync code'}</button>
+            {shownCode && <code style={{ fontSize: '1.1rem', letterSpacing: 2, userSelect: 'all' }}>{shownCode}</code>}
+            {shownCode && <span className="desc" style={{ fontSize: '0.8rem' }}>Type this on the other computer.</span>}
+          </div>
           <div className="desc" style={{ fontSize: '0.8rem' }}>Syncs every 5 minutes, after every run, and right before every send.</div>
         </div>
       ) : (
@@ -81,7 +99,8 @@ export default function SyncCard() {
           <ol className="desc" style={{ fontSize: '0.85rem', margin: 0, paddingLeft: '1.2rem', lineHeight: 1.6 }}>
             <li>Install <b>Google Drive for desktop</b> on this computer and sign in with <b>dad's Google account</b> (use the same account on every computer).</li>
             <li>Pick the folder below (it's made for you inside "My Drive").</li>
-            <li>Type a passphrase — <b>the same one on every computer</b>. Write it down somewhere safe; it's never sent anywhere.</li>
+            <li><b>First computer:</b> press <b>Generate a sync code</b>. <b>Other computers:</b> type the code shown on the first
+              one (Settings → Sync → Show sync code). It never leaves your computers.</li>
           </ol>
           <label>
             <div className="field-label">Google Drive folder</div>
@@ -93,15 +112,25 @@ export default function SyncCard() {
             <input className="input-field" value={folder} onChange={e => setFolder(e.target.value)}
               placeholder={info.suggested.length ? '' : 'Google Drive not found — install it, then reopen Settings'} />
           </label>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button className="outline-btn btn-sm" onClick={generate}><KeyRound size={14} /> Generate a sync code</button>
+            <button className="link-btn" onClick={() => setVisible(v => !v)}>
+              {visible ? <EyeOff size={14} /> : <Eye size={14} />} {visible ? 'Hide' : 'Show'} what's typed</button>
+          </div>
           <div className="form-grid">
-            <label><div className="field-label">Passphrase (at least 10 characters)</div>
-              <input className="input-field" type="password" autoComplete="new-password" value={pass} onChange={e => setPass(e.target.value)} /></label>
+            {/* plain text boxes with autofill off — a browser password manager must never fill these */}
+            <label><div className="field-label">Sync code (or a passphrase of at least 10 characters)</div>
+              <input className="input-field" type="text" autoComplete="off" spellCheck={false} data-lpignore="true" data-1p-ignore
+                name="sr-sync-code" value={pass} onChange={e => setPass(e.target.value)}
+                style={visible ? { letterSpacing: 1 } : { WebkitTextSecurity: 'disc', letterSpacing: 1 } as React.CSSProperties} /></label>
             <label><div className="field-label">Type it again</div>
-              <input className="input-field" type="password" autoComplete="new-password" value={pass2} onChange={e => setPass2(e.target.value)} /></label>
+              <input className="input-field" type="text" autoComplete="off" spellCheck={false} data-lpignore="true" data-1p-ignore
+                name="sr-sync-code-2" value={pass2} onChange={e => setPass2(e.target.value)}
+                style={visible ? { letterSpacing: 1 } : { WebkitTextSecurity: 'disc', letterSpacing: 1 } as React.CSSProperties} /></label>
           </div>
           <label><div className="field-label">Name for this computer (optional)</div>
             <input className="input-field" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Dad's laptop" /></label>
-          {pass2 && pass !== pass2 && <div style={{ color: '#ff8a8d', fontSize: '0.85rem' }}>The two passphrases don't match.</div>}
+          {pass2 && !same(pass, pass2) && <div style={{ color: '#ff8a8d', fontSize: '0.85rem' }}>The two boxes don't match.</div>}
           <div><button className="premium-btn btn-sm" disabled={busy || !canTurnOn}
             onClick={() => call('/api/sync/setup', { folder, passphrase: pass, name })}
             style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Lock size={15} /> Turn on sync</button></div>

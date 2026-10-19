@@ -1772,6 +1772,19 @@ async def setup_sync(req: SyncSetup, ws: Workspace = Depends(workspace_for)):
     return sync_view(ws)
 
 
+@app.get("/api/sync/code")
+def sync_code(ws: Workspace = Depends(workspace_for)):
+    """The sync code/passphrase this computer uses — to type on the next computer. This computer only."""
+    laptop_only()
+    return {"code": sync.read_code(ws.dir)}
+
+
+@app.get("/api/sync/new-code")
+def sync_new_code(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    return {"code": sync.new_code()}
+
+
 @app.post("/api/sync/now")
 async def sync_now(ws: Workspace = Depends(workspace_for)):
     laptop_only()

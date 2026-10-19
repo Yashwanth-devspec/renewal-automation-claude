@@ -47,7 +47,35 @@ class SyncError(Exception):
 # ── key & settings (kept in this computer's data folder) ─────────────────────
 def _paths(ws_dir: str) -> dict:
     return {"key": os.path.join(ws_dir, "sync_key.txt"), "state": os.path.join(ws_dir, "sync_state.json"),
-            "id": os.path.join(ws_dir, "computer_id.txt")}
+            "id": os.path.join(ws_dir, "computer_id.txt"), "code": os.path.join(ws_dir, "sync_code.txt")}
+
+
+CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"     # no 0/O, 1/I/L: easy to read off one screen and type
+
+
+def new_code() -> str:
+    """A sync code like 4KQ7-M2XD-9PTR-H6WB (~78 bits) — shown on one computer, typed on the other."""
+    import secrets
+    raw = "".join(secrets.choice(CODE_LETTERS) for _ in range(16))
+    return "-".join(raw[i:i + 4] for i in range(0, 16, 4))
+
+
+def read_code(ws_dir: str) -> str:
+    """The passphrase/code this computer was set up with (kept only here, like the key)."""
+    try:
+        with open(_paths(ws_dir)["code"], encoding="utf-8") as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def normalise(passphrase: str) -> str:
+    """A generated code is accepted in any case and with or without dashes/spaces."""
+    p = (passphrase or "").strip()
+    bare = p.replace("-", "").replace(" ", "").upper()
+    if len(bare) == 16 and all(c in CODE_LETTERS for c in bare):
+        return "-".join(bare[i:i + 4] for i in range(0, 16, 4))
+    return p
 
 
 def derive_key(passphrase: str) -> bytes:
@@ -102,6 +130,7 @@ def read_key(ws_dir: str) -> bytes:
 def setup(ws_dir: str, folder: str, passphrase: str, computer_name: str = ""):
     """Turn sync on: check the folder and the passphrase (against the other computers'
     files, if any), then remember both on this computer."""
+    passphrase = normalise(passphrase)
     if len(passphrase or "") < MIN_PASSPHRASE:
         raise SyncError(f"Use a passphrase of at least {MIN_PASSPHRASE} characters")
     folder = os.path.expanduser((folder or "").strip())
@@ -124,13 +153,16 @@ def setup(ws_dir: str, folder: str, passphrase: str, computer_name: str = ""):
     fd = os.open(_paths(ws_dir)["key"], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(key)
+    fd = os.open(_paths(ws_dir)["code"], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:     # so Settings can show it for the next computer
+        f.write(passphrase)
     state = load_state(ws_dir)
     state.update(folder=folder, name=computer_name or socket.gethostname(), seen={}, exported="")
     save_state(ws_dir, state)
 
 
 def turn_off(ws_dir: str):
-    for p in (_paths(ws_dir)["key"],):
+    for p in (_paths(ws_dir)["key"], _paths(ws_dir)["code"]):
         if os.path.exists(p):
             os.remove(p)
     state = load_state(ws_dir)
