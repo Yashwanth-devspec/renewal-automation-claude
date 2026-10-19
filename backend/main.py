@@ -624,6 +624,7 @@ def status(ws: Workspace) -> dict:
         "checking": ws.checking,
         "health": read_health(ws),
         "update": update_view() if LAPTOP_MODE else None,
+        "sync": sync_summary(ws) if LAPTOP_MODE else None,
     }
 
 
@@ -1047,6 +1048,8 @@ def missing_family_policies(ws: Workspace, pending: list, rows: list, mode: str)
 @app.get("/api/renewals/pending")
 def get_pending_renewals(ws: Workspace = Depends(workspace_for)):
     """Customers scraped but not sent yet — for the review screen (right after a scrape or later)."""
+    if LAPTOP_MODE and not ws.running:
+        run_sync(ws)            # show what the other computer sent a moment ago, too
     rows = read_rows(ws)
     mode = "reminder" if any((r.get("reminder_sent") or "").strip().lower() == "no" for r in rows) else "notice"
     flag = "reminder_sent" if mode == "reminder" else "notice_sent"
@@ -1282,6 +1285,18 @@ def list_customers(q: str = "", ws: Workspace = Depends(workspace_for)):
     try:
         return {"summary": customers.summary(conn),
                 "customers": customers.customers(conn, q, settings(ws)["ADVISOR_PHONE"])}
+    finally:
+        conn.close()
+
+
+@app.get("/api/customers/summary")
+def customers_summary(ws: Workspace = Depends(workspace_for)):
+    """The book's numbers only — for the Dashboard's 'Coming up' tiles."""
+    if not os.path.exists(ws.book_db):
+        return {}
+    conn = book_conn(ws)
+    try:
+        return customers.summary(conn)
     finally:
         conn.close()
 
@@ -1646,11 +1661,14 @@ def run_sync(ws: Workspace, why: str = "") -> dict:
     if not LAPTOP_MODE or not sync.read_key(ws.dir):
         return {}
     lock = ws._caches.setdefault("sync_lock", threading.Lock())
-    if not lock.acquire(timeout=60):
+    if not lock.acquire(timeout=120):
         return {}
     try:
         result = sync.sync_once(ws.dir, ws.book_db, ws.history)
-        ws._caches["sync_status"] = {"ok": True, "error": "", **result}
+        problems = result.get("problems") or []
+        ws._caches["sync_status"] = {"ok": not problems, "error": "; ".join(problems), **result}
+        if problems and why:
+            log_append(ws, f"⚠  Sync {why}: couldn't read {'; '.join(problems)}", "warn")
         got = [f"{result[k]} {label}" for k, label in (("added", "new customer(s)"), ("updated", "updated"),
                                                         ("sent", "sent record(s)"), ("wishes", "birthday wish(es)"))
                if result.get(k)]
@@ -1661,7 +1679,10 @@ def run_sync(ws: Workspace, why: str = "") -> dict:
     except Exception as e:
         ws._caches["sync_status"] = {"ok": False, "error": str(e),
                                      "at": datetime.now().isoformat(timespec="seconds")}
-        if why:
+        if why == "before sending":
+            log_append(ws, f"⚠  Couldn't sync with the other computer before sending ({e}). Anything it sent in "
+                           "the last few minutes isn't known here — check with them if unsure.", "warn")
+        elif why:
             log_append(ws, f"⚠  Sync {why} didn't work: {e}", "warn")
         return {}
     finally:
@@ -1676,6 +1697,16 @@ async def _sync_loop():
         if not (ws.running or ws.checking):
             await asyncio.to_thread(run_sync, ws)
         await asyncio.sleep(SYNC_EVERY)
+
+
+def sync_summary(ws: Workspace) -> dict:
+    """For the Dashboard: is sync on, when did it last work, with which computers, any trouble."""
+    if not sync.read_key(ws.dir):
+        return {"on": False}
+    state = ws.cached("sync_state", os.path.join(ws.dir, "sync_state.json"), lambda: sync.load_state(ws.dir))
+    st = ws._caches.get("sync_status", {})
+    return {"on": True, "last": state.get("last", ""), "ok": st.get("ok", True), "error": st.get("error", ""),
+            "computers": [v.get("name", "") for v in state.get("seen", {}).values()]}
 
 
 def sync_view(ws: Workspace) -> dict:

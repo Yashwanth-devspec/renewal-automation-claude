@@ -57,6 +57,15 @@ export interface Status {
   checking: boolean                      // the daily health check is running
   health: Health                         // last health check ({} if never)
   update?: UpdateInfo | null             // desktop install only: installed / latest version
+  sync?: SyncSummary | null              // desktop install only: sync between computers
+}
+
+export interface SyncSummary {
+  on: boolean
+  last?: string          // when the last sync round finished
+  ok?: boolean
+  error?: string
+  computers?: string[]   // the other computers' names
 }
 
 export type ConnectionState = 'linked' | 'unlinked' | 'logged_in' | 'logged_out' | 'not_setup' | 'unknown'

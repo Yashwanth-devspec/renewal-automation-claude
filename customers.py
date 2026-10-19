@@ -441,7 +441,12 @@ def summary(conn) -> dict:
     return {
         "customers": one("SELECT COUNT(DISTINCT mobile) FROM policies WHERE renewed_by='' AND mobile!=''"),
         "policies": one("SELECT COUNT(*) FROM policies WHERE renewed_by=''"),
+        "due_7_days": one("SELECT COUNT(*) FROM policies WHERE renewed_by='' AND to_date BETWEEN ? AND ?", today,
+                          date.fromordinal(date.today().toordinal() + 7).isoformat()),
         "due_30_days": one("SELECT COUNT(*) FROM policies WHERE renewed_by='' AND to_date BETWEEN ? AND ?", today, soon),
+        # past the due date in the last 30 days and no renewal seen yet (in grace, or lost)
+        "lapsed_30_days": one("SELECT COUNT(*) FROM policies WHERE renewed_by='' AND to_date >= ? AND to_date < ?",
+                              month_ago, today),
         "renewed_30_days": one("SELECT COUNT(*) FROM policies p WHERE previous_policy_no!='' AND issue_date>=? "
                                "AND EXISTS (SELECT 1 FROM policies o WHERE o.policy_no=p.previous_policy_no)", month_ago),
         "no_mobile": one("SELECT COUNT(*) FROM policies WHERE renewed_by='' AND mobile=''"),

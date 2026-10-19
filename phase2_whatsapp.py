@@ -411,6 +411,10 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
                         + (" (together with the others on this number)" if len(rows) > 1 else ""))
                 else:
                     df.loc[idx, "send_status"] = f"{status}: {reason}" if reason else status
+                    if status == "Unconfirmed":
+                        # it may still go out (WhatsApp sends queued messages when the internet is
+                        # back): remember it, so neither this nor the other computer sends it again
+                        _record_sent(row)
                     log(f"  ⚠️  {row['name']} — {status}{': ' + reason if reason else ''}")
                 df.loc[idx, "sent_at"] = datetime.now().strftime("%d-%m-%Y %H:%M")
             _save(df)

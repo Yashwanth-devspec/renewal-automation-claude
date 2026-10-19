@@ -4,7 +4,7 @@ import Dashboard from './components/Dashboard'
 import DataTable from './components/DataTable'
 import SettingsPage from './components/Settings'
 import AdminPage from './components/AdminPage'
-import CustomersPage from './components/CustomersPage'
+import CustomersPage, { type CustomerFilter } from './components/CustomersPage'
 import GuidePage, { GUIDE_SEEN } from './components/GuidePage'
 import { BackendProvider } from './utils/BackendProvider'
 import { useBackend } from './utils/backendState'
@@ -66,6 +66,7 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
   const hasWorkspace = !isAdmin || !!advisor
   const tabs = [...(hasWorkspace ? WORKSPACE_TABS : []), ...(isAdmin ? [ADMIN_TAB] : [])]
   const [activeTab, setActiveTab] = useState(hasWorkspace ? (guideSeen() ? 'dashboard' : 'guide') : 'admin')
+  const [customersFilter, setCustomersFilter] = useState<CustomerFilter>('all')
   const tab = tabs.some(t => t.id === activeTab) ? activeTab : tabs[0].id
   const viewing = isAdmin ? session.advisors?.find(a => a.id === advisor) : undefined
 
@@ -122,8 +123,9 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
         </div>
 
         <div className="page-container">
-          {tab === 'dashboard' && <Dashboard onOpenSettings={() => setActiveTab('settings')} />}
-          {tab === 'customers' && <CustomersPage />}
+          {tab === 'dashboard' && <Dashboard onOpenSettings={() => setActiveTab('settings')}
+            onOpenCustomers={f => { setCustomersFilter(f); setActiveTab('customers') }} />}
+          {tab === 'customers' && <CustomersPage filter={customersFilter} onFilter={setCustomersFilter} />}
           {tab === 'notices' && <DataTable />}
           {tab === 'settings' && <SettingsPage />}
           {tab === 'guide' && <GuidePage onOpenSettings={() => setActiveTab('settings')} onOpenDashboard={() => setActiveTab('dashboard')} />}

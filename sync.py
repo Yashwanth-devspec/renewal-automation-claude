@@ -312,21 +312,27 @@ def sync_once(ws_dir: str, db_path: str, history_path: str) -> dict:
         raise SyncError("The Google Drive folder isn't there — is Google Drive running and signed in?")
     me = computer_id(ws_dir)
     seen = state.setdefault("seen", {})
-    others, totals = [], {"added": 0, "updated": 0, "members": 0, "sent": 0, "wishes": 0}
+    others, problems = [], []
+    totals = {"added": 0, "updated": 0, "members": 0, "sent": 0, "wishes": 0}
     for name in sorted(os.listdir(folder)):
-        if not name.endswith(EXT) or name.startswith(me):
+        if not name.endswith(EXT) or name.startswith(me):    # ours (also Drive's "name (1)" copies of it)
             continue
         path = os.path.join(folder, name)
-        stamp = f"{os.path.getmtime(path):.0f}:{os.path.getsize(path)}"
         info = seen.get(name, {})
-        if info.get("stamp") != stamp:
-            data = _decrypt(path, key)
-            for k, v in merge(db_path, history_path, data).items():
-                totals[k] += v
-            info = {"stamp": stamp, "name": data.get("name", name), "at": data.get("at", "")}
-            seen[name] = info
+        # one computer's file that can't be read right now (still downloading, offline, a
+        # different passphrase) never stops the others — or our own upload — from syncing
+        try:
+            stamp = f"{os.path.getmtime(path):.0f}:{os.path.getsize(path)}"
+            if info.get("stamp") != stamp:
+                data = _decrypt(path, key)
+                for k, v in merge(db_path, history_path, data).items():
+                    totals[k] += v
+                info = {"stamp": stamp, "name": data.get("name", name), "at": data.get("at", "")}
+                seen[name] = info
+        except (SyncError, OSError) as e:
+            problems.append(f"{info.get('name') or name}: {e}")
         others.append({"name": info.get("name", name), "at": info.get("at", "")})
     exported = export(ws_dir, db_path, history_path, key, folder, state.get("name") or socket.gethostname(), state)
     state["last"] = datetime.now().isoformat(timespec="seconds")
     save_state(ws_dir, state)
-    return {**totals, "computers": others, "exported": exported, "at": state["last"]}
+    return {**totals, "computers": others, "exported": exported, "at": state["last"], "problems": problems}

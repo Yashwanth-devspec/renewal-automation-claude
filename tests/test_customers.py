@@ -91,6 +91,15 @@ class CustomerBook(unittest.TestCase):
         self.assertEqual(book.name_key("V.KRISHNA MURTHY"), "V KRISHNA MURTHY")
         self.assertEqual(book.name_key("SRINIVAS"), "SRINIVAS", "a name that starts like 'SRI' stays whole")
 
+    def test_summary_counts_this_week_and_lapsed(self):
+        week = (date.today() + timedelta(days=3)).strftime("%d-%m-%Y")
+        lapsed = (date.today() - timedelta(days=5)).strftime("%d-%m-%Y")
+        self.scrape([{"name": "A", "policy_no": "1111000000000031", "mobile": "9000000001", "expiry_date": week},
+                     {"name": "B", "policy_no": "1111000000000032", "mobile": "9000000002", "expiry_date": IN_40_DAYS},
+                     {"name": "C", "policy_no": "1111000000000033", "mobile": "9000000003", "expiry_date": lapsed}])
+        s = book.summary(self.conn)
+        self.assertEqual((s["due_7_days"], s["due_30_days"], s["lapsed_30_days"]), (1, 1, 1))
+
     def test_scraping_again_updates_instead_of_duplicating(self):
         row = {"name": "RAVI KUMAR", "policy_no": "1111000000000001", "mobile": "9000000001", "premium": "14775"}
         self.assertEqual(self.scrape([row])["added"], 1)

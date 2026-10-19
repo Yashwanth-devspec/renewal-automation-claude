@@ -133,6 +133,32 @@ class TwoComputers(unittest.TestCase):
         self.assertNotIn(b"RAVI", blob)
         self.assertNotIn(b"9000000001", blob)
 
+    def test_a_half_downloaded_file_never_blocks_our_own_upload(self):
+        self.dad.scrape([{"name": "RAVI", "policy_no": PNO, "mobile": "9000000001", "expiry_date": "23-10-2026"}])
+        self.dad.sync()
+        with open(os.path.join(self.drive, "zzzzzz" + sync.EXT), "wb") as f:
+            f.write(b"still downloading...")
+        self.mac.scrape([{"name": "ANIL", "policy_no": "6264112303047520", "mobile": "9000000002",
+                          "expiry_date": "25-10-2026"}])
+        result = self.mac.sync()
+        self.assertEqual(len(result["problems"]), 1, "the bad file is reported")
+        self.assertEqual(self.mac.policy(PNO)[2], 2, "dad's customer still came in")
+        self.dad.sync()
+        self.assertEqual(self.dad.policy(PNO)[2], 2, "and the Mac's still went out")
+
+    def test_three_computers_end_up_the_same(self):
+        uncle = Computer(self.drive)
+        for n, pc in enumerate((self.dad, self.mac, uncle)):
+            pc.scrape([{"name": f"C{n}", "policy_no": f"11110000000000{n}0", "mobile": f"900000000{n}",
+                        "expiry_date": "23-10-2026"}])
+            pc.sent("notice", f"11110000000000{n}0", "23-10-2026")
+        for _ in range(2):
+            for pc in (self.dad, self.mac, uncle):
+                pc.sync()
+        for pc in (self.dad, self.mac, uncle):
+            self.assertEqual(pc.policy(PNO)[2], 3)
+            self.assertEqual(len(sync.read_history(pc.history)), 3)
+
     def test_short_passphrase_refused(self):
         with self.assertRaises(sync.SyncError):
             sync.setup(tempfile.mkdtemp(), self.drive, "short", "x")

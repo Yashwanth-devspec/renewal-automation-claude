@@ -1,16 +1,17 @@
 import { useState, useEffect, useRef } from 'react'
 import BirthdaysCard from './BirthdaysCard'
+import type { CustomerFilter } from './CustomersPage'
 import { motion } from 'framer-motion'
 import {
   Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
-  CalendarRange, FileDown, XCircle, Monitor, MessageCircle, ShieldCheck, Settings,
+  CalendarRange, FileDown, XCircle, Monitor, MessageCircle, ShieldCheck, Settings, RefreshCw,
 } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
 import ConfirmClearModal from './ConfirmClearModal'
 import RemoteScreen from './RemoteScreen'
 import { apiFetch, downloadCsv, downloadPdfs, downloadSnapshot } from '../utils/api'
-import { useBackend, type Mode, type LastEvent, type ScreenName, type ConnectionState, type Health } from '../utils/backendState'
+import { useBackend, type Mode, type LastEvent, type ScreenName, type ConnectionState, type Health, type Status } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 
 // Today as YYYY-MM-DD in the browser's local time (toISOString() would give the UTC date).
@@ -49,7 +50,9 @@ const eventKey = (ev: LastEvent) => `${ev.at}|${ev.id}`
 const seenEvent = () => { try { return localStorage.getItem('lastSeenEvent') || '' } catch { return '' } }
 const markSeen = (k: string) => { try { localStorage.setItem('lastSeenEvent', k) } catch { /* ignore */ } }
 
-export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
+export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
+  onOpenSettings: () => void, onOpenCustomers?: (f: CustomerFilter) => void
+}) {
   const { status, logs, clearLogs, connected } = useBackend()
   const [fromDate, setFromDate] = useState(todayLocal())
   const [toDate, setToDate] = useState(todayLocal())
@@ -154,6 +157,19 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
   const runUses = (name: ScreenName) => running && ((name === 'portal' && status?.phase === 'scrape') || (name === 'whatsapp' && status?.phase === 'send'))
 
   const [updating, setUpdating] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const syncNow = async () => {
+    setSyncing(true)
+    try { await apiFetch('/api/sync/now', { method: 'POST' }) } catch { /* the banner stays */ }
+    finally { setSyncing(false) }
+  }
+  // The customer book's outlook for the 'Coming up' tiles
+  const [book, setBook] = useState<{ due_7_days?: number, due_30_days?: number, lapsed_30_days?: number, renewed_30_days?: number, policies?: number }>({})
+  const bookEvent = status?.last_event?.id
+  const syncedAt = status?.sync?.last
+  useEffect(() => {
+    apiFetch('/api/customers/summary').then(r => r.ok ? r.json() : {}).then(setBook).catch(() => {})
+  }, [bookEvent, syncedAt])
   // While the new version installs, this tab waits for it and then reloads itself into it,
   // so the old page never sits there saying "installing"
   const fromVersion = status?.update?.current
@@ -292,6 +308,23 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
         </div>
       )
       return out
+    }
+
+    // Sync between computers isn't working (or hasn't for a while): the other computer's sends may be unknown
+    const sy = status.sync
+    const syncStale = sy?.on && (sy.ok === false || !sy.last || Date.now() - new Date(sy.last).getTime() > 30 * 60 * 1000)
+    if (syncStale) {
+      out.push(
+        <div key="sync" className="banner banner-warn">
+          <RefreshCw size={20} color="#fcd34d" />
+          <div className="grow">
+            <div className="title" style={{ color: '#fcd34d' }}>Not synced with the other computer{sy?.last ? ` since ${describeScrapedAt(sy.last).label}` : ''}</div>
+            <div className="detail">{sy?.error || 'Is Google Drive running on this computer?'} — until it syncs, anything the other computer
+              scraped or sent isn't known here.</div>
+          </div>
+          <button className="outline-btn btn-sm" onClick={syncNow} disabled={syncing}>{syncing ? 'Syncing…' : 'Sync now'}</button>
+        </div>
+      )
     }
 
     const ev = status.last_event
@@ -456,9 +489,34 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
           </div>
         )}
 
+        <TodayBar status={status} connectedAll={connectedAll} running={running} unlinking={unlinking}
+          onOpenScreen={n => setScreenOpen(n)} canOpen={n => !(running && !runUses(n))} onUnlink={unlinkWhatsApp}
+          onOpenSettings={onOpenSettings} health={<HealthLine health={status?.health} checking={!!status?.checking} onCheck={checkNow} disabled={busy} />} />
+
         {renderNow()}
 
         <BirthdaysCard />
+
+        {(book.policies ?? 0) > 0 && (
+          <section>
+            <div className="section-head"><span className="section-title">Coming up — from your customer book</span></div>
+            <div className="stat-grid">
+              {([
+                { label: 'Due this week', value: book.due_7_days, sub: 'not renewed yet', color: '#fcd34d', icon: <Clock size={16} />, f: 'week' },
+                { label: 'Due in 30 days', value: book.due_30_days, sub: 'not renewed yet', color: '#a5b0ff', icon: <CalendarRange size={16} />, f: 'month' },
+                { label: 'Lapsed', value: book.lapsed_30_days, sub: 'past due, no renewal seen', color: '#ff8a8d', icon: <AlertTriangle size={16} />, f: 'lapsed' },
+                { label: 'Renewed', value: book.renewed_30_days, sub: 'last 30 days', color: '#5ed48c', icon: <CheckCircle2 size={16} />, f: 'all' },
+              ] as const).map(t => (
+                <button key={t.label} className="glass-card stat-card compact" onClick={() => onOpenCustomers?.(t.f)}
+                  style={{ textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit' }} title="Open in Customers">
+                  <div className="stat-header">{t.icon} {t.label}</div>
+                  <div className="stat-value" style={{ color: t.color }}>{t.value ?? 0}</div>
+                  <div className="stat-sub">{t.sub}</div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Start a run */}
         <section>
@@ -549,28 +607,8 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
           </div>
         </section>
 
-        {/* Connections: the logged-in browsers on the server */}
-        {/* Once both are connected this is one slim row; full cards while setting up */}
-        {connectedAll ? (
-          <section className="glass-card" style={{ padding: '0.75rem 1.1rem', display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-            <span className="section-title">Connections</span>
-            {(['portal', 'whatsapp'] as ScreenName[]).map(n => (
-              <span key={n} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {n === 'portal' ? <ShieldCheck size={16} color="#a5b0ff" /> : <MessageCircle size={16} color="#5ed48c" />}
-                <span style={{ fontWeight: 500 }}>{n === 'portal' ? 'Star Health portal' : 'WhatsApp'}</span>
-                <ConnectionBadge state={status?.connections?.[n]?.state} checkedAt={status?.connections?.[n]?.checked_at} expires={status?.connections?.[n]?.expires} />
-                <button className="outline-btn btn-sm" onClick={() => setScreenOpen(n)} disabled={running && !runUses(n)}>
-                  <Monitor size={14} /> Open
-                </button>
-                {n === 'whatsapp' && (
-                  <button className="outline-btn btn-sm" onClick={unlinkWhatsApp} disabled={running || unlinking || !!status?.checking}
-                    title="Log this computer out of WhatsApp">{unlinking ? 'Unlinking…' : 'Unlink'}</button>
-                )}
-              </span>
-            ))}
-            <span style={{ marginLeft: 'auto' }}><HealthLine health={status?.health} checking={!!status?.checking} onCheck={checkNow} disabled={busy} /></span>
-          </section>
-        ) : (
+        {/* Connections while setting up (once both are connected they live in the bar at the top) */}
+        {connectedAll ? null : (
         <section>
           <div className="section-head">
             <span className="section-title">Connections</span>
@@ -677,3 +715,62 @@ function HealthLine({ health, checking, onCheck, disabled }: { health?: Health, 
     </span>
   )
 }
+
+const greeting = () => {
+  const h = new Date().getHours()
+  return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'
+}
+
+/** One glance at the top: the day, and whether everything a run needs is ready —
+ *  portal, WhatsApp, sync with the other computer, version. Each item opens what fixes it. */
+function TodayBar({ status, connectedAll, running, unlinking, onOpenScreen, canOpen, onUnlink, onOpenSettings, health }: {
+  status: Status | null, connectedAll: boolean, running: boolean, unlinking: boolean,
+  onOpenScreen: (n: ScreenName) => void, canOpen: (n: ScreenName) => boolean, onUnlink: () => void,
+  onOpenSettings: () => void, health: React.ReactNode,
+}) {
+  if (!status) return null
+  const sy = status.sync
+  const syncChip = !sy ? null : !sy.on
+    ? <button className="badge badge-grey" onClick={onOpenSettings} style={{ cursor: 'pointer', border: 'none' }}
+        title="Keep one customer register on every computer — set up in Settings">Sync off</button>
+    : <span className={`badge ${sy.ok === false ? 'badge-amber' : 'badge-green'}`}
+        title={sy.error || (sy.computers?.length ? `With ${sy.computers.join(', ')}` : 'No other computer has joined yet')}>
+        <RefreshCw size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+        {sy.ok === false ? 'Sync problem' : sy.last ? `Synced ${describeScrapedAt(sy.last).label}` : 'Sync on'}
+        {sy.ok !== false && sy.computers?.length ? ` · ${sy.computers.join(', ')}` : ''}
+      </span>
+  const up = status.update
+  return (
+    <section className="glass-card" style={{ padding: '0.8rem 1.1rem', display: 'flex', alignItems: 'center', gap: '0.9rem', flexWrap: 'wrap' }}>
+      <div style={{ marginRight: 'auto' }}>
+        <div style={{ fontWeight: 600, fontSize: '1.05rem' }}>{greeting()}</div>
+        <div className="desc" style={{ fontSize: '0.82rem' }}>
+          {new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}
+        </div>
+      </div>
+      {(['portal', 'whatsapp'] as ScreenName[]).map(n => (
+        <span key={n} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {n === 'portal' ? <ShieldCheck size={16} color="#a5b0ff" /> : <MessageCircle size={16} color="#5ed48c" />}
+          <span style={{ fontWeight: 500, fontSize: '0.9rem' }}>{n === 'portal' ? 'Portal' : 'WhatsApp'}</span>
+          <ConnectionBadge state={status.connections?.[n]?.state} checkedAt={status.connections?.[n]?.checked_at}
+            expires={status.connections?.[n]?.expires} />
+          {connectedAll && (
+            <button className="outline-btn btn-sm" onClick={() => onOpenScreen(n)} disabled={!canOpen(n)} title={`Open the ${n} screen`}>
+              <Monitor size={14} />
+            </button>
+          )}
+          {connectedAll && n === 'whatsapp' && (
+            <button className="outline-btn btn-sm" onClick={onUnlink} disabled={running || unlinking || status.checking}
+              title="Log this computer out of WhatsApp">{unlinking ? 'Unlinking…' : 'Unlink'}</button>
+          )}
+        </span>
+      ))}
+      {syncChip}
+      {up && <span className={`badge ${up.available ? 'badge-amber' : 'badge-grey'}`}
+        title={up.available ? `Version ${up.latest} is ready — use Update now` : 'Installed version'}>
+        {up.available ? 'Update available' : up.current}</span>}
+      {connectedAll && <span>{health}</span>}
+    </section>
+  )
+}
+

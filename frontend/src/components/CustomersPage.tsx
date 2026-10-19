@@ -52,8 +52,20 @@ const nice = (s?: string) => {
 const rupees = (s?: string) => (s ? '₹' + Number(s).toLocaleString('en-IN') : '—')
 const phone = (m: string) => (m ? `+91 ${m.slice(0, 5)} ${m.slice(5)}` : '')
 
+export type CustomerFilter = 'all' | 'week' | 'month' | 'lapsed'
+const FILTERS: [CustomerFilter, string][] = [['all', 'All'], ['week', 'Due this week'], ['month', 'Due in 30 days'],
+                                            ['lapsed', 'Lapsed, not renewed']]
+const matches = (c: Card, f: CustomerFilter) => {
+  const st = c.next_status
+  if (f === 'all') return true
+  if (!st) return false
+  if (f === 'week') return st.key === 'due' && (st.days ?? 99) <= 7
+  if (f === 'month') return st.key === 'due'
+  return st.key === 'expired' && (st.days ?? -999) >= -30
+}
+
 /** The customer book: every customer and policy, kept up to date from the portal. */
-export default function CustomersPage() {
+export default function CustomersPage({ filter = 'all', onFilter }: { filter?: CustomerFilter, onFilter?: (f: CustomerFilter) => void }) {
   const { status } = useBackend()
   const [summary, setSummary] = useState<Summary | null>(null)
   const [cards, setCards] = useState<Card[]>([])
@@ -67,6 +79,7 @@ export default function CustomersPage() {
   const [uploading, setUploading] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
+  const shown = cards.filter(c => matches(c, filter))
   const running = !!status?.running
   const bookRunning = running && status?.mode === 'book'
   const lastEventId = status?.last_event?.id
@@ -156,19 +169,27 @@ export default function CustomersPage() {
 
       <section>
         <div className="section-head" style={{ gap: 12 }}>
-          <span className="section-title">Customers ({cards.length}{cards.length === 300 ? '+' : ''})</span>
+          <span className="section-title">Customers ({shown.length}{cards.length === 300 ? '+' : ''})</span>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {FILTERS.map(([id, label]) => (
+              <button key={id} className={filter === id ? 'premium-btn btn-sm' : 'outline-btn btn-sm'} onClick={() => onFilter?.(id)}>
+                {label}{id !== 'all' ? ` (${cards.filter(c => matches(c, id)).length})` : ''}
+              </button>
+            ))}
+          </div>
           <div className="search-box" style={{ position: 'relative', flex: 1, maxWidth: 360, marginLeft: 'auto' }}>
             <Search size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
             <input className="input-field" placeholder="Name, mobile or policy number" value={query} onChange={e => setQuery(e.target.value)} />
           </div>
         </div>
-        {cards.length === 0 && (
+        {shown.length === 0 && (
           <div className="glass-card" style={{ padding: '1.25rem', color: 'var(--text-muted)' }}>
-            {query ? 'No customer matches that.' : 'The book is empty — use "Read from portal" above to fill it with the next 3 months of customers.'}
+            {query ? 'No customer matches that.' : cards.length ? 'Nobody in this group right now.'
+              : 'The book is empty — use "Read from portal" above to fill it with the next 3 months of customers.'}
           </div>
         )}
-        <div className="glass-card" style={{ padding: 0, overflow: 'hidden', display: cards.length ? 'block' : 'none' }}>
-          {cards.map(c => (
+        <div className="glass-card" style={{ padding: 0, overflow: 'hidden', display: shown.length ? 'block' : 'none' }}>
+          {shown.map(c => (
             <div key={c.key} style={{ borderBottom: '1px solid var(--border-color, rgba(255,255,255,0.06))' }}>
               <button onClick={() => openCard(c.key)}
                 style={{ all: 'unset', boxSizing: 'border-box', width: '100%', cursor: 'pointer', padding: '0.8rem 1.1rem',
