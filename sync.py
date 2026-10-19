@@ -238,10 +238,13 @@ def export(ws_dir: str, db_path: str, history_path: str, key: bytes, folder: str
     data.update(computer=computer_id(ws_dir), name=name, at=datetime.now().isoformat(timespec="seconds"))
     blob = _fernet(key).encrypt(gzip.compress(json.dumps(data).encode("utf-8")))
     target = os.path.join(folder, computer_id(ws_dir) + EXT)
-    tmp = target + ".part"
-    with open(tmp, "wb") as f:
+    # rewrite the same file in place: Google Drive then uploads it as a new version of the
+    # same item (a rename over it can look like delete + new file to Drive). A reader that
+    # catches it half-written just fails to decrypt and retries next round.
+    with open(target, "wb") as f:
         f.write(blob)
-    os.replace(tmp, target)
+        f.flush()
+        os.fsync(f.fileno())
     state["exported"] = digest
     return True
 

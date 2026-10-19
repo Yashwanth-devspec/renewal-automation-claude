@@ -92,7 +92,8 @@ export default function SyncCard() {
             {shownCode && <code style={{ fontSize: '1.1rem', letterSpacing: 2, userSelect: 'all' }}>{shownCode}</code>}
             {shownCode && <span className="desc" style={{ fontSize: '0.8rem' }}>Type this on the other computer.</span>}
           </div>
-          <div className="desc" style={{ fontSize: '0.8rem' }}>Syncs every 5 minutes, after every run, and right before every send.</div>
+          <div className="desc" style={{ fontSize: '0.8rem' }}>Syncs every 5 minutes, after every run, and right before every send.
+            <b> Google Drive must be running on every computer</b> (its icon in the menu bar / taskbar) — otherwise changes stay on this computer.</div>
         </div>
       ) : (
         <div style={{ display: 'grid', gap: 10 }}>
