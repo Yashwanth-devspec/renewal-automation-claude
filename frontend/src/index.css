@@ -543,6 +543,7 @@ textarea.input-field { font-family: inherit; line-height: 1.5; resize: vertical;
 .run-choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.7rem; margin-bottom: 1.1rem; }
 @media (max-width: 760px) { .run-choices { grid-template-columns: 1fr; } }
 .run-choice {
+  font-family: inherit;
   display: flex; align-items: center; gap: 0.8rem; text-align: left; cursor: pointer;
   padding: 0.95rem 1.1rem; border-radius: 10px; color: var(--text-main);
   background: #23252b; border: 2px solid var(--card-border); transition: all 0.15s;
@@ -557,13 +558,14 @@ textarea.input-field { font-family: inherit; line-height: 1.5; resize: vertical;
 .run-choice-notice svg { color: #a5b0ff; } .run-choice-reminder svg { color: #5ed48c; } .run-choice-grace svg { color: #fdba74; }
 .chip {
   background: #23252b; border: 1px solid var(--card-border); color: var(--text-main); border-radius: 999px;
-  padding: 0.4rem 0.85rem; font-size: 0.85rem; cursor: pointer;
+  padding: 0.4rem 0.85rem; font-size: 0.85rem; cursor: pointer; font-family: inherit;
 }
 .chip:hover { border-color: #5c5f68; }
 .chip.on { border-color: var(--accent-color); background: rgba(88, 101, 242, 0.2); }
 .chip-info { cursor: default; color: #fcd34d; border-color: rgba(252, 211, 77, 0.35); background: rgba(252, 211, 77, 0.08); }
 .run-note { color: var(--text-muted); font-size: 0.92rem; padding: 0.4rem 0 0.2rem; }
 .run-go {
+  font-family: inherit;
   margin-top: 1.1rem; width: 100%; display: flex; align-items: center; justify-content: center; gap: 0.6rem;
   padding: 1rem; border: none; border-radius: 10px; font-size: 1.08rem; font-weight: 600; color: #fff; cursor: pointer;
 }
