@@ -502,10 +502,10 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
             <div className="section-head"><span className="section-title">Coming up — from your customer book</span></div>
             <div className="stat-grid">
               {([
-                { label: 'Due this week', value: book.due_7_days, sub: 'not renewed yet', color: '#fcd34d', icon: <Clock size={16} />, f: 'week' },
-                { label: 'Due in 30 days', value: book.due_30_days, sub: 'not renewed yet', color: '#a5b0ff', icon: <CalendarRange size={16} />, f: 'month' },
-                { label: 'Lapsed', value: book.lapsed_30_days, sub: 'past due, no renewal seen', color: '#ff8a8d', icon: <AlertTriangle size={16} />, f: 'lapsed' },
-                { label: 'Renewed', value: book.renewed_30_days, sub: 'last 30 days', color: '#5ed48c', icon: <CheckCircle2 size={16} />, f: 'all' },
+                { label: 'Due this week', value: book.due_7_days, sub: 'policies, not renewed yet', color: '#fcd34d', icon: <Clock size={16} />, f: 'week' },
+                { label: 'Due in 30 days', value: book.due_30_days, sub: 'policies, not renewed yet', color: '#a5b0ff', icon: <CalendarRange size={16} />, f: 'month' },
+                { label: 'Lapsed', value: book.lapsed_30_days, sub: 'policies past due, no renewal seen', color: '#ff8a8d', icon: <AlertTriangle size={16} />, f: 'lapsed' },
+                { label: 'Renewed', value: book.renewed_30_days, sub: 'policies, last 30 days', color: '#5ed48c', icon: <CheckCircle2 size={16} />, f: 'all' },
               ] as const).map(t => (
                 <button key={t.label} className="glass-card stat-card compact" onClick={() => onOpenCustomers?.(t.f)}
                   style={{ textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit' }} title="Open in Customers">
