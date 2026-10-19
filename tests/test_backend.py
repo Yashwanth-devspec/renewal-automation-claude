@@ -275,6 +275,11 @@ class BackendRules(unittest.TestCase):
         self.assertEqual(r.status_code, 400, "not the birthday computer: nothing is sent")
         self.assertIn("one computer", r.json()["detail"])
 
+    def test_dashboard_page_is_never_served_stale_after_an_update(self):
+        r = TestClient(main.app).get("/")
+        self.assertEqual(r.headers.get("cache-control"), "no-cache")
+        self.assertEqual(self.dad.get("/api/status").headers.get("cache-control"), "no-store")
+
     def test_advisor_own_number_starts_unticked(self):
         self.cfg(ADVISOR_PHONE="9000000006")
         note, ticked = main.pending_note(main.get_workspace("dad"), {"mobile": "+91 90000 00006", "pdf_path": ""},

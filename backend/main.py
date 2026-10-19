@@ -746,8 +746,16 @@ async def security_headers(request: Request, call_next):
         response = await call_next(request)
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
-    if request.url.path.startswith("/api/"):
+    path = request.url.path
+    if path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"   # customer data never kept in a browser/proxy cache
+    elif path.startswith("/assets/"):
+        # file names carry a content hash: a new version has new names, so these can be kept
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    else:
+        # the page itself: always ask for the current one — after an update the browser must not
+        # keep showing the old dashboard from its cache
+        response.headers["Cache-Control"] = "no-cache"
     return response
 
 
