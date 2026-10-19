@@ -128,7 +128,7 @@ class TwoComputers(unittest.TestCase):
         other = tempfile.mkdtemp()
         with self.assertRaises(sync.SyncError) as e:
             sync.setup(other, self.drive, "a different secret", "x")
-        self.assertIn("different passphrase", str(e.exception))
+        self.assertIn("doesn't open with this passphrase", str(e.exception))
         blob = open(os.path.join(self.drive, sync.computer_id(self.dad.dir) + sync.EXT), "rb").read()
         self.assertNotIn(b"RAVI", blob)
         self.assertNotIn(b"9000000001", blob)

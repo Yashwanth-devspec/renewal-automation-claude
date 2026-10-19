@@ -164,7 +164,9 @@ def _decrypt(path: str, key: bytes) -> dict:
     try:
         data = json.loads(gzip.decompress(_fernet(key).decrypt(blob)))
     except InvalidToken:
-        raise SyncError("The other computer uses a different passphrase — type the same one on both")
+        raise SyncError("The other computer's file doesn't open with this passphrase. Check it's typed exactly the "
+                        "same (capitals, spaces) — or, if the passphrase was changed on the other computer a "
+                        "moment ago, Google Drive here may still have the old copy: wait a minute and try again.")
     except (OSError, ValueError):
         raise SyncError(f"{os.path.basename(path)} is damaged or still uploading — will retry")
     if data.get("format") != FORMAT:
