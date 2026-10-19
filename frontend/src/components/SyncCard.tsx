@@ -20,13 +20,15 @@ export default function SyncCard() {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState({ type: '', text: '' })
 
+  const show = (x: SyncInfo) => {
+    setInfo(x)
+    // sync off (first time, or just turned off): fill in the most likely Drive folder
+    if (!x.on) setFolder(f => f || (x.suggested.find(s => s.exists) || x.suggested[0])?.path || '')
+  }
   const load = (d?: SyncInfo) => {
-    if (d) { setInfo(d); return }
-    apiFetch('/api/sync').then(r => r.ok ? r.json() : null).then(x => {
-      if (!x) return
-      setInfo(x)
-      if (!x.on) setFolder(f => f || (x.suggested.find((s: { exists: boolean }) => s.exists) || x.suggested[0])?.path || '')
-    }).catch(() => { /* not the desktop install */ })
+    if (d) { show(d); return }
+    apiFetch('/api/sync').then(r => r.ok ? r.json() : null).then(x => { if (x) show(x) })
+      .catch(() => { /* not the desktop install */ })
   }
   useEffect(() => { load() }, [])
   if (!info) return null
