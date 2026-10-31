@@ -117,5 +117,54 @@ class SenderRules(unittest.TestCase):
         self.assertEqual(result["2222"]["notice_sent"], "No")
 
 
+
+class OpeningTheRightChat(unittest.TestCase):
+    """The previous customer's chat stays on screen for a moment after the click (slow laptops)."""
+    class Page:
+        def __init__(self):
+            self.clicks = 0
+        def wait_for_selector(self, *a, **k):
+            pass
+
+    class Row:
+        def __init__(self, page):
+            self.page = page
+        def click(self, **k):
+            self.page.clicks += 1
+
+    def setUp(self):
+        for name in ("_search_new_chat", "_opened_chat", "_reset_ui", "_send_pdf_with_caption", "CHAT_SWITCH_SECONDS"):
+            self.addCleanup(setattr, w, name, getattr(w, name))
+        self.page = self.Page()
+        w._search_new_chat = lambda page, phone: ("found", self.Row(page), "Ravi (STAR C)")
+        w._reset_ui = lambda page: None
+        w._send_pdf_with_caption = lambda page, pdf, msg: ("Sent", "")
+        w.CHAT_SWITCH_SECONDS = 1
+
+    def showing(self, *answers):
+        """_opened_chat answers in turn (None = the right chat), then keeps the last one."""
+        answers = list(answers)
+        w._opened_chat = lambda page, phone, title: answers.pop(0) if len(answers) > 1 else answers[0]
+
+    def test_waits_for_the_new_chat_to_replace_the_old_one(self):
+        self.showing("Previous Customer", "Previous Customer", None)
+        self.assertEqual(w._send_whatsapp_message(self.page, "919876543210", "hi", "x.pdf"), ("Sent", ""))
+        self.assertEqual(self.page.clicks, 1)
+
+    def test_searches_again_once_then_sends(self):
+        def opened(page, phone, title):
+            return None if page.clicks == 2 else "Previous Customer"
+        w._opened_chat = opened
+        self.assertEqual(w._send_whatsapp_message(self.page, "919876543210", "hi", "x.pdf"), ("Sent", ""))
+        self.assertEqual(self.page.clicks, 2)
+
+    def test_never_sends_into_the_wrong_chat(self):
+        self.showing("Previous Customer")
+        status, reason = w._send_whatsapp_message(self.page, "919876543210", "hi", "x.pdf")
+        self.assertEqual(status, "Failed")
+        self.assertIn("Previous Customer", reason)
+        self.assertEqual(self.page.clicks, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
