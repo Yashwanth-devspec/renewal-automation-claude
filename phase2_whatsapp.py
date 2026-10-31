@@ -91,6 +91,7 @@ except ImportError:
 
 SELF_CHECK_FAKE = "910000000000"   # can never be a real WhatsApp number
 MAX_FAILS_IN_A_ROW = 3              # then stop: WhatsApp has probably changed or logged out
+CHAT_SWITCH_SECONDS = 15            # wait this long for the clicked chat to replace the previous one
 
 # ── Mode: "notice" (PDF + caption) or "reminder" (text only, no attachment) ───
 RENEWAL_MODE  = os.environ.get("RENEWAL_MODE", "notice").strip().lower()
@@ -803,6 +804,22 @@ def _process_family(page, rows: list, part: int = 1, parts: int = 1, total: int 
 # WhatsApp send logic
 # ─────────────────────────────────────────────────────────────
 
+
+def _opened_chat(page, phone: str, title: str) -> Optional[str]:
+    """None when the open chat is `title` / `phone` — the search was by number, so it
+    must be that exact result, by WhatsApp's own name for it (never the portal's
+    spelling). Otherwise the name of the chat that IS showing."""
+    aria = _compose_label(page)
+    try:
+        header = page.locator(CHAT_TITLE).first.inner_text(timeout=2000).strip()
+    except Exception:
+        header = ""
+    if bool(title) and (title in aria or header == title) \
+            or phone[-10:] in re.sub(r"\D", "", aria + " " + header):
+        return None
+    return header or aria
+
+
 def _reset_ui(page):
     """Close a stuck document preview / dialog so the next customer starts clean."""
     try:
@@ -1040,37 +1057,41 @@ def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[st
     _reset_ui(page)
     log(f"  Searching for: +{phone}")
 
-    result, row, info = _search_new_chat(page, phone)
-    if result == "not_found":
-        page.locator(DRAWER_SEARCH).first.fill("")
-        return "Not on WhatsApp", ""
-    if result == "ambiguous":
-        page.locator(DRAWER_SEARCH).first.fill("")
-        return "Failed", info
+    for attempt in (1, 2):
+        result, row, info = _search_new_chat(page, phone)
+        if result == "not_found":
+            page.locator(DRAWER_SEARCH).first.fill("")
+            return "Not on WhatsApp", ""
+        if result == "ambiguous":
+            page.locator(DRAWER_SEARCH).first.fill("")
+            return "Failed", info
 
-    title = info   # WhatsApp's name for this number's search result (the saved name, or the number)
-    log(f"  Opening chat: {title}")
-    row.click(timeout=5000)
+        title = info   # WhatsApp's name for this number's search result (the saved name, or the number)
+        log(f"  Opening chat: {title}")
+        row.click(timeout=5000)
 
-    # Confirm the chat that opened is the one we clicked — the compose box is
-    # labelled "Type a message to <name>". This stops a message going into the
-    # previous customer's chat if the click didn't open the new one.
-    try:
-        page.wait_for_selector(COMPOSE_BOX, timeout=10000)
-        time.sleep(1)
-    except Exception:
-        return "Failed", "chat did not open"
-    # The search was by number; now make sure the chat that opened is that exact
-    # result — by WhatsApp's own name for it (never the portal's spelling).
-    aria = _compose_label(page)
-    try:
-        header = page.locator(CHAT_TITLE).first.inner_text(timeout=2000).strip()
-    except Exception:
-        header = ""
-    opened_ok = bool(title) and (title in aria or header == title) \
-        or phone[-10:] in re.sub(r"\D", "", aria + " " + header)
-    if not opened_ok:
-        return "Failed", f"opened chat '{header or aria}' is not the search result '{title}'"
+        # Confirm the chat that opened is the one we clicked — the compose box is
+        # labelled "Type a message to <name>". This stops a message going into the
+        # previous customer's chat if the click didn't open the new one.
+        try:
+            page.wait_for_selector(COMPOSE_BOX, timeout=10000)
+        except Exception:
+            return "Failed", "chat did not open"
+        # The previous customer's chat stays on screen until the new one has loaded —
+        # on a slow laptop that takes a few seconds, so wait for the switch.
+        deadline = time.time() + CHAT_SWITCH_SECONDS
+        while True:
+            shown = _opened_chat(page, phone, title)
+            if shown is None or time.time() > deadline:
+                break
+            time.sleep(0.5)
+        if shown is None:
+            break
+        if attempt == 1:
+            log(f"  ↻ '{shown}' is still showing — searching again")
+            _reset_ui(page)
+    else:
+        return "Failed", f"opened chat '{shown}' is not the search result '{title}'"
 
     if image_path:
         return _send_file_with_caption(page, image_path, message, photo=True)
