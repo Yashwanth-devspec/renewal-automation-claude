@@ -119,12 +119,30 @@ def _run_label(rows) -> str:
     return "Renewals"
 
 
+def _clean_str(val) -> str:
+    """Strip Excel formula wrapper (='...', ="..."), apostrophes, or quotes, keeping pure numbers/text."""
+    if val is None or pd.isna(val):
+        return ""
+    s = str(val).strip()
+    if s.startswith('="') and s.endswith('"'):
+        return s[2:-1].strip()
+    if s.startswith("='") and s.endswith("'"):
+        return s[2:-1].strip()
+    if s.startswith('"') and s.endswith('"'):
+        return s[1:-1].strip()
+    if s.startswith("'") and s.endswith("'"):
+        return s[1:-1].strip()
+    if s.startswith("'"):
+        return s[1:].strip()
+    return s
+
+
 def _read_rows():
     if not os.path.exists(CSV_PATH):
         return []
     try:
         with open(CSV_PATH, newline="", encoding="utf-8") as f:
-            return list(csv.DictReader(f))
+            return [{k: _clean_str(v) for k, v in r.items()} for r in csv.DictReader(f)]
     except Exception:
         return []
 
@@ -214,21 +232,23 @@ def _sent_history() -> dict:
         value = {}
         with open(HISTORY_PATH, newline="", encoding="utf-8") as f:
             for r in csv.DictReader(f):
-                value[(r["mode"], r["policy_no"], r["expiry_date"])] = r["sent_at"]
+                pno = _clean_str(r.get("policy_no", ""))
+                value[(r["mode"], pno, r["expiry_date"])] = r["sent_at"]
         _history_cache.update(version=version, value=value)
     return _history_cache["value"]
 
 
 def _pending_note(row: dict, mode: str):
     """(note shown in the review screen, ticked by default?) for one unsent customer."""
-    mobile = (row.get("mobile") or "").strip()
+    mobile = _clean_str(row.get("mobile", ""))
     pdf = (row.get("pdf_path") or "").strip()
     status = (row.get("send_status") or "").strip()
+    policy_no = _clean_str(row.get("policy_no", ""))
     if not mobile:
         return "No mobile number", False
     if mode == "notice" and not (pdf and os.path.exists(pdf)):
         return "No renewal PDF", False
-    sent_before = _sent_history().get((mode, row.get("policy_no", ""), row.get("expiry_date", "")))
+    sent_before = _sent_history().get((mode, policy_no, row.get("expiry_date", "")))
     if sent_before:
         what = "Reminder" if mode == "reminder" else "Notice"
         return f"{what} already sent {sent_before}", False
@@ -341,6 +361,18 @@ def _build_export_df():
             except Exception:
                 return str(val)
         export_df["sum_insured"] = export_df["sum_insured"].apply(format_sum)
+
+    # Protect 16-digit policy numbers and mobile numbers from Excel floating-point rounding
+    # Excel rounds numbers > 15 digits (IEEE 754); ="" forces Excel to display exact text
+    if "policy_no" in export_df.columns:
+        export_df["policy_no"] = export_df["policy_no"].apply(
+            lambda v: f'="{_clean_str(v)}"' if _clean_str(v) else ""
+        )
+    if "mobile" in export_df.columns:
+        export_df["mobile"] = export_df["mobile"].apply(
+            lambda v: f'="{_clean_str(v)}"' if _clean_str(v) else ""
+        )
+
     return export_df
 
 
@@ -543,12 +575,13 @@ def confirm_send(req: ConfirmSendRequest):
             for row in reader:
                 rows.append(row)
 
-        excluded_set = set(req.excluded)
+        excluded_set = {_clean_str(p) for p in req.excluded}
         confirmed_count = 0
         excluded_count  = 0
 
         for row in rows:
-            if row.get("policy_no", "") in excluded_set:
+            pno = _clean_str(row.get("policy_no", ""))
+            if pno in excluded_set or row.get("policy_no", "") in excluded_set:
                 row["send_whatsapp"] = "No"
                 excluded_count += 1
             else:
