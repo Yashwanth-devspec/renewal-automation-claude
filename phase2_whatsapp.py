@@ -61,6 +61,24 @@ import browser as chrome  # shared Chrome launcher (browser.py)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 
 
+def _clean_str(val) -> str:
+    """Strip Excel formula wrapper (='...', ="..."), apostrophes, or quotes, keeping pure numbers/text."""
+    if val is None or pd.isna(val):
+        return ""
+    s = str(val).strip()
+    if s.startswith('="') and s.endswith('"'):
+        return s[2:-1].strip()
+    if s.startswith("='") and s.endswith("'"):
+        return s[2:-1].strip()
+    if s.startswith('"') and s.endswith('"'):
+        return s[1:-1].strip()
+    if s.startswith("'") and s.endswith("'"):
+        return s[1:-1].strip()
+    if s.startswith("'"):
+        return s[1:].strip()
+    return s
+
+
 # Optional: define REMINDER_MESSAGE in config.py to customize.
 # Falls back to a sensible default if not present.
 try:
@@ -138,6 +156,10 @@ def run_whatsapp_sender() -> bool:
         log("✅ No customers in the CSV for this run — nothing to send.")
         return True
 
+    # Sanitize all string fields, unwrap Excel formulas like ="..."
+    for col in df.columns:
+        df[col] = df[col].apply(_clean_str)
+
     # Migrate legacy column name if present
     for old, new in LEGACY_COLUMN_MAP.items():
         if old in df.columns and new not in df.columns:
@@ -186,10 +208,10 @@ def run_whatsapp_sender() -> bool:
     # someone re-ticks the customer or two runs' date ranges overlap.
     history = _sent_history()
     already = [idx for idx, r in pending.iterrows()
-               if (RENEWAL_MODE, r["policy_no"], r["expiry_date"]) in history]
+               if (RENEWAL_MODE, _clean_str(r["policy_no"]), _clean_str(r["expiry_date"])) in history]
     for idx in already:
         r = df.loc[idx]
-        df.loc[idx, "send_status"] = f"Already sent {history[(RENEWAL_MODE, r['policy_no'], r['expiry_date'])]}"
+        df.loc[idx, "send_status"] = f"Already sent {history[(RENEWAL_MODE, _clean_str(r['policy_no']), _clean_str(r['expiry_date']))]}"
         df.loc[idx, TRACKING_COLUMN] = "Yes"
     if already:
         log(f"Skipping {len(already)} customer(s) who already got this {'reminder' if IS_REMINDER else 'notice'}.")
@@ -225,7 +247,10 @@ def run_whatsapp_sender() -> bool:
 
 def _save(df: pd.DataFrame):
     tmp = f"{CSV_PATH}.tmp"
-    df.to_csv(tmp, index=False)
+    clean_df = df.copy()
+    for col in clean_df.columns:
+        clean_df[col] = clean_df[col].fillna("").astype(str).apply(_clean_str)
+    clean_df.to_csv(tmp, index=False)
     os.replace(tmp, CSV_PATH)
 
 
@@ -449,8 +474,9 @@ def _display_phone(raw: str) -> str:
 def _indian_number(raw: str) -> str:
     """500000 → '5,00,000'; '' for missing / zero."""
     try:
-        n = int(float(str(raw).replace(",", "").replace("₹", "").strip()))
-    except ValueError:
+        f = float(str(raw).replace(",", "").replace("₹", "").strip())
+        n = int(f + 0.5) if f >= 0 else int(f - 0.5)
+    except (ValueError, TypeError):
         return ""
     if n <= 0:
         return ""
@@ -531,20 +557,23 @@ def _process_customer(page, row, mobile: str, pdf_path: str) -> Tuple[str, str]:
         phone = _normalise_phone(TEST_NUMBER)
 
     template = REMINDER_MESSAGE if IS_REMINDER else WHATSAPP_MESSAGE
-    sum_insured = _indian_number(row.get("sum_insured", ""))
-    product_type = row.get("product_type", "").strip()
-    # Unknown cover amount / plan — leave out that line instead of showing "₹" or "Plan:"
-    for field, value in (("sum_insured", sum_insured), ("product_type", product_type)):
+    policy_no = _clean_str(row["policy_no"])
+    premium_raw = _clean_str(row.get("premium", ""))
+    premium = _indian_number(premium_raw) or premium_raw.replace("₹", "").strip()
+    sum_insured = _indian_number(_clean_str(row.get("sum_insured", "")))
+    product_type = _clean_str(row.get("product_type", ""))
+    # Unknown cover amount / plan / premium — leave out that line instead of showing empty placeholders
+    for field, value in (("sum_insured", sum_insured), ("product_type", product_type), ("premium", premium)):
         if not value:
             template = "\n".join(l for l in template.split("\n") if "{" + field + "}" not in l)
     try:
         message = template.format(
-            name=_display_name(row["name"]),
-            policy_no=row["policy_no"],
-            expiry_date=row["expiry_date"],
-            due_in=_due_in(row["expiry_date"]),
-            due_date=_due_date(row["expiry_date"]),
-            premium=row.get("premium", "").strip(),
+            name=_display_name(_clean_str(row["name"])),
+            policy_no=policy_no,
+            expiry_date=_clean_str(row["expiry_date"]),
+            due_in=_due_in(_clean_str(row["expiry_date"])),
+            due_date=_due_date(_clean_str(row["expiry_date"])),
+            premium=premium,
             product_type=product_type,
             sum_insured=sum_insured,
             advisor_phone=_display_phone(ADVISOR_PHONE),
@@ -673,7 +702,10 @@ def _sent_history() -> dict:
     try:
         with open(HISTORY_PATH, newline="", encoding="utf-8") as f:
             for r in csv.DictReader(f):
-                out[(r["mode"], r["policy_no"], r["expiry_date"])] = r["sent_at"]
+                pol = _clean_str(r.get("policy_no", ""))
+                exp = _clean_str(r.get("expiry_date", ""))
+                mode = _clean_str(r.get("mode", ""))
+                out[(mode, pol, exp)] = _clean_str(r.get("sent_at", ""))
     except FileNotFoundError:
         pass
     return out
@@ -693,8 +725,14 @@ def _record_sent(row):
         w = csv.writer(f)
         if new_file:
             w.writerow(["sent_at", "mode", "policy_no", "expiry_date", "name", "mobile"])
-        w.writerow([datetime.now().strftime("%d-%m-%Y %H:%M"), RENEWAL_MODE,
-                    row["policy_no"], row["expiry_date"], row["name"], row["mobile"]])
+        w.writerow([
+            datetime.now().strftime("%d-%m-%Y %H:%M"),
+            RENEWAL_MODE,
+            _clean_str(row["policy_no"]),
+            _clean_str(row["expiry_date"]),
+            _clean_str(row["name"]),
+            _clean_str(row["mobile"]),
+        ])
 
 
 # WhatsApp Web sometimes opens an announcement over everything ("What's new on
@@ -896,7 +934,41 @@ def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]
     # The preview must show THIS customer's file before anything is sent.
     try:
         page.wait_for_selector(CAPTION_BOX, timeout=20000)
-        page.wait_for_selector(PREVIEW_DOC.format(file_name=file_name), timeout=10000)
+        preview_matched = False
+        clean_pol = re.sub(r"\D", "", file_name)
+        safe_name = file_name.replace("'", "\\'")
+
+        try:
+            page.wait_for_selector(PREVIEW_DOC.format(file_name=safe_name), timeout=5000)
+            preview_matched = True
+        except Exception:
+            pass
+
+        if not preview_matched and clean_pol:
+            try:
+                page.wait_for_selector(f"[aria-label*='{clean_pol}']", timeout=5000)
+                preview_matched = True
+            except Exception:
+                pass
+
+        if not preview_matched:
+            has_match = page.evaluate("""(name, pol) => {
+                const els = document.querySelectorAll("[aria-label*='Open document'], [data-testid='media-caption-input-container']");
+                for (const el of els) {
+                    const label = el.getAttribute("aria-label") || "";
+                    const text = el.innerText || "";
+                    if (label.includes(name) || text.includes(name) || (pol && (label.includes(pol) || text.includes(pol)))) {
+                        return true;
+                    }
+                }
+                return false;
+            }""", file_name, clean_pol)
+            if has_match:
+                preview_matched = True
+
+        if not preview_matched:
+            _reset_ui(page)
+            return "Failed", "document preview did not show the right PDF"
     except Exception:
         _reset_ui(page)
         return "Failed", "document preview did not show the right PDF"
