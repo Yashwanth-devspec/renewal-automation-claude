@@ -98,6 +98,140 @@ def _parse_sum_insured(raw: str) -> int:
 # Helpers
 # ─────────────────────────────────────────────────────────────
 
+def _clean_str(val) -> str:
+    """Strip Excel formula wrapper (='...', ="..."), apostrophes, or quotes, keeping pure numbers/text."""
+    if val is None or pd.isna(val):
+        return ""
+    s = str(val).strip()
+    if s.startswith('="') and s.endswith('"'):
+        return s[2:-1].strip()
+    if s.startswith("='") and s.endswith("'"):
+        return s[2:-1].strip()
+    if s.startswith('"') and s.endswith('"'):
+        return s[1:-1].strip()
+    if s.startswith("'") and s.endswith("'"):
+        return s[1:-1].strip()
+    if s.startswith("'"):
+        return s[1:].strip()
+    return s
+
+
+def _display_name(name: str) -> str:
+    """'VENKAT REDDY .' → 'Venkat Reddy' — clean up shouting/punctuation."""
+    name = re.sub(r"[\s\-–,.]+$", "", (name or "").strip())
+    return name.title() if name.isupper() else name
+
+
+def _indian_number(raw) -> str:
+    """500000 → '5,00,000'; '' for missing / zero."""
+    try:
+        f = float(str(raw).replace(",", "").replace("₹", "").strip())
+        n = int(f + 0.5) if f >= 0 else int(f - 0.5)
+    except (ValueError, TypeError):
+        return ""
+    if n <= 0:
+        return ""
+    s = str(n)
+    if len(s) <= 3:
+        return s
+    head, tail = s[:-3], s[-3:]
+    groups = []
+    while len(head) > 2:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    return ",".join([head] + groups + [tail]) if head else ",".join(groups + [tail])
+
+
+# Product name to short-form mapping (standardized Star Health insurance plans)
+PRODUCT_SHORT_FORMS = {
+    # User specified
+    "family health optima": "fho",
+    "health assure": "ha",
+    "super surplus": "ss",
+    "super star": "s.star",
+    "comprehensive": "comp",
+    "senior citizen red carpet": "SC",
+    "personal accidental care": "PA",
+    "family accidental care": "FPA",
+    # Additional Star Health products
+    "women care": "WC",
+    "mediclassic": "MC",
+    "young star": "YS",
+    "cardiac care": "CC",
+    "diabetes safe": "DS",
+    "cancer care": "Cancer",
+    "special care": "Special",
+    "health premier": "Premier",
+    "star premier": "Premier",
+    "hospital cash": "HC",
+    "arogya sanjeevani": "AS",
+    "micro insurance": "Micro",
+}
+
+
+def get_product_short_form(product_type: str) -> str:
+    """Convert a Star Health product name to its standard concise short-form."""
+    if not product_type:
+        return ""
+    p = str(product_type).lower().replace("&", "and").replace("-", " ").strip()
+
+    # Priority keyword matchers
+    if "family health optima" in p or "optima" in p:
+        return "fho"
+    if "assure" in p:
+        return "ha"
+    if "super surplus" in p or "surplus" in p:
+        return "ss"
+    if "super star" in p or "superstar" in p:
+        return "s.star"
+    if "comprehensive" in p:
+        return "comp"
+    if "red carpet" in p or "senior citizen" in p:
+        return "SC"
+    if "family accident" in p or "family accidental" in p or "fpa" in p:
+        return "FPA"
+    if "accident" in p or "accidental" in p or "pa" in p:
+        return "PA"
+    if "women care" in p or "womencare" in p:
+        return "WC"
+    if "mediclassic" in p:
+        return "MC"
+    if "young star" in p:
+        return "YS"
+    if "cardiac" in p:
+        return "CC"
+    if "diabetes" in p:
+        return "DS"
+    if "cancer" in p:
+        return "Cancer"
+    if "special care" in p:
+        return "Special"
+    if "premier" in p:
+        return "Premier"
+    if "hospital cash" in p:
+        return "HC"
+    if "arogya sanjeevani" in p:
+        return "AS"
+    if "micro" in p:
+        return "Micro"
+
+    # Token-based fallback
+    words = [w for w in p.split() if w not in ("insurance", "policy", "plan", "star", "health", "care")]
+    if words:
+        return "".join(w[0].upper() for w in words[:3])
+    return ""
+
+
+def generate_pdf_filename(name: str, product_type: str, policy_no: str) -> str:
+    """Generate customer notice PDF filename: <Customer Name> (<shortform>) <PolicyNo>.pdf"""
+    clean_name = sanitize_filename(_display_name(name))
+    clean_policy = _clean_str(policy_no)
+    short_form = get_product_short_form(product_type)
+    if short_form:
+        return f"{clean_name} ({short_form}) {clean_policy}.pdf"
+    return f"{clean_name} {clean_policy}.pdf"
+
+
 def sanitize_filename(text: str) -> str:
     """Remove characters unsafe for filenames."""
     return re.sub(r'[\\/*?:"<>|]', "_", text).strip()
@@ -150,10 +284,12 @@ def load_csv() -> pd.DataFrame:
         # Remove sum_insured_raw column if present
         if "sum_insured_raw" in df.columns:
             df = df.drop(columns=["sum_insured_raw"])
-        # Ensure all expected columns exist
+        # Ensure all expected columns exist and are sanitized
         for col in COLUMNS:
             if col not in df.columns:
                 df[col] = ""
+            else:
+                df[col] = df[col].apply(_clean_str)
         return df
     return pd.DataFrame(columns=COLUMNS)
 
@@ -161,7 +297,10 @@ def load_csv() -> pd.DataFrame:
 def save_csv_safe(df: pd.DataFrame, path: str):
     """Atomically write dataframe to CSV."""
     tmp_path = f"{path}.tmp"
-    df.to_csv(tmp_path, index=False)
+    clean_df = df.copy()
+    for col in clean_df.columns:
+        clean_df[col] = clean_df[col].apply(_clean_str)
+    clean_df.to_csv(tmp_path, index=False)
     safe_replace(tmp_path, path)
 
 
@@ -180,12 +319,14 @@ def save_csv(df: pd.DataFrame):
 
 def upsert_row(df: pd.DataFrame, row: dict) -> pd.DataFrame:
     """Add row or update existing by policy_no."""
-    mask = df["policy_no"] == row["policy_no"]
+    clean_pol = _clean_str(row.get("policy_no", ""))
+    mask = df["policy_no"].apply(_clean_str) == clean_pol
+    clean_row = {k: _clean_str(v) for k, v in row.items()}
     if mask.any():
-        for k, v in row.items():
+        for k, v in clean_row.items():
             df.loc[mask, k] = v
     else:
-        df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
+        df = pd.concat([df, pd.DataFrame([clean_row])], ignore_index=True)
     return df
 
 
@@ -633,9 +774,25 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
         const graceMatch = cardText.match(/{CARD_GRACE_LABEL}\\s*\\n?\\s*(\\d{{1,2}}[-/]\\d{{1,2}}[-/]\\d{{4}})/);
         const graceExpiry = graceMatch ? graceMatch[1] : '';
 
-        // Extract premium — capture digits+commas only, strip ₹ and paise
-        const premMatch = cardText.match(/{CARD_PREMIUM_LABEL}\\s*\\n?\\s*₹([\\d,]+)(?:\\.\\d+)?/);
-        const premium = premMatch ? premMatch[1] : '';
+        // Extract premium — multi-pattern robust match with commercial half-up rounding
+        let premium = '';
+        const premPatterns = [
+            /(?:Total\s+Renewal\s+Premium|Renewal\s+Premium|Total\s+Premium|Total\s+Amount)(?:\s*[:\-–])?\s*(?:₹|Rs\.?|INR)?\s*([0-9,]+(?:\.[0-9]{{1,2}})?)/i,
+            new RegExp(`{CARD_PREMIUM_LABEL}\\s*\\n?\\s*(?:₹|Rs\\.?|INR)?\\s*([0-9,]+(?:\\.[0-9]{{1,2}})?)`, 'i'),
+            /(?:₹|Rs\.?)\s*([0-9,]+(?:\.[0-9]{{1,2}})?)/i
+        ];
+        for (const rx of premPatterns) {{
+            const m = cardText.match(rx);
+            if (m && m[1]) {{
+                const rawNum = m[1].replace(/,/g, '').trim();
+                const val = parseFloat(rawNum);
+                if (!isNaN(val) && val > 0) {{
+                    const rounded = Math.round(val);
+                    premium = rounded.toLocaleString('en-IN');
+                    break;
+                }}
+            }}
+        }}
 
         // Extract sum insured
         let sumInsuredRaw = '';
@@ -1285,24 +1442,127 @@ def _extract_dob_from_pdf(pdf_path: str) -> str:
 
 
 # ─────────────────────────────────────────────────────────────
+def _extract_pdf_ground_truth(pdf_path: str) -> dict:
+    """
+    Extracts authoritative ground truth from the official downloaded renewal notice PDF:
+      - policy_no: official policy number (12-20 digits)
+      - premium: exact renewal premium including taxes (with Indian comma formatting, e.g. '21,536')
+      - product_type: exact policy plan name as printed by Star Health
+      - dob: Adult 1 DOB (DD/MM/YYYY)
+    """
+    out = {
+        "policy_no": "",
+        "premium": "",
+        "product_type": "",
+        "dob": ""
+    }
+    if not pdf_path or not os.path.exists(pdf_path):
+        return out
+
+    try:
+        import pypdf
+        reader = pypdf.PdfReader(pdf_path)
+        text = "\n".join([p.extract_text() or "" for p in reader.pages])
+
+        # 1. Authoritative Policy Number
+        m_pol = re.search(r"Policy\s+No\s*[:\-–]?\s*(\d{12,20})", text, re.IGNORECASE)
+        if m_pol:
+            out["policy_no"] = m_pol.group(1).strip()
+
+        # 2. Authoritative Product / Plan Name
+        m_prod = re.search(r"Product\s+Name\s*[:\-–]?\s*([^\n\r]+?)(?:\s+Policy|\s+UIN|\s+Period|\n|$)", text, re.IGNORECASE)
+        if m_prod:
+            out["product_type"] = m_prod.group(1).strip()
+        else:
+            m_plan = re.search(r"Plan\s+Name\s*[:\-–]?\s*([^\n\r]+)", text, re.IGNORECASE)
+            if m_plan:
+                out["product_type"] = m_plan.group(1).strip()
+
+        # 3. Authoritative Total Renewal Premium (including GST / taxes)
+        prem_patterns = [
+            re.compile(r"The\s+renewal\s+premium,\s+including\s+applicable\s+taxes,\s+works\s+out\s+to\s+Rs\.?\s*([0-9,]+(?:\.[0-9]{1,2})?)", re.IGNORECASE),
+            re.compile(r"Total\s+Renewal\s+Premium\s+for\s+1\s+year[^\n\r0-9]*([0-9,]+(?:\.[0-9]{1,2})?)", re.IGNORECASE),
+            re.compile(r"Total\s+Renewal\s+Premium[^\n\r0-9]*([0-9,]+(?:\.[0-9]{1,2})?)", re.IGNORECASE),
+            re.compile(r"Gross\s+Renewal\s+Premium[^\n\r0-9]*([0-9,]+(?:\.[0-9]{1,2})?)", re.IGNORECASE),
+        ]
+        for rx in prem_patterns:
+            m = rx.search(text)
+            if m:
+                raw = m.group(1).replace(",", "").strip()
+                try:
+                    f = float(raw)
+                    val = int(f + 0.5) if f >= 0 else int(f - 0.5)
+                    if val > 0:
+                        out["premium"] = _indian_number(val)
+                        break
+                except ValueError:
+                    pass
+
+        # 4. Adult 1 DOB
+        out["dob"] = _extract_dob_from_pdf(pdf_path)
+
+    except Exception as e:
+        log(f"  ⚠️  Could not extract ground truth from PDF {pdf_path}: {e}")
+
+    return out
+
+
+# ─────────────────────────────────────────────────────────────
 # PDF download
 # ─────────────────────────────────────────────────────────────
 
 def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     """
     Click ••• menu → 'Download Renewal Notice' for this customer.
-    Saves as: CustomerName_PolicyNo.pdf in downloads/
+    Saves as: <Customer Name> (<shortform>) <PolicyNo>.pdf in downloads/<Month Year>/
+    Also extracts and verifies ground truth (policy_no, premium, product_type, dob) from the PDF.
     """
-    policy_no   = customer["policy_no"]
-    name        = sanitize_filename(customer.get("name", "Unknown"))
-    target_name = f"{name}_{policy_no}.pdf"
-    final_path  = os.path.join(get_monthly_downloads_dir(customer.get("expiry_date", "")), target_name)
+    policy_no    = _clean_str(customer["policy_no"])
+    name         = sanitize_filename(_display_name(customer.get("name", "Unknown")))
+    product_type = customer.get("product_type", "").strip()
+    target_name  = generate_pdf_filename(name, product_type, policy_no)
+    month_dir    = get_monthly_downloads_dir(customer.get("expiry_date", ""))
+    final_path   = os.path.join(month_dir, target_name)
 
     # A fresh notice every run — Star Health may reissue it (e.g. a changed premium).
     # Reused only when it was already downloaded today (e.g. a run restarted after Stop).
     if os.path.exists(final_path) and datetime.fromtimestamp(os.path.getmtime(final_path)).date() == datetime.now().date():
-        log("  ⏭  PDF already downloaded today, reusing it.")
+        log("  ⏭  PDF already downloaded today, verifying and reusing it.")
+        gt = _extract_pdf_ground_truth(final_path)
+        if gt["premium"]:
+            customer["premium"] = gt["premium"]
+        if gt["policy_no"]:
+            customer["policy_no"] = gt["policy_no"]
+        if gt["product_type"] and not customer.get("product_type"):
+            customer["product_type"] = gt["product_type"]
+        if gt["dob"]:
+            customer["dob"] = gt["dob"]
         return final_path
+
+    # Check if a PDF for this policy was already downloaded today under an older naming format
+    import glob
+    for existing_file in glob.glob(os.path.join(month_dir, f"*{policy_no}*.pdf")):
+        if datetime.fromtimestamp(os.path.getmtime(existing_file)).date() == datetime.now().date():
+            gt = _extract_pdf_ground_truth(existing_file)
+            if gt["premium"]:
+                customer["premium"] = gt["premium"]
+            if gt["policy_no"]:
+                customer["policy_no"] = gt["policy_no"]
+            if gt["product_type"]:
+                customer["product_type"] = gt["product_type"]
+            if gt["dob"]:
+                customer["dob"] = gt["dob"]
+            better_name = generate_pdf_filename(name, customer.get("product_type", ""), customer["policy_no"])
+            better_path = os.path.join(month_dir, better_name)
+            if existing_file != better_path:
+                try:
+                    safe_replace(existing_file, better_path)
+                    log(f"  🔄 Renamed existing PDF from today → {better_name}")
+                    return better_path
+                except Exception:
+                    return existing_file
+            return existing_file
+
     target_path = final_path + ".download"   # the old notice is replaced only by a valid new PDF
 
     # Only click the 3-dots menu if the Download button isn't already visible
@@ -1311,8 +1571,6 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     if not download_btn.is_visible():
         if not _click_three_dot_menu(page, policy_no):
             raise RuntimeError(f"Could not open ••• menu for {policy_no}")
-
-    # Screenshot to see what's in the menu
 
     # Click the download option
     try:
@@ -1344,28 +1602,22 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
 
         if header != b'%PDF':
             log(f"  ⚠️  Downloaded file is not a pure PDF! Header: {header}")
-            # The server returned a multipart/form-data response. We must extract the PDF bytes.
             with open(target_path, 'rb') as f:
                 content = f.read()
 
-            # Find where the actual PDF starts and ends
             pdf_start = content.find(b'%PDF-')
             if pdf_start == -1:
                 log("  ❌ FATAL: Could not find PDF magic bytes in the file!")
                 log(f"  First 100 bytes: {content[:100]}")
                 raise RuntimeError("Downloaded file does not contain a PDF")
 
-            # Often PDFs end with %%EOF
             pdf_end = content.rfind(b'%%EOF')
             if pdf_end != -1:
                 pdf_bytes = content[pdf_start:pdf_end + 5]
             else:
-                # If %%EOF is missing, just strip the multipart boundary at the end if possible,
-                # or just use everything from %PDF- onwards (which might have trailing boundary junk but often works)
                 log("  ⚠️  Could not find %%EOF, extracting to end of file.")
                 pdf_bytes = content[pdf_start:]
 
-            # Overwrite with pure PDF bytes
             with open(target_path, 'wb') as f:
                 f.write(pdf_bytes)
 
@@ -1373,7 +1625,27 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
         else:
             log("  ✅ SUCCESS: Valid PDF downloaded.")
 
+        # Extract authoritative ground truth from the valid PDF
+        gt = _extract_pdf_ground_truth(target_path)
+        if gt["premium"]:
+            card_prem = customer.get("premium", "")
+            if card_prem and card_prem != gt["premium"]:
+                log(f"  📄 Verified Premium from official PDF: ₹{gt['premium']} (card was ₹{card_prem})")
+            customer["premium"] = gt["premium"]
+        if gt["policy_no"]:
+            customer["policy_no"] = gt["policy_no"]
+        if gt["product_type"]:
+            if not customer.get("product_type") or len(gt["product_type"]) > len(customer.get("product_type", "")):
+                customer["product_type"] = gt["product_type"]
+            better_name = generate_pdf_filename(name, customer["product_type"], customer["policy_no"])
+            if better_name != target_name:
+                target_name = better_name
+                final_path = os.path.join(month_dir, target_name)
+        if gt["dob"]:
+            customer["dob"] = gt["dob"]
+
         safe_replace(target_path, final_path)
+        log(f"  📄 Verified PDF: {target_name} | Plan: {customer.get('product_type', '')} | Prem: ₹{customer.get('premium', '')}")
         return final_path
     except Exception as e:
         log(f"  ⚠️  Download failed: {e}")

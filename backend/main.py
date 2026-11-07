@@ -483,10 +483,28 @@ def _run_label(rows) -> str:
     return "Renewals"
 
 
+def _clean_str(val) -> str:
+    """Strip Excel formula wrapper (='...', ="..."), apostrophes, or quotes, keeping pure numbers/text."""
+    if val is None or pd.isna(val):
+        return ""
+    s = str(val).strip()
+    if s.startswith('="') and s.endswith('"'):
+        return s[2:-1].strip()
+    if s.startswith("='") and s.endswith("'"):
+        return s[2:-1].strip()
+    if s.startswith('"') and s.endswith('"'):
+        return s[1:-1].strip()
+    if s.startswith("'") and s.endswith("'"):
+        return s[1:-1].strip()
+    if s.startswith("'"):
+        return s[1:].strip()
+    return s
+
+
 def read_rows(ws: Workspace) -> list:
     try:
         with open(ws.csv, newline="", encoding="utf-8") as f:
-            return list(csv.DictReader(f))
+            return [{k: _clean_str(v) for k, v in r.items()} for r in csv.DictReader(f)]
     except Exception:
         return []
 
@@ -526,7 +544,7 @@ def sent_history(ws: Workspace) -> dict:
         try:
             with open(ws.history, newline="", encoding="utf-8") as f:
                 for r in csv.DictReader(f):
-                    value[(r["mode"], r["policy_no"], r["expiry_date"])] = r["sent_at"]
+                    value[(r["mode"], _clean_str(r.get("policy_no", "")), r["expiry_date"])] = r["sent_at"]
         except FileNotFoundError:
             pass
         return value
@@ -989,7 +1007,7 @@ def pending_note(ws: Workspace, row: dict, mode: str):
         return "This is your own number — the portal has no customer number", False
     if mode == "notice" and not (pdf and os.path.exists(pdf)):
         return "No renewal PDF", False
-    sent_before = sent_history(ws).get((mode, row.get("policy_no", ""), row.get("expiry_date", "")))
+    sent_before = sent_history(ws).get((mode, _clean_str(row.get("policy_no", "")), row.get("expiry_date", "")))
     if sent_before:
         return f"{'Reminder' if mode == 'reminder' else 'Notice'} already sent {sent_before}", False
     if (row.get("send_whatsapp") or "").strip().lower() == "no":
@@ -1096,6 +1114,15 @@ def build_export_df(ws: Workspace):
     out = df[cols].copy()
     if "sum_insured" in out.columns:
         out["sum_insured"] = out["sum_insured"].apply(_indian)
+    # Protect 16-digit policy numbers and mobile numbers from Excel floating-point rounding
+    if "policy_no" in out.columns:
+        out["policy_no"] = out["policy_no"].apply(
+            lambda v: f'="{_clean_str(v)}"' if _clean_str(v) else ""
+        )
+    if "mobile" in out.columns:
+        out["mobile"] = out["mobile"].apply(
+            lambda v: f'="{_clean_str(v)}"' if _clean_str(v) else ""
+        )
     return out
 
 
@@ -1409,9 +1436,10 @@ def confirm_send(req: ConfirmSendRequest, ws: Workspace = Depends(workspace_for)
             rows = list(reader)
         if "send_whatsapp" not in fieldnames:
             fieldnames.append("send_whatsapp")
-        excluded = set(req.excluded)
+        excluded = {_clean_str(p) for p in req.excluded}
         for row in rows:
-            row["send_whatsapp"] = "No" if row.get("policy_no", "") in excluded else "Yes"
+            pno = _clean_str(row.get("policy_no", ""))
+            row["send_whatsapp"] = "No" if (pno in excluded or row.get("policy_no", "") in excluded) else "Yes"
         tmp = ws.csv + ".tmp"
         with open(tmp, "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
