@@ -381,7 +381,22 @@ def run_scraper() -> bool:
 
     # Even if there was an error mid-way, if we managed to save some rows to the
     # CSV then Phase 2 can still run and send to whoever was scraped.
-    csv_has_data = len(load_csv()) > 0
+    final_df = load_csv()
+    csv_has_data = len(final_df) > 0
+    if csv_has_data and not SKIP_DOWNLOAD:
+        try:
+            from bundle_utils import generate_print_bundle, get_bundle_filename
+            rows = final_df.to_dict(orient="records")
+            sample_exp = rows[0].get("expiry_date", "") if rows else ""
+            month_dir = get_monthly_downloads_dir(sample_exp)
+            bundle_filename = get_bundle_filename(rows)
+            bundle_path = os.path.join(month_dir, bundle_filename)
+            _, bundle_count, _ = generate_print_bundle(rows=rows, output_path=bundle_path, base_dir=BASE_DIR)
+            if bundle_count > 0:
+                log(f"🖨️  Generated Print Bundle (Page 1 of {bundle_count} notices): {bundle_filename}")
+        except Exception as be:
+            log(f"⚠️  Could not generate print bundle: {be}")
+
     return success or csv_has_data
 
 

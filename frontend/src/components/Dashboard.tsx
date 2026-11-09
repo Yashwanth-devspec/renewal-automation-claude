@@ -2,13 +2,13 @@ import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
 import {
   Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
-  CalendarRange, FileDown, XCircle, Monitor, MessageCircle, ShieldCheck, Settings,
+  CalendarRange, FileDown, XCircle, Monitor, MessageCircle, ShieldCheck, Settings, Printer,
 } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
 import ConfirmClearModal from './ConfirmClearModal'
 import RemoteScreen from './RemoteScreen'
-import { apiFetch, downloadCsv, downloadPdfs, downloadSnapshot } from '../utils/api'
+import { apiFetch, downloadCsv, downloadPdfs, downloadSnapshot, downloadPrintBundle } from '../utils/api'
 import { useBackend, type Mode, type LastEvent, type ScreenName, type ConnectionState, type Health } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 
@@ -126,6 +126,7 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
   }
 
   const download = () => { downloadCsv().catch(e => setActionError(e.message)) }
+  const bundle = () => { downloadPrintBundle().catch(e => setActionError(e.message)) }
   const pdfs = () => { downloadPdfs().catch(e => setActionError(e.message)) }
   const checkNow = async () => {
     setActionError('')
@@ -334,7 +335,10 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
             <div className="detail">{describeScrapedAt(ev.at).label}</div>
           </div>
           {(csv?.total ?? 0) > 0 && (
-            <button className="outline-btn btn-sm" onClick={download}><Download size={15} /> Download CSV</button>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <button className="outline-btn btn-sm" onClick={bundle}><Printer size={15} /> Print Bundle</button>
+              <button className="outline-btn btn-sm" onClick={download}><Download size={15} /> Download CSV</button>
+            </div>
           )}
         </div>
       )
@@ -463,6 +467,7 @@ export default function Dashboard({ onOpenSettings }: { onOpenSettings: () => vo
             </div>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
               <button className="outline-btn btn-sm" onClick={pdfs} disabled={!csv?.total}><FileDown size={15} /> PDFs (zip)</button>
+              <button className="outline-btn btn-sm" onClick={bundle} disabled={!csv?.total}><Printer size={15} /> Print Bundle</button>
               <button className="outline-btn btn-sm" onClick={download} disabled={!csv?.total}>
                 <Download size={15} /> Download CSV
               </button>
