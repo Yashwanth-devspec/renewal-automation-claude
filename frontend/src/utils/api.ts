@@ -70,6 +70,13 @@ async function downloadFrom(path: string, fallbackName: string, emptyMessage: st
 export const downloadCsv = () =>
   downloadFrom('/api/renewals/export', 'renewals.csv', 'No renewals data to download')
 
+/**
+ * Download the consolidated Print-Ready Bundle PDF containing Page 1 of every
+ * customer's renewal notice, sorted chronologically date-wise.
+ */
+export const downloadPrintBundle = () =>
+  downloadFrom('/api/renewals/print-bundle?download=true', 'Print_Notices_Bundle.pdf', 'No renewal notice PDFs available to bundle')
+
 /** Download all renewal notice PDFs of the current list as one zip. */
 export const downloadPdfs = () =>
   downloadFrom('/api/renewals/pdfs', 'Renewal_PDFs.zip', 'No renewal PDFs in the current list')

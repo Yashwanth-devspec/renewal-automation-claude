@@ -47,6 +47,7 @@ import birthday_card               # noqa: E402  birthday wishes: card designs a
 import sync                        # noqa: E402  one customer register on every computer (Google Drive)
 import updater                     # noqa: E402  automatic updates of the desktop install
 from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
+from bundle_utils import generate_print_bundle, get_bundle_filename
 
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
@@ -83,7 +84,7 @@ if not auth.COOKIE_SECURE and not LAPTOP_MODE:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Content-Disposition"],  # lets the UI read the download file name
+        expose_headers=["Content-Disposition", "X-Bundle-Page-Count"],  # lets the UI read the download file name and count
     )
 
 
@@ -1149,6 +1150,37 @@ def download_pdfs(ws: Workspace = Depends(workspace_for)):
             z.write(p, arcname=os.path.join(os.path.basename(os.path.dirname(p)), os.path.basename(p)))
     return Response(buf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="Renewal_PDFs_{datetime.now():%Y-%m-%d}.zip"'})
+
+
+@app.get("/api/renewals/print-bundle")
+def get_print_bundle(download: bool = False, ws: Workspace = Depends(workspace_for)):
+    """
+    Generate and stream a consolidated PDF containing ONLY the first page (Page 1)
+    of every renewal notice in renewals.csv, ordered chronologically date-wise.
+    Enables printing all notices on single sheets with one Ctrl+P command.
+    """
+    rows = read_rows(ws)
+    if not rows:
+        raise HTTPException(status_code=404, detail="No renewals data found")
+
+    pdf_bytes, count, included = generate_print_bundle(rows=rows, base_dir=ws.dir)
+    if count == 0:
+        raise HTTPException(
+            status_code=404,
+            detail="No renewal notice PDFs found to bundle. Run Phase 1 to download notices first."
+        )
+
+    filename = get_bundle_filename(included)
+    disposition = "attachment" if download else "inline"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{filename}"',
+            "X-Bundle-Page-Count": str(count),
+        }
+    )
+
 
 
 @app.get("/api/config")

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
-import { FileDown, FileSpreadsheet, Search } from 'lucide-react'
-import { apiFetch, downloadCsv, downloadPdfs } from '../utils/api'
+import { FileDown, FileSpreadsheet, Search, Printer } from 'lucide-react'
+import { apiFetch, downloadCsv, downloadPdfs, downloadPrintBundle } from '../utils/api'
 import { useBackend } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 
@@ -60,6 +60,7 @@ export default function DataTable() {
             <input className="input-field" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search name, policy or mobile" />
           </div>
           <button className="outline-btn btn-sm" onClick={download(downloadPdfs)} disabled={!rows.length}><FileDown size={16} /> PDFs (zip)</button>
+          <button className="outline-btn btn-sm" onClick={download(downloadPrintBundle)} disabled={!rows.length}><Printer size={16} /> Print Bundle</button>
           <button className="outline-btn btn-sm" onClick={download(downloadCsv)} disabled={!rows.length}><FileSpreadsheet size={16} /> Download CSV</button>
         </div>
       </div>
