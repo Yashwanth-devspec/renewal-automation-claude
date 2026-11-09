@@ -31,3 +31,28 @@ export async function downloadCsv(): Promise<void> {
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+
+/**
+ * Download the consolidated Print-Ready Bundle PDF containing Page 1 of every
+ * customer's renewal notice, sorted chronologically date-wise.
+ */
+export async function downloadPrintBundle(): Promise<void> {
+  const res = await apiFetch('/api/renewals/print-bundle?download=true')
+  if (!res.ok) {
+    let msg = 'Failed to generate print bundle'
+    try {
+      const err = await res.json()
+      if (err.detail) msg = err.detail
+    } catch {}
+    throw new Error(msg)
+  }
+  const disposition = res.headers.get('Content-Disposition') || ''
+  const name = disposition.match(/filename="?([^";]+)"?/)?.[1] || 'Print_Notices_Bundle.pdf'
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+

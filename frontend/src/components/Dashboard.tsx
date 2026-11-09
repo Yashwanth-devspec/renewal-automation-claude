@@ -2,12 +2,12 @@ import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
 import {
   Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
-  CalendarRange, FolderOpen, XCircle,
+  CalendarRange, FolderOpen, XCircle, Printer,
 } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
 import ConfirmClearModal from './ConfirmClearModal'
-import { apiFetch, downloadCsv } from '../utils/api'
+import { apiFetch, downloadCsv, downloadPrintBundle } from '../utils/api'
 import { useBackend, type Mode, type LastEvent } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 
@@ -120,6 +120,7 @@ export default function Dashboard() {
   }
 
   const download = () => { downloadCsv().catch(e => setActionError(e.message)) }
+  const downloadBundle = () => { downloadPrintBundle().catch(e => setActionError(e.message)) }
   const openPdfs = () => { apiFetch('/api/open-downloads', { method: 'POST' }).catch(() => {}) }
 
   // ── What's happening now / what to do next ───────────────────
@@ -228,7 +229,10 @@ export default function Dashboard() {
             <div className="detail">{describeScrapedAt(ev.at).label}</div>
           </div>
           {(csv?.total ?? 0) > 0 && (
-            <button className="outline-btn btn-sm" onClick={download}><Download size={15} /> Download CSV</button>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <button className="outline-btn btn-sm" onClick={downloadBundle}><Printer size={15} /> Print Bundle</button>
+              <button className="outline-btn btn-sm" onClick={download}><Download size={15} /> Download CSV</button>
+            </div>
           )}
         </div>
       )
@@ -292,6 +296,9 @@ export default function Dashboard() {
             </div>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
               <button className="outline-btn btn-sm" onClick={openPdfs}><FolderOpen size={15} /> PDFs folder</button>
+              <button className="outline-btn btn-sm" onClick={downloadBundle} disabled={!csv?.total}>
+                <Printer size={15} /> Print Bundle
+              </button>
               <button className="outline-btn btn-sm" onClick={download} disabled={!csv?.total}>
                 <Download size={15} /> Download CSV
               </button>

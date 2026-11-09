@@ -17,6 +17,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 # Setup paths
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+from bundle_utils import generate_print_bundle, get_bundle_filename
+
 CSV_PATH = os.path.join(BASE_DIR, "renewals.csv")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.py")
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
@@ -34,7 +38,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition"],  # lets the UI read the download file name
+    expose_headers=["Content-Disposition", "X-Bundle-Page-Count"],  # lets the UI read the download file name and count
 )
 
 # ── Global state — the backend is the single source of truth for the UI ──────
@@ -390,6 +394,37 @@ def export_renewals_clean():
             "Content-Disposition": f'attachment; filename="{_run_label(_read_rows())}_{datetime.now().strftime("%Y-%m-%d")}.csv"'
         }
     )
+
+
+@app.get("/api/renewals/print-bundle")
+def get_print_bundle(download: bool = False):
+    """
+    Generate and stream a consolidated PDF containing ONLY the first page (Page 1)
+    of every renewal notice in renewals.csv, ordered chronologically date-wise.
+    Enables printing all notices on single sheets with one Ctrl+P command.
+    """
+    rows = _read_rows()
+    if not rows:
+        raise HTTPException(status_code=404, detail="No renewals data found in renewals.csv")
+
+    pdf_bytes, count, included = generate_print_bundle(rows=rows, base_dir=BASE_DIR)
+    if count == 0:
+        raise HTTPException(
+            status_code=404,
+            detail="No renewal notice PDFs found to bundle. Run Phase 1 to download notices first."
+        )
+
+    filename = get_bundle_filename(included)
+    disposition = "attachment" if download else "inline"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{filename}"',
+            "X-Bundle-Page-Count": str(count),
+        }
+    )
+
 
 
 _cfg_cache = {"key": None, "mod": None}

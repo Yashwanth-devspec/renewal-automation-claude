@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
-import { RefreshCw, FolderOpen, FileSpreadsheet } from 'lucide-react'
-import { apiFetch, downloadCsv } from '../utils/api'
+import { RefreshCw, FolderOpen, FileSpreadsheet, Printer } from 'lucide-react'
+import { apiFetch, downloadCsv, downloadPrintBundle } from '../utils/api'
 import { useBackend } from '../utils/backendState'
 
 export default function DataTable() {
@@ -31,6 +31,13 @@ export default function DataTable() {
       console.error('Export failed:', e)
     }
   }
+  const handlePrintBundle = async () => {
+    try {
+      await downloadPrintBundle()
+    } catch (e) {
+      console.error('Print bundle failed:', e)
+    }
+  }
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
@@ -41,6 +48,9 @@ export default function DataTable() {
         <div style={{ display: 'flex', gap: '1rem' }}>
           <button className="outline-btn" onClick={handleOpenDownloads} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
             <FolderOpen size={16} /> Open PDFs
+          </button>
+          <button className="outline-btn" onClick={handlePrintBundle} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
+            <Printer size={16} /> Print Bundle
           </button>
           <button className="outline-btn" onClick={handleExportCSV} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
             <FileSpreadsheet size={16} /> Open CSV
