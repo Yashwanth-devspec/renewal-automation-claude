@@ -197,3 +197,4 @@ def generate_print_bundle(
         os.replace(tmp_output, output_path)
 
     return pdf_bytes, len(writer.pages), included_rows
+
