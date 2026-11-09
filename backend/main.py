@@ -20,6 +20,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 from bundle_utils import generate_print_bundle, get_bundle_filename
+from portfolio_generator import generate_portfolio_html
 
 CSV_PATH = os.path.join(BASE_DIR, "renewals.csv")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.py")
@@ -423,6 +424,33 @@ def get_print_bundle(download: bool = False):
             "Content-Disposition": f'{disposition}; filename="{filename}"',
             "X-Bundle-Page-Count": str(count),
         }
+    )
+
+
+class PortfolioRequest(BaseModel):
+    policy_nos: List[str]
+    title: str
+
+
+@app.post("/api/renewals/generate-portfolio")
+def generate_portfolio(req: PortfolioRequest):
+    """Generate a standalone HTML portfolio for selected policy numbers."""
+    rows = _read_rows()
+    selected = [r for r in rows if str(r.get("policy_no", "")).strip() in req.policy_nos]
+    if not selected:
+        raise HTTPException(status_code=404, detail="No matching policies found")
+    if not req.title.strip():
+        raise HTTPException(status_code=400, detail="Title cannot be empty")
+    cfg = _load_config()
+    adv_phone = getattr(cfg, "ADVISOR_PHONE", "").strip() or "9876543210"
+    html_content = generate_portfolio_html(selected, req.title.strip(), advisor_phone=adv_phone)
+    today = datetime.now().strftime("%Y-%m-%d")
+    safe_title = re.sub(r'[^\w\s-]', '', req.title)[:40].strip().replace(' ', '_')
+    filename = f"Portfolio_{safe_title}_{today}.html"
+    return Response(
+        content=html_content.encode("utf-8"),
+        media_type="text/html",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )
 
 
