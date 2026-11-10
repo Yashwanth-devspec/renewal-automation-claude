@@ -88,3 +88,30 @@ export const downloadSnapshot = (name: string, advisor?: string) =>
 /** An encrypted backup (admin) — opens only with the private backup key, kept off the server. */
 export const downloadBackup = (name: string) =>
   downloadFrom(`/api/admin/backups/${encodeURIComponent(name)}`, name, 'That backup is no longer available')
+
+
+/**
+ * Generate and download a family portfolio HTML for selected policy numbers.
+ */
+export async function generatePortfolio(policyNos: string[], title: string): Promise<void> {
+  const res = await apiFetch('/api/renewals/generate-portfolio', {
+    method: 'POST',
+    body: JSON.stringify({ policy_nos: policyNos, title }),
+  })
+  if (!res.ok) {
+    let msg = 'Failed to generate portfolio'
+    try {
+      const err = await res.json()
+      if (err.detail) msg = err.detail
+    } catch {}
+    throw new Error(msg)
+  }
+  const disposition = res.headers.get('Content-Disposition') || ''
+  const name = disposition.match(/filename="?([^";]+)"?/)?.[1] || 'Portfolio.html'
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}

@@ -48,6 +48,7 @@ import sync                        # noqa: E402  one customer register on every 
 import updater                     # noqa: E402  automatic updates of the desktop install
 from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
 from bundle_utils import generate_print_bundle, get_bundle_filename
+from portfolio_generator import generate_portfolio_html
 
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
@@ -1178,6 +1179,44 @@ def get_print_bundle(download: bool = False, ws: Workspace = Depends(workspace_f
         headers={
             "Content-Disposition": f'{disposition}; filename="{filename}"',
             "X-Bundle-Page-Count": str(count),
+        }
+    )
+
+
+class GeneratePortfolioRequest(BaseModel):
+    policy_nos: List[str]
+    title: str = "FAMILY HEALTH PROTECTION PORTFOLIO"
+
+
+@app.post("/api/renewals/generate-portfolio")
+def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = Depends(workspace_for)):
+    """
+    Generate and stream a consolidated, professional customer health insurance portfolio
+    HTML for the selected policy rows.
+    """
+    rows = read_rows(ws)
+    if not rows:
+        raise HTTPException(status_code=404, detail="No renewals data found")
+
+    selected_set = set(req.policy_nos)
+    matched_rows = [r for r in rows if r.get("policy_no") in selected_set]
+    if not matched_rows:
+        raise HTTPException(status_code=400, detail="No matching policies found for the selected IDs")
+
+    cfg = settings(ws)
+    advisor_phone = cfg.get("ADVISOR_PHONE") or ""
+    html_content = generate_portfolio_html(
+        rows=matched_rows,
+        account_title=req.title,
+        advisor_phone=advisor_phone,
+    )
+    safe_title = re.sub(r'[^a-zA-Z0-9_\-]+', '_', req.title.strip()) or "Portfolio"
+    filename = f"Portfolio_{safe_title}_{datetime.now():%Y-%m-%d}.html"
+    return Response(
+        content=html_content,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
         }
     )
 
