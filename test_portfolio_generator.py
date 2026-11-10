@@ -45,6 +45,10 @@ class TestPortfolioGenerator(unittest.TestCase):
         self.assertIn("Super Surplus Insurance (Top-Up)", html)
         self.assertIn("Total Premium Due", html)
         self.assertIn("51,992", html)
+        self.assertIn("Confirm Renewal on WhatsApp", html)
+        self.assertIn("Active · Protected", html)
+        self.assertNotIn("quick-renew", html)
+        self.assertNotIn("Pay Online — Star Health Portal", html)
         # Verify no emojis
         for emoji in ["📋", "🚀", "💬", "📞", "🏥", "🧾", "🛡️"]:
             self.assertNotIn(emoji, html)

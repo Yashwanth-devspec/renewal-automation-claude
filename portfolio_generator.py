@@ -8,6 +8,7 @@ import os
 import re
 import html
 import base64
+import urllib.parse
 from datetime import datetime
 from typing import List, Dict, Any
 
@@ -191,6 +192,14 @@ def generate_portfolio_html(
     title_escaped = html.escape(formatted_title)
     current_year = datetime.now().year
 
+    # 1-Click WhatsApp Renewal Link with personalized prefilled message
+    wa_msg = (
+        f"Hello Shiva Sir, please assist with renewing our family health insurance portfolio for {formatted_title}. "
+        f"Total Premium: ₹{_fmt_currency(total_premium)} ({num_policies} {'policy' if num_policies == 1 else 'policies'}, Due: {due_date_str}). "
+        f"Please share the payment link / QR code."
+    )
+    wa_renewal_url = f"https://wa.me/{adv_wa}?text={urllib.parse.quote(wa_msg)}"
+
     # Member Breakdown & Table Rows
     member_sections_html = ""
     compact_rows_html = ""
@@ -253,10 +262,10 @@ def generate_portfolio_html(
             </div>
 
             <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-              <span class="text-[11px] text-slate-400 font-medium">{'High-sum catastrophic buffer' if is_topup else 'Cashless network cover'}</span>
-              <a href="https://web.starhealth.in/quick-renew" target="_blank" class="text-xs font-bold {pay_color} flex items-center gap-1">
-                Renew Online →
-              </a>
+              <span class="text-[11px] text-slate-500 font-medium">{'High-sum catastrophic buffer' if is_topup else 'Cashless network cover'}</span>
+              <span class="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Active · Protected
+              </span>
             </div>
           </div>"""
 
@@ -272,8 +281,10 @@ def generate_portfolio_html(
               <td class="text-right font-black text-slate-900 px-4">₹{_fmt_currency(sum_ins)}</td>
               <td class="text-center font-semibold text-rose-700 px-4">{due}</td>
               <td class="text-right font-bold text-slate-900 px-4">₹{_fmt_currency(prem)}</td>
-              <td class="text-center no-print px-4">
-                <a href="https://web.starhealth.in/quick-renew" target="_blank" class="text-blue-700 font-bold hover:underline text-xs">Renew →</a>
+              <td class="text-center px-4">
+                <span class="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Active
+                </span>
               </td>
             </tr>"""
 
@@ -381,7 +392,7 @@ def generate_portfolio_html(
       </div>
 
       <div class="flex items-center gap-2.5 no-print">
-        <a href="https://wa.me/{adv_wa}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 transition shadow-sm">
+        <a href="{wa_renewal_url}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 transition shadow-sm">
           <svg class="w-3.5 h-3.5 text-emerald-600" fill="currentColor" viewBox="0 0 24 24"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766.001-3.187-2.575-5.77-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.299.045-.677.063-1.092-.069-.252-.08-.575-.187-.988-.365-1.739-.751-2.874-2.502-2.961-2.617-.087-.116-.708-.94-.708-1.793s.448-1.273.607-1.446c.159-.173.346-.217.462-.217l.332.006c.106.005.249-.04.39.298.144.347.491 1.2.534 1.287.043.087.072.188.014.304-.058.116-.087.188-.173.289l-.26.304c-.087.086-.177.18-.076.354.101.174.449.741.964 1.201.662.591 1.221.774 1.394.86.174.086.276.072.376-.043.101-.116.433-.506.549-.68.116-.173.231-.145.39-.086s1.011.477 1.184.564.289.13.332.202c.045.072.045.419-.099.824z"/></svg>
           WhatsApp Advisor
         </a>
@@ -464,9 +475,9 @@ def generate_portfolio_html(
             <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
           </div>
           <div>
-            <h4 class="font-bold text-sm text-white">How This Statement Works</h4>
+            <h4 class="font-bold text-sm text-white">How Family Renewal Works</h4>
             <p class="text-xs text-blue-200 mt-0.5 leading-relaxed">
-              All policies for your family are listed below. You can renew online in one click via Star Health's secure portal, or contact your advisor directly for instant renewal receipts.
+              All active health policies for your family are consolidated below. Tap <strong>Confirm Renewal on WhatsApp</strong> or call your advisor N. Shiva to complete payment, retain all cumulative bonuses, and receive instant Star Health 80D tax receipts.
             </p>
           </div>
         </div>
@@ -513,19 +524,21 @@ def generate_portfolio_html(
               <th class="py-3.5 px-4 text-right">Sum Insured</th>
               <th class="py-3.5 px-4 text-center">Due Date</th>
               <th class="py-3.5 px-4 text-right text-amber-300">Annual Premium</th>
-              <th class="py-3.5 px-4 text-center no-print">Action</th>
+              <th class="py-3.5 px-4 text-center">Status</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100 text-slate-700">{compact_rows_html}</tbody>
           <tfoot>
             <tr class="bg-slate-900 text-white font-bold text-xs">
               <td colspan="4" class="py-4 px-4 uppercase tracking-wider text-slate-300">
-                Consolidated Total — {num_policies} Policies, {num_members} Family Members
+                Consolidated Total — {num_policies} Policies, {num_members} Family {'Member' if num_members == 1 else 'Members'}
               </td>
               <td class="py-4 px-4 text-right font-black text-white text-sm">₹{_fmt_currency(total_cover)}</td>
               <td class="py-4 px-4 text-center text-slate-400">{due_date_str}</td>
               <td class="py-4 px-4 text-right font-black text-amber-300 text-base">₹{_fmt_currency(total_premium)}</td>
-              <td class="no-print"></td>
+              <td class="text-center px-4">
+                <span class="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300 bg-amber-400/10 px-2 py-0.5 rounded border border-amber-400/20">Due Soon</span>
+              </td>
             </tr>
           </tfoot>
         </table>
@@ -550,11 +563,13 @@ def generate_portfolio_html(
         </div>
 
         <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 no-print shrink-0">
-          <a href="tel:{adv_phone_disp}" class="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs text-center transition shadow-md">
-            Call {adv_phone_disp}
+          <a href="{wa_renewal_url}" target="_blank" class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs text-center transition shadow-md">
+            <svg class="w-4 h-4 fill-current text-slate-950" viewBox="0 0 24 24"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766.001-3.187-2.575-5.77-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.299.045-.677.063-1.092-.069-.252-.08-.575-.187-.988-.365-1.739-.751-2.874-2.502-2.961-2.617-.087-.116-.708-.94-.708-1.793s.448-1.273.607-1.446c.159-.173.346-.217.462-.217l.332.006c.106.005.249-.04.39.298.144.347.491 1.2.534 1.287.043.087.072.188.014.304-.058.116-.087.188-.173.289l-.26.304c-.087.086-.177.18-.076.354.101.174.449.741.964 1.201.662.591 1.221.774 1.394.86.174.086.276.072.376-.043.101-.116.433-.506.549-.68.116-.173.231-.145.39-.086s1.011.477 1.184.564.289.13.332.202c.045.072.045.419-.099.824z"/></svg>
+            Confirm on WhatsApp
           </a>
-          <a href="https://web.starhealth.in/quick-renew" target="_blank" class="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs text-center transition shadow-md">
-            Renew Online via Star Health
+          <a href="tel:{adv_phone_disp}" class="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs text-center transition shadow-md">
+            <svg class="w-3.5 h-3.5 text-slate-950" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"/></svg>
+            Call {adv_phone_disp}
           </a>
         </div>
       </div>
@@ -616,12 +631,14 @@ def generate_portfolio_html(
         </div>
       </div>
 
-      <div class="flex items-center gap-3">
-        <a href="https://web.starhealth.in/quick-renew" target="_blank" class="px-6 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs text-center shadow-lg transition flex items-center gap-2">
-          Pay Online — Star Health Portal
+      <div class="flex items-center gap-2.5">
+        <a href="{wa_renewal_url}" target="_blank" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs text-center shadow-lg shadow-emerald-600/20 transition flex items-center gap-2">
+          <svg class="w-4 h-4 fill-current text-white" viewBox="0 0 24 24"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766.001-3.187-2.575-5.77-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.299.045-.677.063-1.092-.069-.252-.08-.575-.187-.988-.365-1.739-.751-2.874-2.502-2.961-2.617-.087-.116-.708-.94-.708-1.793s.448-1.273.607-1.446c.159-.173.346-.217.462-.217l.332.006c.106.005.249-.04.39.298.144.347.491 1.2.534 1.287.043.087.072.188.014.304-.058.116-.087.188-.173.289l-.26.304c-.087.086-.177.18-.076.354.101.174.449.741.964 1.201.662.591 1.221.774 1.394.86.174.086.276.072.376-.043.101-.116.433-.506.549-.68.116-.173.231-.145.39-.086s1.011.477 1.184.564.289.13.332.202c.045.072.045.419-.099.824z"/></svg>
+          <span>Confirm Renewal on WhatsApp</span>
         </a>
-        <a href="tel:{adv_phone_disp}" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs text-center transition">
-          Call {advisor_name}
+        <a href="tel:{adv_phone_disp}" class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs text-center transition flex items-center gap-1.5">
+          <svg class="w-3.5 h-3.5 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"/></svg>
+          <span>Call {advisor_name}</span>
         </a>
       </div>
     </div>
