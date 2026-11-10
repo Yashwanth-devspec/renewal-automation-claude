@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { LayoutDashboard, FileText, Settings, Star } from 'lucide-react'
+import { LayoutDashboard, FileText, Settings, Star, User } from 'lucide-react'
 import Dashboard from './components/Dashboard'
 import DataTable from './components/DataTable'
 import SettingsPage from './components/Settings'
@@ -8,7 +8,7 @@ import { useBackend } from './utils/backendState'
 
 const TABS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'notices', label: 'Renewals CSV', icon: FileText },
+  { id: 'notices', label: 'Renewals & Portfolios', icon: FileText },
   { id: 'settings', label: 'Settings', icon: Settings },
 ]
 
@@ -16,19 +16,18 @@ function Shell() {
   const [activeTab, setActiveTab] = useState('dashboard')
   const { connected, status } = useBackend()
 
-  // One-line run state for the sidebar, from the live backend status
   const runState = !connected
     ? { text: 'Backend offline', cls: 'badge-red', pulse: false }
     : status?.running
       ? { text: status.phase === 'send' ? 'Sending on WhatsApp…' : 'Scraping portal…', cls: 'badge-blue', pulse: true }
-      : { text: 'Idle', cls: 'badge-green', pulse: false }
+      : { text: 'System Ready', cls: 'badge-green', pulse: false }
 
   return (
     <>
       {/* Sidebar */}
       <div className="sidebar" style={{ justifyContent: 'space-between' }}>
         <div>
-          <div style={{ padding: '2rem 1.5rem', display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div style={{ padding: '1.75rem 1.5rem', display: 'flex', alignItems: 'center', gap: '12px' }}>
             <Star color="#f59e0b" size={32} fill="#f59e0b" />
             <div>
               <div style={{ fontWeight: 600, fontSize: '1.25rem', color: '#f2f3f5' }}>Star Health</div>
@@ -38,14 +37,56 @@ function Shell() {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
             {TABS.map(({ id, label, icon: Icon }) => (
-              <div key={id} className={`sidebar-nav-item ${activeTab === id ? 'active' : ''}`} onClick={() => setActiveTab(id)}>
-                <Icon size={20} /> {label}
+              <div
+                key={id}
+                className={`sidebar-nav-item ${activeTab === id ? 'active' : ''}`}
+                onClick={() => setActiveTab(id)}
+              >
+                <Icon size={19} /> {label}
               </div>
             ))}
           </div>
         </div>
 
-        <div style={{ margin: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+        {/* Advisor Profile & Status Footer */}
+        <div style={{ margin: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+          <div
+            className="glass-card"
+            style={{
+              padding: '0.75rem 0.9rem',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              background: 'rgba(255, 255, 255, 0.03)',
+              borderRadius: '8px',
+              border: '1px solid rgba(255, 255, 255, 0.06)',
+            }}
+          >
+            <div
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: '50%',
+                background: 'rgba(88, 101, 242, 0.2)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#a5b0ff',
+                flexShrink: 0,
+              }}
+            >
+              <User size={16} />
+            </div>
+            <div style={{ minWidth: 0, overflow: 'hidden' }}>
+              <div style={{ fontSize: '0.85rem', fontWeight: 600, color: '#f2f3f5', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                N SHIVA
+              </div>
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                Senior Insurance Advisor
+              </div>
+            </div>
+          </div>
+
           <span className={`badge ${runState.cls}`} style={{ alignSelf: 'flex-start' }}>
             <span className={`dot ${runState.pulse ? 'pulse' : ''}`} /> {runState.text}
           </span>
@@ -55,13 +96,28 @@ function Shell() {
       {/* Main Content */}
       <div className="main-content">
         <div className="topbar">
-          <h2 style={{ fontSize: '1.5rem', fontWeight: 600 }}>
-            {TABS.find(t => t.id === activeTab)?.label}
-          </h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <h2 style={{ fontSize: '1.45rem', fontWeight: 600, color: '#f2f3f5' }}>
+              {TABS.find(t => t.id === activeTab)?.label}
+            </h2>
+            <span
+              className="badge badge-grey"
+              style={{
+                fontSize: '0.75rem',
+                padding: '3px 8px',
+                borderRadius: '999px',
+                textTransform: 'none',
+                letterSpacing: 'normal',
+                fontWeight: 500,
+              }}
+            >
+              N shiva
+            </span>
+          </div>
 
           {status?.safe_test_mode && (
             <span className="badge badge-amber" style={{ fontSize: '0.85rem', padding: '6px 12px' }}>
-              <span className="dot" /> TEST MODE — every message goes to {status.test_number}
+              <span className="dot" /> TEST MODE — sending to {status.test_number}
             </span>
           )}
         </div>

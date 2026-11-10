@@ -1,12 +1,13 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
-import { RefreshCw, FolderOpen, FileSpreadsheet, Printer, Users } from 'lucide-react'
+import { RefreshCw, FolderOpen, FileSpreadsheet, Printer, Users, Search, X } from 'lucide-react'
 import { apiFetch, downloadCsv, downloadPrintBundle, generatePortfolio } from '../utils/api'
 import { useBackend } from '../utils/backendState'
 import PortfolioModal from './PortfolioModal'
 
 export default function DataTable() {
   const [rows, setRows] = useState<any[]>([])
+  const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [showModal, setShowModal] = useState(false)
   const csvVersion = useBackend().status?.csv.version
@@ -15,7 +16,7 @@ export default function DataTable() {
     try {
       const res = await apiFetch('/api/csv')
       const data = await res.json()
-      setRows(data.rows)
+      setRows(data.rows || [])
     } catch (e) {}
   }
 
@@ -42,11 +43,14 @@ export default function DataTable() {
     })
   }
 
+  const q = query.trim().toLowerCase()
+  const shown = q ? rows.filter(r => [r.name, r.policy_no, r.mobile].some(v => (v || '').toLowerCase().includes(q))) : rows
+
   const toggleAll = () => {
-    if (selected.size === rows.length) {
+    if (shown.every(r => selected.has(r.policy_no))) {
       setSelected(new Set())
     } else {
-      setSelected(new Set(rows.map(r => r.policy_no)))
+      setSelected(new Set(shown.map(r => r.policy_no)))
     }
   }
 
@@ -54,59 +58,123 @@ export default function DataTable() {
     await generatePortfolio(Array.from(selected), title)
   }
 
-  const allSelected = rows.length > 0 && selected.size === rows.length
-  const indeterminate = selected.size > 0 && selected.size < rows.length
+  const allSelected = shown.length > 0 && shown.every(r => selected.has(r.policy_no))
+  const someSelected = shown.some(r => selected.has(r.policy_no))
+  const indeterminate = someSelected && !allSelected
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
       {/* Header bar */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-        <div style={{ color: 'var(--text-muted)' }}>
-          {rows.length} customer{rows.length !== 1 && 's'} in renewals.csv
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
+        <div>
+          <div style={{ fontWeight: 600, fontSize: '1.1rem', color: '#f2f3f5' }}>
+            {rows.length} Customer{rows.length !== 1 ? 's' : ''} in Renewals List
+          </div>
+          <div style={{ color: 'var(--text-muted)', fontSize: '0.82rem', marginTop: 3 }}>
+            Select multiple policies below to generate a unified VIP Family Health Portfolio.
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: '1rem' }}>
-          <button className="outline-btn" onClick={handleOpenDownloads} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
-            <FolderOpen size={16} /> Open PDFs
+
+        <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="search-box">
+            <Search size={15} />
+            <input
+              className="input-field"
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder="Search name, policy or mobile"
+              style={{ padding: '0.55rem 0.85rem 0.55rem 2.2rem', fontSize: '0.85rem' }}
+            />
+          </div>
+
+          <button className="outline-btn btn-sm" onClick={handleOpenDownloads}>
+            <FolderOpen size={15} /> PDFs folder
           </button>
-          <button className="outline-btn" onClick={handlePrintBundle} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
-            <Printer size={16} /> Print Bundle
+          <button className="outline-btn btn-sm" onClick={handlePrintBundle} disabled={!rows.length}>
+            <Printer size={15} /> Print Bundle
           </button>
-          <button className="outline-btn" onClick={handleExportCSV} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}>
-            <FileSpreadsheet size={16} /> Open CSV
+          <button className="outline-btn btn-sm" onClick={handleExportCSV} disabled={!rows.length}>
+            <FileSpreadsheet size={15} /> Download CSV
           </button>
-          <button className="premium-btn" onClick={fetchCSV} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 1rem', fontSize: '0.85rem' }}>
-            <RefreshCw size={16} /> Refresh
+          <button className="outline-btn btn-sm" onClick={fetchCSV}>
+            <RefreshCw size={15} /> Refresh
           </button>
         </div>
       </div>
 
-      {/* Selection action bar — only visible when >= 2 rows selected */}
+      {/* Floating Selection Action Bar — visible when >= 2 rows selected */}
       {selected.size >= 2 && (
         <motion.div
           initial={{ opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
           style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-            padding: '0.65rem 1rem', borderRadius: '10px', marginBottom: '1rem',
-            background: 'rgba(99,102,241,0.12)', border: '1px solid rgba(99,102,241,0.3)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '0.75rem 1.25rem',
+            borderRadius: '10px',
+            marginBottom: '1rem',
+            background: 'linear-gradient(135deg, rgba(88, 101, 242, 0.18) 0%, rgba(88, 101, 242, 0.08) 100%)',
+            border: '1px solid rgba(88, 101, 242, 0.45)',
+            boxShadow: '0 4px 16px rgba(0, 0, 0, 0.25)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', color: '#a5b4fc' }}>
-            <Users size={15} />
-            <span><strong style={{ color: '#c7d2fe' }}>{selected.size} policies</strong> selected</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            <span
+              style={{
+                background: '#5865f2',
+                color: '#fff',
+                padding: '3px 8px',
+                borderRadius: '999px',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+              }}
+            >
+              {selected.size}
+            </span>
+            <span style={{ fontSize: '0.9rem', color: '#f2f3f5' }}>
+              <strong>Policies selected</strong> for family/group portfolio
+            </span>
           </div>
-          <button
-            className="premium-btn"
-            onClick={() => setShowModal(true)}
-            style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.4rem 1rem', fontSize: '0.82rem' }}
-          >
-            <Users size={14} /> Generate Family Portfolio
-          </button>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            <button
+              onClick={() => setSelected(new Set())}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: 'var(--text-muted)',
+                fontSize: '0.82rem',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+              }}
+            >
+              <X size={14} /> Clear selection
+            </button>
+
+            <button
+              className="premium-btn"
+              onClick={() => setShowModal(true)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '0.55rem 1.15rem',
+                fontSize: '0.88rem',
+                fontWeight: 600,
+              }}
+            >
+              <Users size={16} /> Generate VIP Family Portfolio
+            </button>
+          </div>
         </motion.div>
       )}
 
-      <div className="glass-card" style={{ overflowX: 'auto', borderRadius: '12px', border: '1px solid var(--card-border)' }}>
-        <table>
+      {/* Table container */}
+      <div className="glass-card" style={{ overflowX: 'auto', borderRadius: '10px', border: '1px solid var(--card-border)' }}>
+        <table className="compact-table">
           <thead>
             <tr>
               <th style={{ width: '40px', textAlign: 'center' }}>
@@ -115,10 +183,11 @@ export default function DataTable() {
                   checked={allSelected}
                   ref={el => { if (el) el.indeterminate = indeterminate }}
                   onChange={toggleAll}
-                  style={{ cursor: 'pointer', accentColor: '#6366f1' }}
-                  title="Select all"
+                  style={{ cursor: 'pointer', accentColor: '#5865f2', width: 16, height: 16 }}
+                  title="Select all policies"
                 />
               </th>
+              <th>#</th>
               <th>Name</th>
               <th>Policy No.</th>
               <th>Expiry Date</th>
@@ -130,16 +199,16 @@ export default function DataTable() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((row, i) => {
+            {shown.map((row, i) => {
               const isSelected = selected.has(row.policy_no)
               return (
                 <tr
-                  key={i}
+                  key={row.policy_no || i}
                   onClick={() => toggleRow(row.policy_no)}
                   style={{
                     cursor: 'pointer',
-                    background: isSelected ? 'rgba(99,102,241,0.08)' : undefined,
-                    transition: 'background 0.15s',
+                    background: isSelected ? 'rgba(88, 101, 242, 0.12)' : undefined,
+                    transition: 'background 0.15s ease',
                   }}
                 >
                   <td style={{ textAlign: 'center' }} onClick={e => e.stopPropagation()}>
@@ -147,40 +216,41 @@ export default function DataTable() {
                       type="checkbox"
                       checked={isSelected}
                       onChange={() => toggleRow(row.policy_no)}
-                      style={{ cursor: 'pointer', accentColor: '#6366f1' }}
+                      style={{ cursor: 'pointer', accentColor: '#5865f2', width: 16, height: 16 }}
                     />
                   </td>
-                  <td>{row.name}</td>
-                  <td>{row.policy_no}</td>
-                  <td>{row.expiry_date}</td>
-                  <td>{row.mobile}</td>
-                  <td>{row.premium}</td>
+                  <td style={{ color: '#6b7280', fontSize: '0.8rem' }}>{i + 1}</td>
+                  <td className="nowrap" style={{ fontWeight: 500, color: '#f2f3f5' }}>{row.name}</td>
+                  <td className="nowrap" style={{ fontFamily: 'JetBrains Mono, Menlo, monospace', fontSize: '0.82rem', color: '#c9cdfb' }}>
+                    {row.policy_no}
+                  </td>
+                  <td className="nowrap">{row.expiry_date}</td>
+                  <td className="nowrap" style={{ fontFamily: 'JetBrains Mono, Menlo, monospace', fontSize: '0.82rem' }}>
+                    {row.mobile}
+                  </td>
+                  <td className="nowrap" style={{ fontWeight: 600 }}>
+                    {row.premium ? `₹${Number(String(row.premium).replace(/[^0-9.]/g, '')).toLocaleString('en-IN')}` : '—'}
+                  </td>
                   <td>
-                    <span style={{
-                      background: row.notice_sent?.toLowerCase() === 'yes' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(255,255,255,0.05)',
-                      color: row.notice_sent?.toLowerCase() === 'yes' ? '#10b981' : 'var(--text-muted)',
-                      padding: '4px 8px', borderRadius: '4px', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase'
-                    }}>
+                    <span className={`badge ${row.notice_sent?.toLowerCase() === 'yes' ? 'badge-green' : 'badge-grey'}`}>
                       {row.notice_sent || '—'}
                     </span>
                   </td>
                   <td>
-                    <span style={{
-                      background: row.reminder_sent?.toLowerCase() === 'yes' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(255,255,255,0.05)',
-                      color: row.reminder_sent?.toLowerCase() === 'yes' ? '#10b981' : 'var(--text-muted)',
-                      padding: '4px 8px', borderRadius: '4px', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase'
-                    }}>
+                    <span className={`badge ${row.reminder_sent?.toLowerCase() === 'yes' ? 'badge-green' : 'badge-grey'}`}>
                       {row.reminder_sent || '—'}
                     </span>
                   </td>
-                  <td style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{row.send_status || '—'}</td>
+                  <td className="nowrap" style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                    {row.send_status || '—'}
+                  </td>
                 </tr>
               )
             })}
-            {rows.length === 0 && (
+            {shown.length === 0 && (
               <tr>
-                <td colSpan={9} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '3rem 1rem' }}>
-                  No data found. Run Step 1 first.
+                <td colSpan={10} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '3rem 1rem' }}>
+                  {query ? 'No policies match your search.' : 'No data in renewals.csv. Start a run on the Dashboard.'}
                 </td>
               </tr>
             )}
