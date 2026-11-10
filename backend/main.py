@@ -443,7 +443,19 @@ def generate_portfolio(req: PortfolioRequest):
         raise HTTPException(status_code=400, detail="Title cannot be empty")
     cfg = _load_config()
     adv_phone = getattr(cfg, "ADVISOR_PHONE", "").strip() or "9876543210"
-    html_content = generate_portfolio_html(selected, req.title.strip(), advisor_phone=adv_phone)
+    adv_name = getattr(cfg, "ADVISOR_NAME", "N. SHIVA")
+    adv_email = getattr(cfg, "ADVISOR_EMAIL", "").strip() or "advisor@example.com"
+    adv_office = getattr(cfg, "ADVISOR_OFFICE", '"LAXMI NILAYAM", Behind Karnataka Bank Gvt Road, SINDHANUR, Dist. Raichur')
+    adv_credentials = getattr(cfg, "ADVISOR_CREDENTIALS", "LIC Premium Point · LIC (MDRT) Agent · Star Health Insurance Specialist")
+    html_content = generate_portfolio_html(
+        selected,
+        req.title.strip(),
+        advisor_name=adv_name,
+        advisor_phone=adv_phone,
+        advisor_email=adv_email,
+        advisor_office=adv_office,
+        advisor_credentials=adv_credentials,
+    )
     today = datetime.now().strftime("%Y-%m-%d")
     safe_title = re.sub(r'[^\w\s-]', '', req.title)[:40].strip().replace(' ', '_')
     filename = f"Portfolio_{safe_title}_{today}.html"
