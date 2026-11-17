@@ -219,7 +219,16 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1' }}>{c.expiry_date}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f59e0b', fontWeight: 600 }}>{c.premium}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontSize: '0.85rem' }}>{c.product_type}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f59e0b', fontSize: '0.82rem' }}>{c.note || ''}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', fontSize: '0.82rem' }}>
+                        {c.note ? (
+                          <span style={{
+                            color: !isExcluded && c.note.toLowerCase().includes('already sent') ? '#23a559' : '#f59e0b',
+                            fontWeight: !isExcluded && c.note.toLowerCase().includes('already sent') ? 600 : 400
+                          }}>
+                            {c.note} {!isExcluded && c.note.toLowerCase().includes('already sent') && '— will resend'}
+                          </span>
+                        ) : ''}
+                      </td>
                     </tr>
                   )
                 })}

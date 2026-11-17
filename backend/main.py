@@ -17,8 +17,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 # Setup paths
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
 from bundle_utils import generate_print_bundle, get_bundle_filename
 from portfolio_generator import generate_portfolio_html
 
@@ -238,7 +241,9 @@ def _sent_history() -> dict:
         with open(HISTORY_PATH, newline="", encoding="utf-8") as f:
             for r in csv.DictReader(f):
                 pno = _clean_str(r.get("policy_no", ""))
-                value[(r["mode"], pno, r["expiry_date"])] = r["sent_at"]
+                exp = _clean_str(r.get("expiry_date", ""))
+                mode = _clean_str(r.get("mode", ""))
+                value[(mode, pno, exp)] = _clean_str(r.get("sent_at", ""))
         _history_cache.update(version=version, value=value)
     return _history_cache["value"]
 
@@ -253,7 +258,7 @@ def _pending_note(row: dict, mode: str):
         return "No mobile number", False
     if mode == "notice" and not (pdf and os.path.exists(pdf)):
         return "No renewal PDF", False
-    sent_before = _sent_history().get((mode, policy_no, row.get("expiry_date", "")))
+    sent_before = _sent_history().get((mode, policy_no, _clean_str(row.get("expiry_date", ""))))
     if sent_before:
         what = "Reminder" if mode == "reminder" else "Notice"
         return f"{what} already sent {sent_before}", False

@@ -282,31 +282,37 @@ def run_whatsapp_sender() -> bool:
     log(f"Customers to message: {len(todo)}  "
         f"(skipping {len(df) - len(todo)} already sent or not part of this mode)")
 
+    history = _sent_history()
+
     # Customers unticked in the UI review screen
     excluded_mask = todo["send_whatsapp"].str.strip().str.lower() == "no"
     if excluded_mask.any():
         for idx, r in todo[excluded_mask].iterrows():
-            # Keep the real reason (No mobile / PDF missing / last attempt's result)
-            problem = _cannot_send(r["mobile"].strip(), r.get("pdf_path", "").strip())
-            if problem:
-                df.loc[idx, "send_status"] = f"{problem[0]}: {problem[1]}" if problem[1] else problem[0]
-            elif not r["send_status"].strip():
-                df.loc[idx, "send_status"] = "Excluded in review"
+            key = (RENEWAL_MODE, _clean_str(r["policy_no"]), _clean_str(r["expiry_date"]))
+            if key in history:
+                df.loc[idx, "send_status"] = f"Already sent {history[key]}"
+                df.loc[idx, TRACKING_COLUMN] = "Yes"
+            else:
+                # Keep the real reason (No mobile / PDF missing / last attempt's result)
+                problem = _cannot_send(r["mobile"].strip(), r.get("pdf_path", "").strip())
+                if problem:
+                    df.loc[idx, "send_status"] = f"{problem[0]}: {problem[1]}" if problem[1] else problem[0]
+                elif not r["send_status"].strip():
+                    df.loc[idx, "send_status"] = "Excluded in review"
         log(f"Skipping {excluded_mask.sum()} customer(s) unticked in the review screen.")
     pending = todo[~excluded_mask]
 
-    # Never send the same notice/reminder twice for the same due date — even if
-    # someone re-ticks the customer or two runs' date ranges overlap.
-    history = _sent_history()
-    already = [idx for idx, r in pending.iterrows()
-               if (RENEWAL_MODE, _clean_str(r["policy_no"]), _clean_str(r["expiry_date"])) in history]
-    for idx in already:
-        r = df.loc[idx]
-        df.loc[idx, "send_status"] = f"Already sent {history[(RENEWAL_MODE, _clean_str(r['policy_no']), _clean_str(r['expiry_date']))]}"
-        df.loc[idx, TRACKING_COLUMN] = "Yes"
-    if already:
-        log(f"Skipping {len(already)} customer(s) who already got this {'reminder' if IS_REMINDER else 'notice'}.")
-        pending = pending.drop(index=already)
+    # Customers confirmed in the review screen (send_whatsapp == "Yes"):
+    # If any customer was sent before, the user intentionally chose to re-send
+    # (e.g. customer still hasn't paid after earlier reminder). Honor user selection!
+    resend_count = 0
+    for idx, r in pending.iterrows():
+        key = (RENEWAL_MODE, _clean_str(r["policy_no"]), _clean_str(r["expiry_date"]))
+        if key in history:
+            resend_count += 1
+            log(f"  🔁 {r['name']} — re-sending {'reminder' if IS_REMINDER else 'notice'} (previous send: {history[key]}; confirmed in review)")
+    if resend_count:
+        log(f"Re-sending to {resend_count} customer(s) confirmed in the review screen.")
     _save(df)
 
     if pending.empty:
