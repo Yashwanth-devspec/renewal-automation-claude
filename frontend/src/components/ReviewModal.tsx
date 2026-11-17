@@ -55,15 +55,6 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
       })
   }, [])
 
-  // Ticked policies on the same number go out together, as one message
-  const numberKey = (m: string) => m.replace(/\D/g, '').slice(-10)
-  const together = new Map<string, number>()
-  customers.forEach(c => {
-    const k = numberKey(c.mobile)
-    if (k.length === 10 && !excluded.has(c.policy_no)) together.set(k, (together.get(k) || 0) + 1)
-  })
-  const groupedPolicies = [...together.values()].filter(n => n > 1).reduce((a, n) => a + n, 0)
-
   const toggleRow = (policyNo: string) => {
     setExcluded(prev => {
       const next = new Set(prev)
@@ -129,7 +120,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
         }}>
           <div>
             <h2 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#f2f3f5', marginBottom: '4px' }}>
-              Review &amp; Confirm Before Sending
+              {mode === 'reminder' ? '⏰' : '✅'} Review &amp; Confirm Before Sending
             </h2>
             <p style={{ color: '#b5bac1', fontSize: '0.9rem' }}>
               {mode === 'reminder'
@@ -166,11 +157,6 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
               <Users size={16} />
               <span>{selectedCount} of {customers.length} selected</span>
             </div>
-            {groupedPolicies > 0 && (
-              <div style={{ color: '#a5b0ff', fontSize: '0.85rem' }}>
-                📦 {groupedPolicies} policies share a number — each number gets one message with all its PDFs
-              </div>
-            )}
             {excluded.size > 0 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#f59e0b', fontSize: '0.85rem' }}>
                 <AlertTriangle size={14} />
@@ -228,17 +214,21 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
                           : <CheckSquare size={18} color="#23a559" />}
                       </td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f2f3f5', fontWeight: 500 }}>{c.name}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontFamily: 'monospace', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>{c.policy_no}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', whiteSpace: 'nowrap' }}>
-                        {c.mobile}
-                        {!isExcluded && (together.get(numberKey(c.mobile)) || 0) > 1 && (
-                          <div style={{ color: '#a5b0ff', fontSize: '0.75rem' }}>📦 together ({together.get(numberKey(c.mobile))})</div>
-                        )}
-                      </td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', whiteSpace: 'nowrap' }}>{c.expiry_date}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f59e0b', fontWeight: 600, whiteSpace: 'nowrap' }}>₹{c.premium}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontFamily: 'monospace', fontSize: '0.85rem' }}>{c.policy_no}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1' }}>{c.mobile}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1' }}>{c.expiry_date}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f59e0b', fontWeight: 600 }}>{c.premium}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontSize: '0.85rem' }}>{c.product_type}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f59e0b', fontSize: '0.82rem' }}>{c.note || ''}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', fontSize: '0.82rem' }}>
+                        {c.note ? (
+                          <span style={{
+                            color: !isExcluded && c.note.toLowerCase().includes('already sent') ? '#23a559' : '#f59e0b',
+                            fontWeight: !isExcluded && c.note.toLowerCase().includes('already sent') ? 600 : 400
+                          }}>
+                            {c.note} {!isExcluded && c.note.toLowerCase().includes('already sent') && '— will resend'}
+                          </span>
+                        ) : ''}
+                      </td>
                     </tr>
                   )
                 })}

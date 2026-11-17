@@ -14,11 +14,6 @@ Modes (set via RENEWAL_MODE env var, defaults to "notice"):
     reminder  → short text-only reminder (NO attachment). Sends to rows with
                 reminder_sent=No.
 
-Policies that share one mobile number (own, parents', children's) go TOGETHER:
-one message listing them all (FAMILY_*_MESSAGE) — for a notice it's the caption
-of the first PDF, and the other PDFs follow in the same chat with a one-line
-label each. Every policy is still tracked and recorded on its own.
-
 Per-customer flow (same steps a person would do on free WhatsApp):
     New chat → type number → wait for WhatsApp's lookup → pick the result
     → (notice) Attach → Document → pick PDF → paste message as caption → Send
@@ -43,28 +38,29 @@ import re
 import csv
 import sys
 import time
+import json
 import random
+import shutil
 import signal
-from typing import Optional, Tuple
+import subprocess
+import pyautogui
+import pyperclip
+from typing import Optional, Tuple, Any
 from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 from playwright.sync_api import sync_playwright
 from playwright._impl._errors import TargetClosedError
 
 from config import (
-    CSV_PATH, WHATSAPP_MESSAGE, STOP_FLAG, HISTORY_PATH,
-    DRY_RUN_WHATSAPP, ADVISOR_PHONE, ADVISOR_NAME, ADVISOR_TITLE, ADVISOR_COMPANY,
-    FAMILY_NOTICE_MESSAGE, FAMILY_REMINDER_MESSAGE,
+    CHROME_USER_DATA_DIR, PROFILE_DIR,
+    BASE_DIR, CSV_PATH, WHATSAPP_MESSAGE,
+    DRY_RUN_WHATSAPP, ADVISOR_PHONE,
 )
-import browser as chrome  # shared Chrome launcher (browser.py)
-from fileutil import safe_replace  # Windows: retry if the dashboard is reading the file
-
-# Let the backend's terminate() unwind through `finally` so Chrome is closed.
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 
 
-def _clean_str(val) -> str:
+def _clean_str(val: Any) -> str:
     """Strip Excel formula wrapper (='...', ="..."), apostrophes, or quotes, keeping pure numbers/text."""
     if val is None or pd.isna(val):
         return ""
@@ -81,6 +77,79 @@ def _clean_str(val) -> str:
         return s[1:].strip()
     return s
 
+# Let the backend's terminate() unwind through `finally` so Chrome is closed.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+
+
+# ─────────────────────────────────────────────────────────────
+# WhatsApp Chrome profile builder
+# ─────────────────────────────────────────────────────────────
+
+def _build_wa_profile() -> str:
+    """
+    Copy dad's Chrome profile (PROFILE_DIR = 'Profile 1',
+    redacted@example.com) into a dedicated temp directory for
+    WhatsApp Web. This preserves the existing WhatsApp session so no
+    QR code scan is needed.
+
+    Uses the same mechanism as Phase 1's profile builder for the portal.
+    Returns the path to the temp user-data-dir.
+    """
+    TEMP_DIR = os.path.join(BASE_DIR, "temp_chrome_profile_wa")
+
+    if os.path.exists(TEMP_DIR):
+        log("Reusing existing WhatsApp session (dad's profile already copied)")
+        return TEMP_DIR
+
+    log("Copying dad's Chrome profile for WhatsApp — this is a one-time setup...")
+
+    src_profile = Path(CHROME_USER_DATA_DIR) / PROFILE_DIR
+    if not src_profile.exists():
+        raise FileNotFoundError(
+            f"Chrome profile '{PROFILE_DIR}' not found at:\n  {src_profile}\n"
+            f"Check PROFILE_DIR in config.py."
+        )
+
+    os.makedirs(TEMP_DIR, exist_ok=True)
+
+    # Copy the profile as "Default" inside the new user-data-dir
+    dst_profile = Path(TEMP_DIR) / "Default"
+    log(f"  Copying '{PROFILE_DIR}' → temp_chrome_profile_wa/Default …")
+
+    def copy_ignoring_missing(src, dst, *, follow_symlinks=True):
+        try:
+            shutil.copy2(src, dst, follow_symlinks=follow_symlinks)
+        except FileNotFoundError:
+            pass
+
+    shutil.copytree(str(src_profile), str(dst_profile),
+                    copy_function=copy_ignoring_missing)
+
+    # Copy and patch Local State so Chrome opens Default profile cleanly
+    local_state_src = Path(CHROME_USER_DATA_DIR) / "Local State"
+    if local_state_src.exists():
+        try:
+            with open(local_state_src, "r", encoding="utf-8") as f:
+                ls = json.load(f)
+            ls.setdefault("profile", {})["last_used"] = "Default"
+            ls["profile"]["last_active_profiles"] = ["Default"]
+            info_cache = ls.get("profile", {}).get("info_cache", {})
+            if info_cache:
+                orig_info = info_cache.get(PROFILE_DIR, {})
+                ls["profile"]["info_cache"] = {"Default": orig_info}
+        except Exception as e:
+            log(f"  ⚠️  Could not patch Local State ({e}), copying as-is")
+            ls = None
+
+        dst_ls = Path(TEMP_DIR) / "Local State"
+        if ls is not None:
+            with open(dst_ls, "w", encoding="utf-8") as f:
+                json.dump(ls, f)
+        else:
+            shutil.copy2(str(local_state_src), str(dst_ls))
+
+    log("  ✅ WhatsApp Chrome profile ready — dad's session loaded.")
+    return TEMP_DIR
 
 # Optional: define REMINDER_MESSAGE in config.py to customize.
 # Falls back to a sensible default if not present.
@@ -107,9 +176,21 @@ try:
 except ImportError:
     SEND_DELAY_SECONDS = (3, 6)
 
+# True = pick the PDF through the macOS Finder dialog (Cmd+Shift+G + paste path).
+# False = hand the file straight to WhatsApp's file picker (no Finder window).
+# WhatsApp sees the same thing either way; False does not depend on keyboard focus.
+try:
+    from config import ATTACH_WITH_FINDER
+except ImportError:
+    ATTACH_WITH_FINDER = False
+
+CHROME_BINARY = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+DEBUG_PORT    = 9223   # different port from phase1 to avoid conflicts
+STOP_FLAG     = os.path.join(BASE_DIR, ".stop_requested")
 SELF_CHECK_FAKE = "910000000000"   # can never be a real WhatsApp number
 MAX_FAILS_IN_A_ROW = 3              # then stop: WhatsApp has probably changed or logged out
 CHAT_SWITCH_SECONDS = 15            # wait this long for the clicked chat to replace the previous one
+HISTORY_PATH  = os.path.join(BASE_DIR, "sent_history.csv")  # every real send, across runs
 
 # ── Mode: "notice" (PDF + caption) or "reminder" (text only, no attachment) ───
 RENEWAL_MODE  = os.environ.get("RENEWAL_MODE", "notice").strip().lower()
@@ -119,13 +200,19 @@ IS_REMINDER   = (RENEWAL_MODE == "reminder")
 LEGACY_COLUMN_MAP = {"whatsapp_sent": "notice_sent"}
 TRACKING_COLUMN = "reminder_sent" if IS_REMINDER else "notice_sent"
 
-# WhatsApp Web selectors live in sites.py (the one file to update when WhatsApp changes)
-from sites import (  # noqa: E402
-    NEW_CHAT_BTN, DRAWER_SEARCH, DRAWER_SPINNER, DRAWER_ROWS, DRAWER_NO_RESULT,
-    DRAWER_NEW_GROUP, DRAWER_OUTSIDE, COMPOSE_BOX, ATTACH_BTN, CAPTION_BOX,
-    PREVIEW_DOC, PREVIEW_SEND, WA_CHAT_LIST, WA_QR, WHATSAPP_URL, WHATSAPP_DISMISS_POPUP_JS,
-    CHAT_TITLE, MESSAGE_ROW, MESSAGE_LEFT_STATUSES, MESSAGE_PENDING_STATUS, ATTACH_DOCUMENT, ATTACH_PHOTOS,
-)
+# ── WhatsApp Web selectors (verified against the live page, Oct 2026) ────────
+NEW_CHAT_BTN    = "[aria-label='New chat']"
+DRAWER          = "[data-testid='new-chat-drawer']"
+DRAWER_SEARCH   = f"{DRAWER} input[role='textbox']"
+DRAWER_SPINNER  = f"{DRAWER} [data-testid='loading-spinner']"
+DRAWER_ROWS     = f"{DRAWER} [data-testid='cell-frame-container']"
+DRAWER_NO_RESULT = f"{DRAWER} [data-testid^='search-no-results'], {DRAWER} :text('No results found')"
+DRAWER_NEW_GROUP = f"{DRAWER} [data-testid='new-chat-drawer-new-group-cell']"  # hidden once a search is applied
+DRAWER_OUTSIDE  = f"{DRAWER} [data-testid='section-header']:text('Not in your contacts')"
+COMPOSE_BOX     = "#main [data-testid='conversation-compose-box-input']"
+ATTACH_BTN      = "#main button[aria-label='Attach']"
+CAPTION_BOX     = "[data-testid='media-caption-input-container']"
+PREVIEW_SEND    = "div[role='button'][aria-label^='Send']"
 
 
 def log(msg: str):
@@ -174,7 +261,8 @@ def run_whatsapp_sender() -> bool:
 
     log(f"Mode: {RENEWAL_MODE}")
 
-    if SAFE_TEST_MODE and not _valid_phone(TEST_NUMBER):
+    test_digits = re.sub(r"\D", "", TEST_NUMBER or "")
+    if SAFE_TEST_MODE and not (len(test_digits) == 10 or (len(test_digits) == 12 and test_digits.startswith("91"))):
         log("❌ Test mode is on but no valid test number is set — nothing was sent.")
         log("   Set the test number in Settings (or turn test mode off for real customers).")
         return False
@@ -185,7 +273,7 @@ def run_whatsapp_sender() -> bool:
         log("  SAFE_TEST_MODE IS ON")
         log(f"  Every message will be redirected to: {TEST_NUMBER}")
         log("  NO real customer will receive anything during this run.")
-        log("  Turn this OFF in config.py before running for real customers.")
+        log("  Turn this OFF in Settings before running for real customers.")
         log("🟡" * 20)
         log("")
 
@@ -194,31 +282,37 @@ def run_whatsapp_sender() -> bool:
     log(f"Customers to message: {len(todo)}  "
         f"(skipping {len(df) - len(todo)} already sent or not part of this mode)")
 
+    history = _sent_history()
+
     # Customers unticked in the UI review screen
     excluded_mask = todo["send_whatsapp"].str.strip().str.lower() == "no"
     if excluded_mask.any():
         for idx, r in todo[excluded_mask].iterrows():
-            # Keep the real reason (No mobile / PDF missing / last attempt's result)
-            problem = _cannot_send(r["mobile"].strip(), r.get("pdf_path", "").strip())
-            if problem:
-                df.loc[idx, "send_status"] = f"{problem[0]}: {problem[1]}" if problem[1] else problem[0]
-            elif not r["send_status"].strip():
-                df.loc[idx, "send_status"] = "Excluded in review"
+            key = (RENEWAL_MODE, _clean_str(r["policy_no"]), _clean_str(r["expiry_date"]))
+            if key in history:
+                df.loc[idx, "send_status"] = f"Already sent {history[key]}"
+                df.loc[idx, TRACKING_COLUMN] = "Yes"
+            else:
+                # Keep the real reason (No mobile / PDF missing / last attempt's result)
+                problem = _cannot_send(r["mobile"].strip(), r.get("pdf_path", "").strip())
+                if problem:
+                    df.loc[idx, "send_status"] = f"{problem[0]}: {problem[1]}" if problem[1] else problem[0]
+                elif not r["send_status"].strip():
+                    df.loc[idx, "send_status"] = "Excluded in review"
         log(f"Skipping {excluded_mask.sum()} customer(s) unticked in the review screen.")
     pending = todo[~excluded_mask]
 
-    # Never send the same notice/reminder twice for the same due date — even if
-    # someone re-ticks the customer or two runs' date ranges overlap.
-    history = _sent_history()
-    already = [idx for idx, r in pending.iterrows()
-               if (RENEWAL_MODE, _clean_str(r["policy_no"]), _clean_str(r["expiry_date"])) in history]
-    for idx in already:
-        r = df.loc[idx]
-        df.loc[idx, "send_status"] = f"Already sent {history[(RENEWAL_MODE, _clean_str(r['policy_no']), _clean_str(r['expiry_date']))]}"
-        df.loc[idx, TRACKING_COLUMN] = "Yes"
-    if already:
-        log(f"Skipping {len(already)} customer(s) who already got this {'reminder' if IS_REMINDER else 'notice'}.")
-        pending = pending.drop(index=already)
+    # Customers confirmed in the review screen (send_whatsapp == "Yes"):
+    # If any customer was sent before, the user intentionally chose to re-send
+    # (e.g. customer still hasn't paid after earlier reminder). Honor user selection!
+    resend_count = 0
+    for idx, r in pending.iterrows():
+        key = (RENEWAL_MODE, _clean_str(r["policy_no"]), _clean_str(r["expiry_date"]))
+        if key in history:
+            resend_count += 1
+            log(f"  🔁 {r['name']} — re-sending {'reminder' if IS_REMINDER else 'notice'} (previous send: {history[key]}; confirmed in review)")
+    if resend_count:
+        log(f"Re-sending to {resend_count} customer(s) confirmed in the review screen.")
     _save(df)
 
     if pending.empty:
@@ -228,12 +322,43 @@ def run_whatsapp_sender() -> bool:
     if DRY_RUN_WHATSAPP:
         log("🔵 DRY RUN mode — messages will NOT actually be sent.")
 
-    log("Starting Chrome for WhatsApp Web…")
     try:
-        chrome.launch("whatsapp")
+        TEMP_DIR = _build_wa_profile()
     except Exception as e:
-        log(f"❌ Could not start Chrome: {e}")
+        log(f"❌ Could not build WhatsApp Chrome profile: {e}")
         return False
+
+    # Close any Chrome still on the debug port (properly first, so its login is saved)
+    _close_chrome_gracefully()
+    try:
+        subprocess.run(
+            ["pkill", "-f", f"remote-debugging-port={DEBUG_PORT}"],
+            check=False, capture_output=True
+        )
+        time.sleep(1)
+    except Exception:
+        pass
+
+    log("Launching Chrome with CDP enabled…")
+    chrome_args = [
+        CHROME_BINARY,
+        f"--remote-debugging-port={DEBUG_PORT}",
+        f"--user-data-dir={TEMP_DIR}",
+        "--profile-directory=Default",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-default-apps",
+        "--disable-session-crashed-bubble",
+        "--disable-infobars",
+        "--restore-last-session",
+    ]
+    chrome_proc = subprocess.Popen(
+        chrome_args,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    log(f"  Chrome PID: {chrome_proc.pid}")
+    time.sleep(3)
 
     try:
         return _run_sender_session(df, pending)
@@ -242,8 +367,30 @@ def run_whatsapp_sender() -> bool:
         import traceback; traceback.print_exc()
         return False
     finally:
+        _close_chrome_gracefully(chrome_proc)
+
+
+def _close_chrome_gracefully(chrome_proc=None):
+    """Quit Chrome like Cmd+Q, so the WhatsApp login and the tab list are saved
+    (a hard kill makes Chrome restore extra tabs next time). Force-quit only if it hangs."""
+    try:
+        import urllib.request
+        from websockets.sync.client import connect
+        with urllib.request.urlopen(f"http://127.0.0.1:{DEBUG_PORT}/json/version", timeout=2) as r:
+            ws_url = json.loads(r.read())["webSocketDebuggerUrl"]
+        with connect(ws_url, open_timeout=3) as ws:
+            ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
+        for _ in range(40):                       # up to ~10 s to save and exit
+            time.sleep(0.25)
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{DEBUG_PORT}/json/version", timeout=0.5)
+            except Exception:
+                return
+    except Exception:
+        pass
+    if chrome_proc is not None:
         try:
-            chrome.stop("whatsapp")   # graceful quit, so the login is saved
+            chrome_proc.terminate()
         except Exception:
             pass
 
@@ -254,7 +401,7 @@ def _save(df: pd.DataFrame):
     for col in clean_df.columns:
         clean_df[col] = clean_df[col].fillna("").astype(str).apply(_clean_str)
     clean_df.to_csv(tmp, index=False)
-    safe_replace(tmp, CSV_PATH)
+    os.replace(tmp, CSV_PATH)
 
 
 def _print_whatsapp_load_error():
@@ -270,9 +417,9 @@ def _print_whatsapp_load_error():
 
 
 def _keep_page_active(page):
-    """Make the page behave as if its window is in front (needed when Chrome has a
-    window, e.g. testing on a Mac: WhatsApp's 📎 menu closes when Chrome isn't the
-    active app). Harmless when headless. Never raises."""
+    """Make the page behave as if its window is in front, even when your dad is using
+    another window. Without this WhatsApp's 📎 menu closes as soon as Chrome isn't the
+    active app (that's what made 'Document' unclickable). Never raises."""
     try:
         page.context.new_cdp_session(page).send("Emulation.setFocusEmulationEnabled", {"enabled": True})
     except Exception as e:
@@ -296,7 +443,7 @@ def _connect_with_retry(p, cdp_url: str, max_attempts: int = 3) -> tuple:
                 page = ctx.new_page()
             _keep_page_active(page)
 
-            print("  ✅ Connected!")
+            print(f"  ✅ Connected!")
             return browser, page
         except Exception as e:
             print(f"  ⚠️  Connection attempt {attempt} failed: {e}")
@@ -323,17 +470,16 @@ def _wait_for_whatsapp_ready(page, max_wait_seconds: int = 180) -> bool:
 
         try:
             # Check 1: Main chat interface loaded
-            pane = page.locator(WA_CHAT_LIST)
+            pane = page.locator("#pane-side")
             if pane.count() > 0 and pane.is_visible():
                 print(f"  ✅ WhatsApp Web ready in {elapsed}s")
                 return True
 
             # Check 2: QR code showing — warn user
-            qr = page.locator(WA_QR)
+            qr = page.locator("canvas[aria-label*='QR'], canvas[aria-label*='Scan'], div[data-testid='qrcode']")
             if qr.count() > 0 and qr.is_visible():
                 if elapsed - last_print >= 10:
-                    print("  📱 ACTION REQUIRED — WhatsApp needs linking: open the WhatsApp screen in the dashboard "
-                          f"and scan the QR code with your phone ({elapsed}s elapsed)", flush=True)
+                    print(f"  📱 QR code detected — please scan with phone ({elapsed}s elapsed)")
                     last_print = elapsed
 
             # Check 3: Loading screen
@@ -368,14 +514,14 @@ def _preflight_check(page) -> bool:
 
 def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
     with sync_playwright() as p:
-        browser, page = _connect_with_retry(p, chrome.cdp_url("whatsapp"), max_attempts=3)
+        cdp_url = f"http://127.0.0.1:{DEBUG_PORT}"
+        browser, page = _connect_with_retry(p, cdp_url, max_attempts=3)
 
         log("Opening WhatsApp Web…")
-        page.goto(WHATSAPP_URL, wait_until="domcontentloaded", timeout=120000)
+        page.goto("https://web.whatsapp.com", wait_until="domcontentloaded", timeout=120000)
         time.sleep(3)
 
-        if not _wait_for_whatsapp_ready(page, max_wait_seconds=600):
-            chrome.save_snapshot(page, "whatsapp did not load")
+        if not _wait_for_whatsapp_ready(page, max_wait_seconds=180):
             _print_whatsapp_load_error()
             raise Exception("WhatsApp Web failed to load after 3 minutes")
 
@@ -389,71 +535,43 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
         log("✅ WhatsApp Web ready.")
         time.sleep(3)  # let the chat list finish settling
 
-        _dismiss_popups(page)
         problem = _self_check(page)
         if problem:
             log(f"❌ WhatsApp self-check failed: {problem}")
             log("   Nothing was sent. Check WhatsApp Web (logged in? page changed?) and run again.")
-            chrome.save_snapshot(page, "whatsapp self-check failed")
             raise Exception(f"WhatsApp self-check failed: {problem}")
         log("✅ WhatsApp self-check passed (search works) — starting to send.")
 
         fails_in_a_row = 0
         aborted = False
-        snapshots_taken = 0
-        groups = _group_by_number(pending)
-        if len(groups) < len(pending):
-            log(f"📦 {len(pending)} policies go to {len(groups)} WhatsApp number(s) — "
-                "policies on the same number are sent together in one message.")
-        for i, (group, part, parts, total) in enumerate(groups):
+        for i, (idx, row) in enumerate(pending.iterrows()):
             if _stop_requested():
                 log("🛑 Stop requested — not starting any more customers.")
                 break
 
             start = time.time()
-            rows = [(idx, pending.loc[idx]) for idx in group]
-            first = rows[0][1]
-            mobile = first["mobile"].strip()
-            if len(rows) == 1 and parts == 1:
-                log(f"\n→ [{i+1}/{len(groups)}] {first['name']} ({mobile}) — Policy {first['policy_no']}")
-            else:
-                log(f"\n→ [{i+1}/{len(groups)}] {mobile} — {len(rows)} policies together"
-                    + (f" (part {part} of {parts})" if parts > 1 else "") + ": "
-                    + ", ".join(f"{r['name']} ({r['policy_no']})" for _, r in rows))
-            _dismiss_popups(page)
+            name         = _display_name(_clean_str(row["name"]))
+            policy_no    = _clean_str(row["policy_no"])
+            mobile       = _clean_str(row["mobile"]).strip()
+            pdf_path     = _clean_str(row.get("pdf_path", "")).strip()
 
-            if len(rows) == 1 and parts == 1:
-                results = [(group[0], *_process_customer(page, first, mobile, first.get("pdf_path", "").strip()))]
-            else:
-                results = _process_family(page, rows, part, parts, total)
+            log(f"\n→ [{i+1}/{len(pending)}] {name} ({mobile}) — Policy {policy_no}")
 
-            for idx, status, reason in results:
-                row = pending.loc[idx]
-                if status == "Sent":
-                    df.loc[idx, TRACKING_COLUMN] = "Yes"
-                    df.loc[idx, "send_status"] = "Sent"      # exactly "Sent": the dashboard counts it
-                    _record_sent(row)
-                    log(f"  ✅ Sent to {row['name']} — Policy {row['policy_no']}"
-                        + (" (together with the others on this number)" if len(rows) > 1 else ""))
-                else:
-                    df.loc[idx, "send_status"] = f"{status}: {reason}" if reason else status
-                    if status == "Unconfirmed":
-                        # it may still go out (WhatsApp sends queued messages when the internet is
-                        # back): remember it, so neither this nor the other computer sends it again
-                        _record_sent(row)
-                    log(f"  ⚠️  {row['name']} — {status}{': ' + reason if reason else ''}")
-                df.loc[idx, "sent_at"] = datetime.now().strftime("%d-%m-%Y %H:%M")
+            status, reason = _process_customer(page, row, mobile, pdf_path)
+
+            if status == "Sent":
+                df.loc[idx, TRACKING_COLUMN] = "Yes"
+                df.loc[idx, "send_status"] = "Sent"
+                _record_sent(row)
+                log(f"  ✅ Sent to {name}")
+            else:
+                df.loc[idx, "send_status"] = f"{status}: {reason}" if reason else status
+                log(f"  ⚠️  {name} — {status}{': ' + reason if reason else ''}")
+            df.loc[idx, "sent_at"] = datetime.now().strftime("%d-%m-%Y %H:%M")
             _save(df)
-            statuses = [st for _, st, _ in results]
-            status = next((st for st in statuses if st in ("Failed", "Unconfirmed")), None) \
-                or ("Sent" if "Sent" in statuses else statuses[0])
-            if status in ("Failed", "Unconfirmed") and snapshots_taken < 3:   # what WhatsApp showed
-                reason = next(r for _, st, r in results if st == status)
-                chrome.save_snapshot(page, f"send failed {reason}"[:60])
-                snapshots_taken += 1
 
             elapsed = time.time() - start
-            remaining = len(groups) - i - 1
+            remaining = len(pending) - i - 1
             log(f"  ⏱ done in {elapsed:.1f}s — {remaining} left")
 
             # "Failed" = WhatsApp misbehaved (not a data issue like Not on WhatsApp)
@@ -490,7 +608,7 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
 
 
 def _display_phone(raw: str) -> str:
-    """'9876543210' → '+91 98765 43210' (left as typed if it isn't a 10-digit mobile)."""
+    """'9876543210' → '9876543210' (left as typed if it isn't a 10-digit mobile)."""
     digits = re.sub(r"\D", "", raw)[-10:]
     return f"+91 {digits[:5]} {digits[5:]}" if len(digits) == 10 else raw
 
@@ -516,19 +634,8 @@ def _indian_number(raw: str) -> str:
 
 
 def _normalise_phone(mobile: str) -> str:
-    """'98765 43210' / '+91-98765-43210' / '098765 43210' / '0091…' → '919876543210'."""
     phone = re.sub(r"\D", "", mobile)
-    if len(phone) == 14 and phone.startswith("0091"):
-        phone = phone[2:]
-    elif len(phone) == 11 and phone.startswith("0"):
-        phone = phone[1:]
     return "91" + phone if len(phone) == 10 else phone
-
-
-def _valid_phone(number: str) -> bool:
-    """An Indian mobile: 10 digits (or 91 + 10 digits)."""
-    phone = _normalise_phone(number or "")
-    return len(phone) == 12 and phone.startswith("91")
 
 
 def _cannot_send(mobile: str, pdf_path: str) -> Optional[Tuple[str, str]]:
@@ -538,20 +645,14 @@ def _cannot_send(mobile: str, pdf_path: str) -> Optional[Tuple[str, str]]:
     phone = _normalise_phone(mobile)
     if not (len(phone) == 12 and phone.startswith("91")):
         return "Invalid number", mobile
-    if _valid_phone(ADVISOR_PHONE) and phone == _normalise_phone(ADVISOR_PHONE):
-        # agents often fill in their own number when the customer gave none
-        return "Advisor's own number", "the portal has your number, not the customer's"
     if not IS_REMINDER and not (pdf_path and os.path.exists(pdf_path)):
         return "PDF missing", os.path.basename(pdf_path) if pdf_path else "not downloaded"
     return None
 
 
 def _display_name(name: str) -> str:
-    """'VENKAT REDDY .' → 'Venkat Reddy', 'MRS.A.SRIVIDYA' → 'Mrs. A. Srividya' — the portal's
-    all-caps names read like shouting."""
+    """'VENKAT REDDY .' → 'Venkat Reddy' — the portal's all-caps names read like shouting."""
     name = re.sub(r"[\s\-–,.]+$", "", (name or "").strip())
-    name = re.sub(r"\.(?=\S)", ". ", name)              # initials: 'V.KRISHNA' → 'V. KRISHNA'
-    name = re.sub(r"\s+", " ", name)
     return name.title() if name.isupper() else name
 
 
@@ -591,8 +692,28 @@ def _process_customer(page, row, mobile: str, pdf_path: str) -> Tuple[str, str]:
         log(f"  🟡 [SAFE TEST] Redirecting {phone} → {TEST_NUMBER}")
         phone = _normalise_phone(TEST_NUMBER)
 
+    template = REMINDER_MESSAGE if IS_REMINDER else WHATSAPP_MESSAGE
+    policy_no = _clean_str(row["policy_no"])
+    premium_raw = _clean_str(row.get("premium", ""))
+    premium = _indian_number(premium_raw) or premium_raw.replace("₹", "").strip()
+    sum_insured = _indian_number(_clean_str(row.get("sum_insured", "")))
+    product_type = _clean_str(row.get("product_type", ""))
+    # Unknown cover amount / plan / premium — leave out that line instead of showing empty placeholders
+    for field, value in (("sum_insured", sum_insured), ("product_type", product_type), ("premium", premium)):
+        if not value:
+            template = "\n".join(l for l in template.split("\n") if "{" + field + "}" not in l)
     try:
-        message = _fill(REMINDER_MESSAGE if IS_REMINDER else WHATSAPP_MESSAGE, row)
+        message = template.format(
+            name=_display_name(_clean_str(row["name"])),
+            policy_no=policy_no,
+            expiry_date=_clean_str(row["expiry_date"]),
+            due_in=_due_in(_clean_str(row["expiry_date"])),
+            due_date=_due_date(_clean_str(row["expiry_date"])),
+            premium=premium,
+            product_type=product_type,
+            sum_insured=sum_insured,
+            advisor_phone=_display_phone(ADVISOR_PHONE),
+        )
     except (KeyError, IndexError, ValueError) as e:
         return "Failed", f"message template error ({e})"
 
@@ -607,226 +728,6 @@ def _process_customer(page, row, mobile: str, pdf_path: str) -> Tuple[str, str]:
     except Exception as e:
         _reset_ui(page)
         return "Failed", f"unexpected error ({e})"
-
-
-def _signature() -> dict:
-    return {"advisor_phone": _display_phone(ADVISOR_PHONE), "advisor_name": ADVISOR_NAME,
-            "advisor_title": ADVISOR_TITLE, "advisor_company": ADVISOR_COMPANY}
-
-
-def _fill(template: str, row) -> str:
-    """One policy's message from the Settings template (raises on a broken template)."""
-    sum_insured = _indian_number(_clean_str(row.get("sum_insured", "")))
-    product_type = _clean_str(row.get("product_type", ""))
-    premium_raw = _clean_str(row.get("premium", ""))
-    premium = _indian_number(premium_raw) or premium_raw.replace("₹", "").strip()
-    policy_no = _clean_str(row.get("policy_no", ""))
-    # Unknown cover amount / plan / premium — leave out that line instead of showing empty placeholders
-    template_lines = template.replace("\r\n", "\n").split("\n")
-    for field, value in (("sum_insured", sum_insured), ("product_type", product_type), ("premium", premium)):
-        if not value:
-            template_lines = [l for l in template_lines if "{" + field + "}" not in l]
-    return "\n".join(template_lines).format(
-        name=_display_name(_clean_str(row["name"])),
-        policy_no=policy_no,
-        expiry_date=_clean_str(row["expiry_date"]),
-        due_in=_due_in(_clean_str(row["expiry_date"])),
-        due_date=_due_date(_clean_str(row["expiry_date"])),
-        premium=premium,
-        product_type=product_type,
-        sum_insured=sum_insured,
-        **_signature(),
-    )
-
-
-# ─────────────────────────────────────────────────────────────
-# Several policies on one number → one message
-# ─────────────────────────────────────────────────────────────
-
-MAX_PER_MESSAGE = 4   # more policies on one number (a shop owner's number on every worker's
-                      # policy) are split into parts — a caption holds at most 1024 characters
-
-
-def _group_by_number(pending: pd.DataFrame) -> list:
-    """[(idx list, part, parts, total), …] — rows sharing a valid mobile number together
-    (soonest due first), in the order the numbers first appear, at most MAX_PER_MESSAGE
-    per message. A row without a usable number stays on its own."""
-    groups = {}
-    for idx, r in pending.iterrows():
-        mobile = r["mobile"].strip()
-        key = _normalise_phone(mobile) if _valid_phone(mobile) else f"row-{idx}"
-        groups.setdefault(key, []).append(idx)
-    out = []
-    for g in groups.values():
-        g = sorted(g, key=lambda i: (_expiry_key(pending.loc[i, "expiry_date"]), str(pending.loc[i, "policy_no"])))
-        count = -(-len(g) // MAX_PER_MESSAGE)            # even parts: 5 → 3 + 2, never 4 + 1
-        size, extra = divmod(len(g), count)
-        parts, start = [], 0
-        for n in range(count):
-            end = start + size + (1 if n < extra else 0)
-            parts.append(g[start:end])
-            start = end
-        out += [(part, n, len(parts), len(g)) for n, part in enumerate(parts, 1)]
-    return out
-
-
-def _expiry_key(expiry_date: str):
-    try:
-        return datetime.strptime(str(expiry_date).strip(), "%d-%m-%Y")
-    except ValueError:
-        return datetime.max
-
-
-def _family_message(rows: list, part: int = 1, parts: int = 1, total: int = 0) -> str:
-    """The one message for several policies on one number (rows: soonest due first).
-    Each policy is its own numbered block, matching the numbered PDFs that follow.
-    Long names/plans switch to one line per policy so it always fits a caption."""
-    for style in ("full", "short", "shortest"):
-        text = _family_text(rows, style, part, parts, total or len(rows))
-        if len(text) <= CAPTION_LIMIT:
-            break
-    return text
-
-
-CAPTION_LIMIT = 1024
-
-
-def _family_text(rows: list, style: str, part: int, parts: int, total: int) -> str:
-    names = {_display_name(r["name"]) for r in rows}
-    one_person = len(names) == 1
-    blocks = []
-    for n, r in enumerate(rows, 1):
-        premium = r.get("premium", "").strip()
-        title = _policy_title(r, one_person)
-        if style == "full":
-            block = [f"*{_number_emoji(n)} {title}*",
-                     f"> 📅 Due: *{_due_date(r['expiry_date'])}* ({_due_in(r['expiry_date'])})"]
-            if premium:
-                block.append(f"> 💰 Premium: *₹{premium}*")
-            block.append(f"> 📄 Policy No: {r['policy_no']}")
-        elif style == "short":
-            block = [f"*{_number_emoji(n)} {title}*",
-                     f"> 📅 *{_due_date(r['expiry_date'])}*" + (f" · ₹{premium}" if premium else "")
-                     + f" · No. {r['policy_no']}"]
-        else:   # very long names: name only, the PDFs carry the rest
-            block = [f"*{_number_emoji(n)} {_display_name(r['name'])[:40]}* · {_due_date(r['expiry_date'])}"]
-        blocks.append("\n".join(block))
-    policies = ("\n\n" if style == "full" else "\n").join(blocks)
-    if parts > 1:
-        policies += f"\n\n_Part {part} of {parts} — {total} policies in all; the rest come in the next message._"
-    template = FAMILY_REMINDER_MESSAGE if IS_REMINDER else FAMILY_NOTICE_MESSAGE
-    return template.replace("\r\n", "\n").format(
-        greeting=names.pop() if one_person else "Hello",
-        about=(f"{total} of your health policies are" if one_person
-               else f"{total} health policies on this number are"),
-        count=len(rows),
-        headline=f"{total} POLICIES" + (f" (PART {part} OF {parts})" if parts > 1 else ""),
-        policies=policies,
-        due_in=_due_in(rows[0]["expiry_date"]),
-        **_signature(),
-    )
-
-
-def _number_emoji(n: int) -> str:
-    return f"{n}\ufe0f\u20e3" if 1 <= n <= 9 else f"{n}."
-
-
-TOP_UP_WORDS = ("SURPLUS", "TOP UP", "TOP-UP", "TOPUP")   # Star Health's top-up plans (Super Surplus…)
-
-
-def _plan_name(row) -> str:
-    """'SUPER SURPLUS' → 'Super Surplus (top-up)'; '' when the plan is unknown."""
-    product = row.get("product_type", "").strip()
-    if not product:
-        return ""
-    name = product.title() if product.isupper() else product
-    if any(w in product.upper() for w in TOP_UP_WORDS) and "top" not in name.lower():
-        name += " (top-up)"
-    return name
-
-
-def _policy_title(row, one_person: bool) -> str:
-    """How a policy is named in a message for several policies.
-    Different people: 'Lakshmi Devi — Senior Citizens Red Carpet'.
-    One person with several policies (e.g. a base policy + a top-up): the PLAN tells
-    them apart — 'Family Health Optima', 'Super Surplus (top-up)'."""
-    plan = _plan_name(row)
-    if one_person:
-        return plan or f"Policy {row['policy_no']}"
-    return _display_name(row["name"]) + (f" — {plan}" if plan else "")
-
-
-def _notice_label(n: int, total: int, row, one_person: bool) -> str:
-    """Caption of PDF 2, 3… so each file clearly says which policy it is."""
-    return (f"📄 *Renewal notice {n} of {total}*\n"
-            f"*{_number_emoji(n)} {_policy_title(row, one_person)}*\n"
-            f"Policy No: {row['policy_no']} · Due {_due_date(row['expiry_date'])}")
-
-
-def _process_family(page, rows: list, part: int = 1, parts: int = 1, total: int = 0) -> list:
-    """Send several policies on one number together. rows: [(idx, row)], soonest due first.
-    Returns [(idx, status, reason)] — one result per policy.
-
-    Notice: the first PDF carries the whole message as its caption; each other PDF
-    follows in the SAME (already verified) chat with a one-line label. If the first
-    one doesn't go, the others aren't tried — they stay pending for the next run."""
-    results, ready = [], []
-    for idx, row in rows:
-        problem = _cannot_send(row["mobile"].strip(), row.get("pdf_path", "").strip())
-        if problem:
-            results.append((idx, *problem))
-        else:
-            ready.append((idx, row))
-    if len(ready) == 1:
-        idx, row = ready[0]
-        return results + [(idx, *_process_customer(page, row, row["mobile"].strip(), row.get("pdf_path", "").strip()))]
-    if not ready:
-        return results
-
-    phone = _normalise_phone(ready[0][1]["mobile"])
-    if SAFE_TEST_MODE:
-        log(f"  🟡 [SAFE TEST] Redirecting {phone} → {TEST_NUMBER}")
-        phone = _normalise_phone(TEST_NUMBER)
-    one_person = len({_display_name(r["name"]) for _, r in ready}) == 1
-    try:
-        # policies that can't go (no PDF…) aren't counted in the message — it only lists what it sends
-        message = _family_message([r for _, r in ready], part, parts, (total or len(rows)) - len(results))
-    except (KeyError, IndexError, ValueError) as e:
-        return results + [(idx, "Failed", f"family message template error ({e})") for idx, _ in ready]
-
-    if DRY_RUN_WHATSAPP:
-        log(f"  [DRY RUN] Would send {len(ready)} policies together to +{phone}")
-        return results + [(idx, "Sent", "") for idx, _ in ready]
-
-    try:
-        first_idx, first = ready[0]
-        status, reason = _send_whatsapp_message(page, phone, message,
-                                                None if IS_REMINDER else first.get("pdf_path", "").strip())
-        if status == "Not on WhatsApp":    # the same number for all of them
-            return results + [(idx, status, reason) for idx, _ in ready]
-        if IS_REMINDER or status != "Sent":
-            # a reminder is one text for all of them; a notice whose first part didn't go stops here
-            later = (status, reason) if IS_REMINDER else \
-                ("Failed", f"not sent — the first message to this number {status.lower()}; will go together next time")
-            return results + [(first_idx, status, reason)] + [(idx, *later) for idx, _ in ready[1:]]
-        results.append((first_idx, "Sent", ""))
-        for n, (idx, row) in enumerate(ready[1:], 2):
-            time.sleep(random.uniform(1, 2))
-            caption = _notice_label(n, len(ready), row, one_person)
-            status, reason = _send_pdf_with_caption(page, row.get("pdf_path", "").strip(), caption)
-            results.append((idx, status, reason))
-            if status != "Sent":
-                results += [(i, "Failed", "not sent — an earlier notice to this number didn't go")
-                            for i, _ in ready[n:]]
-                break
-        return results
-    except TargetClosedError as e:
-        done = {i for i, _, _ in results}
-        return results + [(idx, "Failed", f"browser closed ({e})") for idx, _ in ready if idx not in done]
-    except Exception as e:
-        _reset_ui(page)
-        done = {i for i, _, _ in results}
-        return results + [(idx, "Failed", f"unexpected error ({e})") for idx, _ in ready if idx not in done]
 
 
 # ─────────────────────────────────────────────────────────────
@@ -874,7 +775,7 @@ def _clear_box(page, box):
     """Empty a WhatsApp message/caption box (select all + delete inside it)."""
     try:
         box.click(timeout=3000)
-        page.keyboard.press("ControlOrMeta+A")
+        page.keyboard.press("Meta+A")
         page.keyboard.press("Backspace")
         time.sleep(0.2)
     except Exception:
@@ -882,9 +783,9 @@ def _clear_box(page, box):
 
 
 # Paste the way a browser does: a 'paste' event carrying the text. WhatsApp's
-# editor treats it exactly like Ctrl/Cmd+V (verified: identical result), but it
-# needs no OS keyboard or clipboard — so it works on a headless server and the
-# keyboard/mouse can't interfere.
+# editor treats it exactly like Cmd+V (same line breaks and *bold*), but it needs
+# no keyboard, no clipboard and no window focus — so your dad can keep using the
+# Mac while it sends, and nothing he types can land in a customer's chat.
 _PASTE_JS = """([sel, text]) => {
   const el = document.querySelector(sel);
   if (!el) return false;
@@ -898,10 +799,9 @@ _PASTE_JS = """([sel, text]) => {
 
 def _paste_into(page, box_selector: str, message: str) -> bool:
     """
-    Paste the message into the box (keeps line breaks and *bold* exactly as in
-    the template) and confirm it actually landed there. Never appends to an old
-    draft, retries once, and leaves the box empty if it still fails — so
-    nothing half-pasted can be sent later.
+    Paste the message into the box and confirm it actually landed there.
+    Never appends to an old draft, retries once, and leaves the box empty if it
+    still fails — so nothing half-pasted can be sent later.
     """
     box = page.locator(box_selector).first
     first_line = next((l for l in message.splitlines() if l.strip()), "").replace("*", "").strip()
@@ -926,7 +826,6 @@ def _paste_into(page, box_selector: str, message: str) -> bool:
     if _box_text(box):
         _clear_box(page, box)
     return False
-
 
 def _sent_history() -> dict:
     """{(mode, policy_no, expiry_date): sent_at} for every real send so far (test sends aren't recorded)."""
@@ -967,25 +866,6 @@ def _record_sent(row):
         ])
 
 
-# WhatsApp Web sometimes opens an announcement over everything ("What's new on
-# WhatsApp Web", tips) — especially right after linking. It hides the New chat
-# button, so close it the way a person would: its own Continue / OK / close button.
-# (The script lives in browser.py — the dashboard's WhatsApp screen uses it too.)
-
-
-def _dismiss_popups(page):
-    """Close WhatsApp announcement pop-ups (up to 3 stacked); never raises."""
-    try:
-        for _ in range(3):
-            clicked = page.evaluate(WHATSAPP_DISMISS_POPUP_JS)
-            if not clicked:
-                return
-            log(f"  ℹ️  Closed a WhatsApp pop-up ({clicked})")
-            time.sleep(1)
-    except Exception:
-        pass
-
-
 def _self_check(page) -> Optional[str]:
     """
     Before messaging anyone, prove WhatsApp search still behaves the way this
@@ -997,8 +877,8 @@ def _self_check(page) -> Optional[str]:
         result, _, info = _search_new_chat(page, SELF_CHECK_FAKE)
         if result != "not_found":
             return f"a fake number wasn't reported as 'not found' ({result} {info})".strip()
-        test = _normalise_phone(TEST_NUMBER or "")
-        if _valid_phone(test):
+        test = re.sub(r"\D", "", TEST_NUMBER or "")
+        if len(test) == 12:
             result, _, info = _search_new_chat(page, test)
             if result != "found":
                 return f"the test number {TEST_NUMBER} wasn't found ({result} {info})".strip()
@@ -1086,8 +966,7 @@ def _search_new_chat(page, phone: str):
     return "found", row, (title or "").strip()
 
 
-def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[str],
-                           image_path: Optional[str] = None) -> Tuple[str, str]:
+def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[str]) -> Tuple[str, str]:
     """
     Open the chat for `phone` and send `message` (as the PDF's caption when
     pdf_path is given). Returns (status, reason).
@@ -1131,8 +1010,6 @@ def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[st
     else:
         return "Failed", f"opened chat '{shown}' is not the search result '{title}'"
 
-    if image_path:
-        return _send_file_with_caption(page, image_path, message, photo=True)
     if not pdf_path:
         if not _paste_into(page, COMPOSE_BOX, message):
             return "Failed", "message did not paste into the chat box"
@@ -1149,87 +1026,77 @@ def _send_whatsapp_message(page, phone: str, message: str, pdf_path: Optional[st
 
 def _send_pdf_with_caption(page, pdf_path: str, message: str) -> Tuple[str, str]:
     """Attach → Document → pick PDF → paste caption → Send (one message)."""
-    return _send_file_with_caption(page, pdf_path, message, photo=False)
-
-
-def _send_file_with_caption(page, pdf_path: str, message: str, photo: bool) -> Tuple[str, str]:
-    """Attach → Document (a PDF) or Photos & videos (a card image) → pick the file →
-    paste caption → Send (one message)."""
     with open(pdf_path, "rb") as f:
-        head = f.read(8)
-    if not photo and head[:4] != b"%PDF":
-        return "Failed", "PDF file is corrupt"
-    if photo and head != b"\x89PNG\r\n\x1a\n":
-        return "Failed", "card image is missing or damaged"
-    menu_item = ATTACH_PHOTOS if photo else ATTACH_DOCUMENT
+        if f.read(4) != b"%PDF":
+            return "Failed", "PDF file is corrupt"
 
     abs_path = os.path.abspath(pdf_path)
     file_name = os.path.basename(abs_path)
     log(f"  Attaching: {file_name}")
 
+    page.locator(ATTACH_BTN).first.click(timeout=10000)
+    time.sleep(1)
     # The attach menu is rendered last; a chat bubble saying "Document" must not match.
-    # Two tries: right after WhatsApp opens, a tooltip (e.g. "Now you can make voice and
-    # video calls") can appear by the chat header and the first click opens nothing.
-    doc_item = None
-    for attempt in (1, 2):
-        _dismiss_popups(page)
-        page.locator(ATTACH_BTN).first.click(timeout=10000)
-        item = page.get_by_text(menu_item, exact=True).filter(visible=True).last
-        try:
-            item.wait_for(state="visible", timeout=6000)
-            doc_item = item
-            break
-        except Exception:
-            log(f"  ⚠️  Attach menu didn't open (try {attempt}/2)")
-            time.sleep(1)     # no Escape: with no menu open it would close the (verified) chat
-    if doc_item is None:
-        return "Failed", "the attach menu didn't open — nothing was sent"
+    doc_item = page.get_by_text("Document", exact=True).filter(visible=True).last
 
-    with page.expect_file_chooser(timeout=10000) as fc:
+    if ATTACH_WITH_FINDER:
         doc_item.click(timeout=10000)
-    fc.value.set_files(abs_path)
+        time.sleep(2.5)
+        subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'])
+        pyperclip.copy(abs_path)
+        pyautogui.hotkey("command", "shift", "g")
+        time.sleep(0.8)
+        pyautogui.hotkey("command", "v")
+        time.sleep(0.5)
+        pyautogui.press("return")
+        time.sleep(0.8)
+        pyautogui.press("return")
+    else:
+        with page.expect_file_chooser(timeout=10000) as fc:
+            doc_item.click(timeout=10000)
+        fc.value.set_files(abs_path)
 
     # The preview must show THIS customer's file before anything is sent.
     try:
         page.wait_for_selector(CAPTION_BOX, timeout=20000)
-        if not photo:      # a photo preview has no file name to check — the editor opening is enough
-            preview_matched = False
-            clean_pol = re.sub(r"\D", "", file_name)
-            css_name = file_name.replace("\\", "\\\\").replace("'", "\\'")   # e.g. D'SOUZA_123.pdf
+        preview_matched = False
+        clean_pol = re.sub(r"\D", "", file_name)
+        safe_name = file_name.replace("'", "\\'")
+
+        try:
+            page.wait_for_selector(f"[aria-label^='Open document, {safe_name}']", timeout=5000)
+            preview_matched = True
+        except Exception:
+            pass
+
+        if not preview_matched and clean_pol:
             try:
-                page.wait_for_selector(PREVIEW_DOC.format(file_name=css_name), timeout=5000)
+                page.wait_for_selector(f"[aria-label*='{clean_pol}']", timeout=5000)
                 preview_matched = True
             except Exception:
                 pass
 
-            if not preview_matched and clean_pol:
-                try:
-                    page.wait_for_selector(f"[aria-label*='{clean_pol}']", timeout=5000)
-                    preview_matched = True
-                except Exception:
-                    pass
-
-            if not preview_matched:
-                has_match = page.evaluate("""(name, pol) => {
-                    const els = document.querySelectorAll("[aria-label*='Open document'], [data-testid='media-caption-input-container']");
-                    for (const el of els) {
-                        const label = el.getAttribute("aria-label") || "";
-                        const text = el.innerText || "";
-                        if (label.includes(name) || text.includes(name) || (pol && (label.includes(pol) || text.includes(pol)))) {
-                            return true;
-                        }
+        if not preview_matched:
+            has_match = page.evaluate("""(name, pol) => {
+                const els = document.querySelectorAll("[aria-label*='Open document'], [data-testid='media-caption-input-container']");
+                for (const el of els) {
+                    const label = el.getAttribute("aria-label") || "";
+                    const text = el.innerText || "";
+                    if (label.includes(name) || text.includes(name) || (pol && (label.includes(pol) || text.includes(pol)))) {
+                        return true;
                     }
-                    return false;
-                }""", file_name, clean_pol)
-                if has_match:
-                    preview_matched = True
+                }
+                return false;
+            }""", file_name, clean_pol)
+            if has_match:
+                preview_matched = True
 
-            if not preview_matched:
-                _reset_ui(page)
-                return "Failed", "document preview did not show the right PDF"
+        if not preview_matched:
+            _reset_ui(page)
+            return "Failed", "document preview did not show the right PDF"
     except Exception:
         _reset_ui(page)
-        return "Failed", "the photo editor did not open" if photo else "document preview did not show the right PDF"
+        return "Failed", "document preview did not show the right PDF"
     time.sleep(1)
 
     if not _paste_into(page, CAPTION_BOX, message):
@@ -1247,42 +1114,41 @@ def _send_file_with_caption(page, pdf_path: str, message: str, photo: bool) -> T
     return _confirm_left(page, ids_before)
 
 
-_IDS_JS = "(sel) => [...document.querySelectorAll(sel)].map(r => r.getAttribute('data-id'))"
-_NEW_STATUS_JS = """([sel, known, labels]) => {
+# WhatsApp labels each of your messages Pending (clock) → Sent → Delivered → Read.
+CHAT_TITLE = "#main header [data-testid='conversation-info-header-chat-title']"
+_IDS_JS = "() => [...document.querySelectorAll('#main [data-id]')].map(r => r.getAttribute('data-id'))"
+_NEW_STATUS_JS = """(known) => {
   const seen = new Set(known);
-  const re = new RegExp('^(' + labels.join('|') + ')$', 'i');
-  return [...document.querySelectorAll(sel)]
+  return [...document.querySelectorAll('#main [data-id]')]
     .filter(r => !seen.has(r.getAttribute('data-id')))
     .map(r => ([...r.querySelectorAll('[aria-label]')].map(e => e.getAttribute('aria-label').trim())
-               .find(a => re.test(a)) || ''));
+               .find(a => /^(pending|sent|delivered|read)$/i.test(a)) || ''));
 }"""
 
 
 def _message_ids(page) -> list:
     try:
-        return page.evaluate(_IDS_JS, MESSAGE_ROW)
+        return page.evaluate(_IDS_JS)
     except Exception:
         return []
 
 
 def _confirm_left(page, ids_before: list, wait_seconds: int = 30) -> Tuple[str, str]:
     """'Sent' only once the NEW message in the chat shows Sent / Delivered / Read —
-    i.e. it really left. Still Pending (clock) means no internet: 'Unconfirmed',
-    which the review screen does NOT re-tick, so it can't go out twice."""
-    labels = list(MESSAGE_LEFT_STATUSES) + [MESSAGE_PENDING_STATUS]
+    i.e. it really left this computer. Still Pending (clock) means no internet:
+    'Unconfirmed', which the review screen does NOT re-tick, so it can't go out twice."""
     statuses = []
     deadline = time.time() + wait_seconds
     while time.time() < deadline:
         try:
-            statuses = [s.lower() for s in page.evaluate(_NEW_STATUS_JS, [MESSAGE_ROW, ids_before, labels])]
+            statuses = page.evaluate(_NEW_STATUS_JS, ids_before)
         except Exception:
             statuses = []
-        left = [s for s in statuses if s in MESSAGE_LEFT_STATUSES]
-        if left:
-            log(f"  ✓ WhatsApp shows it as {left[0].capitalize()}")
+        if any(s.lower() in ("sent", "delivered", "read") for s in statuses):
+            log(f"  ✓ WhatsApp shows it as {next(s for s in statuses if s.lower() in ('sent', 'delivered', 'read'))}")
             return "Sent", ""
         time.sleep(1)
-    if MESSAGE_PENDING_STATUS in statuses:
+    if any(s.lower() == "pending" for s in statuses):
         return "Unconfirmed", "still pending after 30s (internet?) — check WhatsApp before re-sending"
     return "Unconfirmed", "couldn't see the message in the chat — check WhatsApp before re-sending"
 
