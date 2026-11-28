@@ -163,6 +163,55 @@ class CardReading(unittest.TestCase):
         self.assertEqual(page.locator("[role=dialog]").count(), 0)
         page.close()
 
+    def test_infinite_scroll_resume_past_seen_batches(self):
+        from unittest.mock import patch
+        import pandas as pd
+
+        page = self.browser.new_page()
+        page.set_viewport_size({"width": 1200, "height": 760})
+        page.set_content("""
+        <div class="app-content" style="height: 600px; overflow-y: auto;">
+          <div class="infinite-scroll-container" id="list"></div>
+        </div>
+        <script>
+          const list = document.getElementById('list');
+          const sc = document.querySelector('.app-content');
+          let nextIdx = 0;
+          function appendBatch(n) {
+            for (let i = 0; i < n; i++) {
+              nextIdx += 1;
+              const pno = '70000000000000' + String(nextIdx).padStart(2, '0');
+              const d = document.createElement('div');
+              d.className = 'card';
+              d.style.cssText = 'height: 310px; border: 1px solid #ccc; margin-bottom: 10px;';
+              d.innerHTML = `<div>CUSTOMER ${nextIdx}</div><div>ASSURE INSURANCE</div>` +
+                `<div><p>Policy Number</p><p>${pno}</p></div>` +
+                `<div><p>Expiry Date</p><p>15-12-2026</p></div>` +
+                `<div><p>Sum Insured</p><p>5,00,000</p></div>` +
+                `<div><p>Total Premium</p><p>&#8377;10,000</p></div>`;
+              list.appendChild(d);
+            }
+          }
+          appendBatch(10);
+          sc.addEventListener('scroll', () => {
+            if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 50) {
+              if (nextIdx === 10) appendBatch(9);
+              else if (nextIdx === 19) appendBatch(6);
+            }
+          });
+        </script>
+        """)
+        pre_seen = {f"70000000000000{i:02d}" for i in range(1, 16)}
+        df = pd.DataFrame(columns=scraper.COLUMNS)
+        with patch.object(scraper, "SKIP_DOWNLOAD", True), \
+             patch.object(scraper, "SKIP_DOB", True), \
+             patch.object(scraper, "_get_mobile_number", return_value="9876543210"), \
+             patch.object(scraper, "save_csv"):
+            out = scraper._process_all_cards(page, None, df, seen_ids=pre_seen)
+        self.assertEqual(len(out), 10)
+        self.assertEqual(out["policy_no"].tolist(), [f"70000000000000{i:02d}" for i in range(16, 26)])
+        page.close()
+
 class MembersText(unittest.TestCase):
     """The panel's text without a browser — the shapes the portal may use."""
     def test_empty_values_do_not_steal_the_next_label(self):

@@ -361,9 +361,10 @@ def run_scraper() -> bool:
     # ── Start Chrome with the saved portal session and scrape (auto-resumes if Chrome closes mid-way) ──
     seen_ids = set()
     success = False
-    for attempt in range(1, 4):
+    max_attempts = 5
+    for attempt in range(1, max_attempts + 1):
         log("Starting Chrome for the Star Health portal…" if attempt == 1
-            else f"🔄 Relaunching Chrome to resume scraping (attempt {attempt}/3, {len(seen_ids)} card(s) already saved)…")
+            else f"🔄 Relaunching Chrome to resume scraping (attempt {attempt}/{max_attempts}, {len(seen_ids)} card(s) already saved)…")
         try:
             chrome_proc = chrome.launch("portal")
         except Exception as e:
@@ -375,7 +376,7 @@ def run_scraper() -> bool:
             _run_with_playwright(chrome_proc, df, seen_ids=seen_ids)
             success = True
         except Exception as e:
-            if "has been closed" in str(e) and not os.path.exists(STOP_FLAG) and attempt < 3:
+            if "has been closed" in str(e) and not os.path.exists(STOP_FLAG) and attempt < max_attempts:
                 log(f"⚠️  Portal Chrome window/tab closed mid-scrape (proc exit={chrome_proc.poll()}) — resuming after {len(seen_ids)} card(s)…")
                 retry_closed = True
             elif "has been closed" in str(e):
@@ -531,16 +532,18 @@ def _dismiss_open_menus(page):
         pass
 
 
-def _scroll_cards_down(page, step_px: int = 500) -> bool:
+def _scroll_cards_down(page, step_px: int = 500, to_bottom: bool = False) -> bool:
     """
-    Scroll the renewal card list down by ~one half-viewport (`step_px`) so
-    virtual-scroll containers never jump over adjacent cards.
+    Scroll the renewal card list down so infinite/virtual-scroll containers load
+    the next batch of cards. When `to_bottom=True` (no unseen cards in the current
+    viewport, e.g. while skipping already-scraped cards after resume), jump straight
+    to the bottom of the scroll container so infinite-scroll loads the next page.
     Returns True if any scroll container (or window) actually moved down.
     """
     _dismiss_open_menus(page)
     try:
         moved = page.evaluate("""
-        ([step, label]) => {
+        ([step, label, toBottom]) => {
             const labels = [...document.querySelectorAll('*')].filter(
                 el => el.children.length === 0 &&
                       ((el.textContent || '').replace(/\\u00a0/g, ' ').replace(/[:\\s]+$/g, '').trim().toLowerCase() === label.toLowerCase() ||
@@ -549,10 +552,10 @@ def _scroll_cards_down(page, step_px: int = 500) -> bool:
             );
             let scroller = null;
             if (labels.length > 0) {
-                let p = labels[0].parentElement;
+                let p = labels[labels.length - 1].parentElement;
                 while (p && p !== document.body && p !== document.documentElement) {
                     const st = getComputedStyle(p);
-                    if ((st.overflowY === 'auto' || st.overflowY === 'scroll') &&
+                    if ((st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay') &&
                         p.scrollHeight > p.clientHeight + 20) {
                         scroller = p;
                         break;
@@ -560,25 +563,34 @@ def _scroll_cards_down(page, step_px: int = 500) -> bool:
                     p = p.parentElement;
                 }
             }
+            if (!scroller) {
+                const app = document.querySelector('.app-content');
+                if (app && app.scrollHeight > app.clientHeight + 20) scroller = app;
+            }
             const target = scroller || document.scrollingElement || document.documentElement;
             const before = target ? target.scrollTop : window.scrollY;
             if (scroller) {
-                scroller.scrollTop += step;
+                const delta = toBottom ? scroller.scrollHeight : Math.max(step, Math.round(scroller.clientHeight * 0.85));
+                scroller.scrollTop = toBottom ? scroller.scrollHeight : (scroller.scrollTop + delta);
                 if (scroller.scrollTop > before) return true;
             }
-            window.scrollBy(0, step);
-            const after = target ? target.scrollTop : window.scrollY;
-            return after > before;
+            const winBefore = window.scrollY;
+            window.scrollBy(0, toBottom ? document.documentElement.scrollHeight : step);
+            return (target ? target.scrollTop > before : false) || window.scrollY > winBefore;
         }
-        """, [step_px, CARD_POLICY_LABEL])
+        """, [step_px, CARD_POLICY_LABEL, to_bottom])
         if not moved:
             try:
-                page.locator(f"text='{CARD_POLICY_LABEL}'").last.hover(timeout=2_000)
+                loc = page.locator(f"text=/{CARD_POLICY_LABEL}|Policy\\\\s*(?:Number|No)/i").last
+                loc.scroll_into_view_if_needed(timeout=2_000)
+                loc.hover(timeout=2_000)
             except Exception:
                 pass
-            page.mouse.wheel(delta_x=0, delta_y=step_px)
+            page.mouse.wheel(delta_x=0, delta_y=max(step_px, 800))
         return bool(moved)
     except Exception as e:
+        if "has been closed" in str(e):
+            raise
         log(f"  [DEBUG] Scroll step failed: {e}")
         return False
 
@@ -599,6 +611,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame, seen_ids: Optional[set] = No
     paid, so whoever still appears here genuinely still needs a reminder.
     """
     seen_ids          = seen_ids if seen_ids is not None else set()
+    known_dom_ids     = set()
     seen_name_counts  = {}
     total_processed   = len(seen_ids)
     no_new_streak     = 0
@@ -609,6 +622,9 @@ def _process_all_cards(page, ctx, df: pd.DataFrame, seen_ids: Optional[set] = No
     while True:
         # Get all currently visible policy numbers on the page
         visible_policies = _get_visible_policy_numbers(page)
+        vis_keys = [_clean_str(p) for p in visible_policies if _clean_str(p)]
+        dom_grew = any(k not in known_dom_ids for k in vis_keys)
+        known_dom_ids.update(vis_keys)
         log(f"  Visible policies: {visible_policies}")
 
         added_this_round = 0
@@ -731,7 +747,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame, seen_ids: Optional[set] = No
         if stopped or total_processed >= MAX_TEST_CARDS:
             break
 
-        if added_this_round == 0:
+        if added_this_round == 0 and not dom_grew:
             no_new_streak += 1
             if no_new_streak >= 4:
                 log("  No new cards after 4 scrolls — done.")
@@ -739,13 +755,15 @@ def _process_all_cards(page, ctx, df: pd.DataFrame, seen_ids: Optional[set] = No
         else:
             no_new_streak = 0
 
-        # Scroll incrementally (~500 px) so virtual-scroll containers never skip rows
-        _scroll_cards_down(page, step_px=500)
+        # When every visible card was already processed/seen, jump to the bottom
+        # of the scroll container so infinite-scroll loads the next batch immediately.
+        _scroll_cards_down(page, step_px=500, to_bottom=(added_this_round == 0))
 
-        # Wait for lazy/virtual-scroll cards to mount
+        # Wait for lazy/infinite-scroll cards to mount (including already-seen batches during resume)
         deadline = time.time() + 3.5
         while time.time() < deadline:
-            if any(_clean_str(p) not in seen_ids for p in _get_visible_policy_numbers(page)):
+            cur_keys = [_clean_str(p) for p in _get_visible_policy_numbers(page) if _clean_str(p)]
+            if any(k not in seen_ids or k not in known_dom_ids for k in cur_keys):
                 break
             time.sleep(0.25)
 
