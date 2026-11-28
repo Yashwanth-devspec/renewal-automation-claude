@@ -1,14 +1,16 @@
 import { useState } from 'react'
 import { X, FileText } from 'lucide-react'
+import type { PortfolioFormat } from '../utils/api'
 
 interface PortfolioModalProps {
   selectedCount: number
-  onConfirm: (title: string) => Promise<void>
+  onConfirm: (title: string, format: PortfolioFormat) => Promise<void>
   onClose: () => void
 }
 
 export default function PortfolioModal({ selectedCount, onConfirm, onClose }: PortfolioModalProps) {
   const [title, setTitle] = useState('')
+  const [format, setFormat] = useState<PortfolioFormat>('pdf')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -17,7 +19,7 @@ export default function PortfolioModal({ selectedCount, onConfirm, onClose }: Po
     setLoading(true)
     setError('')
     try {
-      await onConfirm(title.trim())
+      await onConfirm(title.trim(), format)
       onClose()
     } catch (e: any) {
       setError(e.message || 'Failed to generate portfolio')
@@ -75,10 +77,36 @@ export default function PortfolioModal({ selectedCount, onConfirm, onClose }: Po
         </div>
 
         {/* Description */}
-        <p style={{ fontSize: '0.83rem', color: 'var(--text-muted)', marginBottom: '1.5rem', lineHeight: 1.6 }}>
-          This will generate a professional health insurance statement for the selected policies.
-          The statement will be saved as an HTML file you can send directly to your client on WhatsApp.
+        <p style={{ fontSize: '0.83rem', color: 'var(--text-muted)', marginBottom: '1.1rem', lineHeight: 1.55 }}>
+          Choose a format for your client: a <strong>Single-Scroll PDF</strong> for executive readability on WhatsApp, or an <strong>Excel Breakdown</strong> when families or companies want a filterable table with totals.
         </p>
+
+        {/* Format Picker */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '0.5rem', marginBottom: '1.25rem' }}>
+          {([
+            ['pdf', 'VIP Portfolio PDF (.pdf) — Single continuous scroll', 'Zero page breaks · clickable WhatsApp & Call links · native preview'],
+            ['xlsx', 'Family / Group Excel Breakdown (.xlsx)', 'Formatted sheet + Member Summary tab with live =SUM totals'],
+            ['html', 'Interactive Web Statement (.html)', 'Interactive tabs in browser or Chrome print'],
+          ] as const).map(([key, heading, sub]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFormat(key)}
+              style={{
+                textAlign: 'left',
+                padding: '0.6rem 0.85rem',
+                borderRadius: '10px',
+                cursor: 'pointer',
+                border: format === key ? '1.5px solid #6366f1' : '1px solid var(--card-border)',
+                background: format === key ? 'rgba(99,102,241,0.14)' : 'rgba(255,255,255,0.03)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <div style={{ fontSize: '0.82rem', fontWeight: 700 }}>{heading}</div>
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 2 }}>{sub}</div>
+            </button>
+          ))}
+        </div>
 
         {/* Title Input */}
         <div style={{ marginBottom: '1.5rem' }}>

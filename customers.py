@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS policies (
     mobile_source      TEXT DEFAULT '',   -- portal | manual | renewal (carried from last year)
     dob                TEXT DEFAULT '',   -- DD/MM/YYYY, policyholder (adult 1)
     pdf_path           TEXT DEFAULT '',
+    manual_status      TEXT DEFAULT '',   -- '' | 'pending' | 'renewed' | 'not_renewed'
     sources            TEXT DEFAULT '',   -- scrape, report
     first_seen         TEXT DEFAULT '',
     updated_at         TEXT DEFAULT ''
@@ -92,6 +93,9 @@ def connect(path: str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(policies)")}
+    if "manual_status" not in cols:
+        conn.execute("ALTER TABLE policies ADD COLUMN manual_status TEXT DEFAULT ''")
     return conn
 
 
@@ -333,6 +337,25 @@ def set_mobile(conn, policy_no: str, mobile: str) -> bool:
         cur = conn.execute("UPDATE policies SET mobile=?, mobile_source='manual', updated_at=? WHERE policy_no=?",
                            (digits, datetime.now().isoformat(timespec="seconds"), policy_no))
         link_renewals(conn)
+    return cur.rowcount == 1
+
+
+VALID_MANUAL_STATUSES = {"", "pending", "renewed", "not_renewed"}
+
+
+def set_manual_status(conn, policy_no: str, manual_status: str) -> bool:
+    """Manually mark one policy in the monthly register as renewed (green),
+    not_renewed (red), or pending/clear."""
+    val = clean(manual_status).lower()
+    if val not in VALID_MANUAL_STATUSES:
+        raise ValueError("Invalid status (expected 'renewed', 'not_renewed', or 'pending')")
+    if val == "":
+        val = "pending"
+    with conn:
+        cur = conn.execute(
+            "UPDATE policies SET manual_status=?, updated_at=? WHERE policy_no=?",
+            (val, datetime.now().isoformat(timespec="seconds"), policy_no),
+        )
     return cur.rowcount == 1
 
 

@@ -1,17 +1,20 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
-import { FileDown, FileSpreadsheet, Search, Printer, Users, X } from 'lucide-react'
-import { apiFetch, downloadCsv, downloadPdfs, downloadPrintBundle, generatePortfolio } from '../utils/api'
+import { FileDown, FileSpreadsheet, Search, Printer, Users, X, Eye } from 'lucide-react'
+import { apiFetch, downloadCsv, downloadPdfs, downloadPrintBundle, generatePortfolio, openRenewalPdf, type PortfolioFormat } from '../utils/api'
 import { useBackend } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 import PortfolioModal from './PortfolioModal'
 
-type Row = Record<string, string>
+interface Row {
+  [key: string]: any
+  has_pdf?: boolean
+}
 
 /** One clear WhatsApp status per customer, from what phase 2 wrote in the CSV. */
 function sendState(r: Row): { text: string, cls: string, title?: string } {
   const st = (r.send_status || '').trim()
-  if (st === 'Sent') return { text: `Sent${r.sent_at ? ' · ' + r.sent_at.split(' ')[1] : ''}`, cls: 'badge-green', title: r.sent_at }
+  if (st === 'Sent') return { text: `Sent${r.sent_at ? ' · ' + String(r.sent_at).split(' ')[1] : ''}`, cls: 'badge-green', title: r.sent_at }
   if (st.startsWith('Failed')) return { text: 'Failed', cls: 'badge-red', title: st }
   if (st) return { text: st.split(':')[0].replace(' in review', ''), cls: 'badge-amber', title: st }
   if ((r.notice_sent || r.reminder_sent || '').toLowerCase() === 'no') return { text: 'Waiting', cls: 'badge-grey' }
@@ -32,14 +35,18 @@ export default function DataTable() {
     apiFetch('/api/csv').then(r => r.json()).then(d => setRows(d.rows || [])).catch(() => {})
   }, [csv?.version])
 
-  // Files live on the server — these download them to this computer's Downloads folder
   const download = (fn: () => Promise<void>) => async () => {
     setError('')
     try { await fn() } catch (e: any) { setError(e.message || 'Download failed') }
   }
 
+  const handleOpenPdf = async (policyNo: string) => {
+    setError('')
+    try { await openRenewalPdf(policyNo) } catch (e: any) { setError(e.message || 'Could not open renewal notice PDF') }
+  }
+
   const q = query.trim().toLowerCase()
-  const shown = q ? rows.filter(r => [r.name, r.policy_no, r.mobile].some(v => (v || '').toLowerCase().includes(q))) : rows
+  const shown = q ? rows.filter(r => [r.name, r.policy_no, r.mobile].some(v => String(v || '').toLowerCase().includes(q))) : rows
   const grace = rows.some(r => r.grace_expiry)
   const hasDob = rows.some(r => r.dob)
 
@@ -60,8 +67,8 @@ export default function DataTable() {
     }
   }
 
-  const handleGenerate = async (title: string) => {
-    await generatePortfolio(Array.from(selected), title)
+  const handleGenerate = async (title: string, format: PortfolioFormat) => {
+    await generatePortfolio(Array.from(selected), title, format)
   }
 
   const allSelected = shown.length > 0 && shown.every(r => selected.has(r.policy_no))
@@ -73,7 +80,7 @@ export default function DataTable() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
         <div>
           <div style={{ fontWeight: 600, fontSize: '1.05rem' }}>
-            {rows.length} customer{rows.length !== 1 && 's'}
+            {rows.length} {rows.length === 1 ? 'policy' : 'policies'}
             {csv?.run_label && rows.length > 0 && <span className="badge badge-grey" style={{ marginLeft: 10 }}>{csv.run_label} list</span>}
           </div>
           {csv?.scraped_at && rows.length > 0 && (
@@ -87,9 +94,9 @@ export default function DataTable() {
             <Search size={16} />
             <input className="input-field" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search name, policy or mobile" />
           </div>
-          <button className="outline-btn btn-sm" onClick={download(downloadPdfs)} disabled={!rows.length}><FileDown size={16} /> PDFs (zip)</button>
-          <button className="outline-btn btn-sm" onClick={download(downloadPrintBundle)} disabled={!rows.length}><Printer size={16} /> Print Bundle</button>
-          <button className="outline-btn btn-sm" onClick={download(downloadCsv)} disabled={!rows.length}><FileSpreadsheet size={16} /> Download CSV</button>
+          <button className="outline-btn btn-sm" onClick={download(() => downloadPdfs())} disabled={!rows.length}><FileDown size={16} /> PDFs (zip)</button>
+          <button className="outline-btn btn-sm" onClick={download(() => downloadPrintBundle())} disabled={!rows.length}><Printer size={16} /> Print Bundle</button>
+          <button className="outline-btn btn-sm" onClick={download(() => downloadCsv())} disabled={!rows.length}><FileSpreadsheet size={16} /> Download CSV</button>
         </div>
       </div>
 
@@ -118,51 +125,25 @@ export default function DataTable() {
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <span
-              style={{
-                background: '#5865f2',
-                color: '#fff',
-                padding: '3px 8px',
-                borderRadius: '999px',
-                fontSize: '0.8rem',
-                fontWeight: 700,
-              }}
-            >
+            <span style={{ background: '#5865f2', color: '#fff', padding: '3px 8px', borderRadius: '999px', fontSize: '0.8rem', fontWeight: 700 }}>
               {selected.size}
             </span>
             <span style={{ fontSize: '0.9rem', color: '#f2f3f5' }}>
-              <strong>Policies selected</strong> for family/group portfolio
+              <strong>Policies selected</strong> for VIP statement or Excel breakdown
             </span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
             <button
               onClick={() => setSelected(new Set())}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: 'var(--text-muted)',
-                fontSize: '0.82rem',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 4,
-              }}
+              style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}
             >
               <X size={14} /> Clear selection
             </button>
-
             <button
               className="premium-btn"
               onClick={() => setShowModal(true)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '0.55rem 1.15rem',
-                fontSize: '0.88rem',
-                fontWeight: 600,
-              }}
+              style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0.55rem 1.15rem', fontSize: '0.88rem', fontWeight: 600 }}
             >
               <Users size={16} /> Generate VIP Family Portfolio
             </button>
@@ -193,6 +174,7 @@ export default function DataTable() {
               <th>Premium</th>
               <th>Product</th>
               {hasDob && <th>DOB</th>}
+              <th>Renewal Notice</th>
               <th>WhatsApp</th>
             </tr>
           </thead>
@@ -227,13 +209,27 @@ export default function DataTable() {
                   <td className="nowrap">{r.premium ? `₹${r.premium}` : '—'}</td>
                   <td style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{r.product_type}</td>
                   {hasDob && <td className="nowrap">{r.dob || '—'}</td>}
+                  <td className="nowrap" onClick={e => e.stopPropagation()}>
+                    {r.has_pdf ? (
+                      <button
+                        className="outline-btn btn-sm"
+                        style={{ padding: '0.25rem 0.6rem', fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                        onClick={() => handleOpenPdf(r.policy_no)}
+                        title={`View renewal notice PDF for ${r.name}`}
+                      >
+                        <Eye size={13} /> View PDF
+                      </button>
+                    ) : (
+                      <span style={{ color: 'var(--text-muted)' }}>—</span>
+                    )}
+                  </td>
                   <td className="nowrap">{s.cls ? <span className={`badge ${s.cls}`} title={s.title}>{s.text}</span> : '—'}</td>
                 </tr>
               )
             })}
             {shown.length === 0 && (
               <tr>
-                <td colSpan={11} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '3rem 1rem' }}>
+                <td colSpan={12} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '3rem 1rem' }}>
                   {rows.length ? `No customer matches “${query}”.` : 'No customers yet — start a run from the Dashboard.'}
                 </td>
               </tr>

@@ -173,6 +173,45 @@ class TwoComputers(unittest.TestCase):
         with self.assertRaises(sync.SyncError):
             sync.setup(tempfile.mkdtemp(), self.drive, "short", "x")
 
+    def test_manual_status_renewed_not_renewed_and_pending_sync_across_computers(self):
+        # Computer 1 (dad) scrapes a policy; Computer 2 (mac) scrapes it later too
+        self.dad.scrape([{"name": "LAKSHMI", "policy_no": PNO, "mobile": "9876543210", "expiry_date": "23-11-2026",
+                          "premium": "22,680"}])
+        self.dad.sync()
+        self.mac.scrape([{"name": "LAKSHMI", "policy_no": PNO, "mobile": "9876543210", "expiry_date": "23-11-2026",
+                          "premium": "22,680"}])
+        self.mac.sync()
+
+        # Dad marks it Renewed -> Mac receives 'renewed'
+        conn = book.connect(self.dad.db)
+        self.assertTrue(book.set_manual_status(conn, PNO, "renewed"))
+        with conn:
+            conn.execute("UPDATE policies SET updated_at='2099-01-01T00:00:01' WHERE policy_no=?", (PNO,))
+        conn.close()
+        self.dad.sync()
+        self.mac.sync()
+        self.assertEqual(self.mac.policy(PNO)[0]["manual_status"], "renewed")
+
+        # Mac marks it Not Renewed -> Dad receives 'not_renewed'
+        conn = book.connect(self.mac.db)
+        self.assertTrue(book.set_manual_status(conn, PNO, "not_renewed"))
+        with conn:
+            conn.execute("UPDATE policies SET updated_at='2099-01-01T00:00:02' WHERE policy_no=?", (PNO,))
+        conn.close()
+        self.mac.sync()
+        self.dad.sync()
+        self.assertEqual(self.dad.policy(PNO)[0]["manual_status"], "not_renewed")
+
+        # Dad clears back to '' (-> stored as 'pending') -> Mac receives 'pending'
+        conn = book.connect(self.dad.db)
+        self.assertTrue(book.set_manual_status(conn, PNO, ""))
+        with conn:
+            conn.execute("UPDATE policies SET updated_at='2099-01-01T00:00:03' WHERE policy_no=?", (PNO,))
+        conn.close()
+        self.dad.sync()
+        self.mac.sync()
+        self.assertEqual(self.mac.policy(PNO)[0]["manual_status"], "pending")
+
 
 if __name__ == "__main__":
     unittest.main()

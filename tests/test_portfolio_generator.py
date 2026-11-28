@@ -47,11 +47,28 @@ class TestPortfolioGenerator(unittest.TestCase):
         self.assertIn("51,992", html)
         self.assertIn("Confirm Renewal on WhatsApp", html)
         self.assertIn("Active · Protected", html)
+        self.assertIn("Licensed Insurance Advisory", html)
+        self.assertIn("LIC Life &amp; Wealth Plans", html)
+        self.assertIn("Vehicle &amp; Motor Insurance", html)
         self.assertNotIn("quick-renew", html)
         self.assertNotIn("Pay Online — Star Health Portal", html)
         # Verify no emojis
         for emoji in ["📋", "🚀", "💬", "📞", "🏥", "🧾", "🛡️"]:
             self.assertNotIn(emoji, html)
+
+    def test_member_grouping_merges_same_mobile_honorific_and_separates_different_mobiles(self):
+        rows = [
+            {"name": "ALIPASHA", "policy_no": "9417162204085960", "expiry_date": "28-11-2026", "mobile": "9876543210", "premium": "700", "sum_insured": "10,00,000", "product_type": "ACCIDENT CARE", "dob": ""},
+            {"name": "MR.ALIPASHA", "policy_no": "8122112105049411", "expiry_date": "29-11-2026", "mobile": "9876543210", "premium": "8,113", "sum_insured": "5,00,000", "product_type": "ASSURE INSURANCE", "dob": ""},
+            {"name": "SURESH", "policy_no": "1260112105079499", "expiry_date": "29-11-2026", "mobile": "9999999999", "premium": "10,126", "sum_insured": "5,00,000", "product_type": "ASSURE INSURANCE", "dob": ""},
+            {"name": "SURESH", "policy_no": "8851112402023379", "expiry_date": "29-11-2026", "mobile": "5551234567", "premium": "8,113", "sum_insured": "5,00,000", "product_type": "ASSURE INSURANCE", "dob": ""},
+        ]
+        html = generate_portfolio_html(rows, "workers health and PA NOV 2026")
+        self.assertIn("3 Members", html)
+        self.assertIn("Due 28-Nov – 29-Nov-2026", html)
+        self.assertIn("+91 9999999999", html)
+        self.assertIn("+91 5551234567", html)
+        self.assertIn("Personal Accident Cover", html)
 
 if __name__ == "__main__":
     unittest.main()

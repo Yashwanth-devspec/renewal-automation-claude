@@ -63,23 +63,76 @@ async function downloadFrom(path: string, fallbackName: string, emptyMessage: st
 }
 
 /**
- * Download the current renewals.csv export (e.g. Renewal_2026-10-25.csv).
+ * Download the current renewals.csv export (or saved month export, e.g. ?month=2026-12).
  * Resolves only once the file content is in hand, so a run started right
  * after this can't clear the CSV before it is saved.
  */
-export const downloadCsv = () =>
-  downloadFrom('/api/renewals/export', 'renewals.csv', 'No renewals data to download')
+export const downloadCsv = (month?: string) =>
+  downloadFrom(
+    `/api/renewals/export${month ? `?month=${encodeURIComponent(month)}` : ''}`,
+    month ? `Renewals_${month}.csv` : 'renewals.csv',
+    'No renewals data to download',
+  )
 
 /**
  * Download the consolidated Print-Ready Bundle PDF containing Page 1 of every
  * customer's renewal notice, sorted chronologically date-wise.
  */
-export const downloadPrintBundle = () =>
-  downloadFrom('/api/renewals/print-bundle?download=true', 'Print_Notices_Bundle.pdf', 'No renewal notice PDFs available to bundle')
+export const downloadPrintBundle = (month?: string) =>
+  downloadFrom(
+    `/api/renewals/print-bundle?download=true${month ? `&month=${encodeURIComponent(month)}` : ''}`,
+    'Print_Notices_Bundle.pdf',
+    'No renewal notice PDFs available to bundle',
+  )
 
-/** Download all renewal notice PDFs of the current list as one zip. */
-export const downloadPdfs = () =>
-  downloadFrom('/api/renewals/pdfs', 'Renewal_PDFs.zip', 'No renewal PDFs in the current list')
+/** Download all renewal notice PDFs of the current list (or saved month), as one zip. */
+export const downloadPdfs = (month?: string) =>
+  downloadFrom(
+    `/api/renewals/pdfs${month ? `?month=${encodeURIComponent(month)}` : ''}`,
+    month ? `Renewal_PDFs_${month}.zip` : 'Renewal_PDFs.zip',
+    'No renewal PDFs in this selection',
+  )
+
+/** Open a single customer's saved Renewal Notice PDF inline in a new browser tab. */
+export async function openRenewalPdf(policyNo: string): Promise<void> {
+  const res = await apiFetch(`/api/renewals/pdf/${encodeURIComponent(policyNo)}`)
+  if (!res.ok) {
+    let msg = 'Renewal notice PDF not found'
+    try {
+      const err = await res.json()
+      if (err.detail) msg = err.detail
+    } catch {}
+    throw new Error(msg)
+  }
+  const url = URL.createObjectURL(await res.blob())
+  const win = window.open(url, '_blank', 'noopener')
+  if (!win) {
+    const a = document.createElement('a')
+    a.href = url
+    a.target = '_blank'
+    a.rel = 'noopener'
+    a.click()
+  }
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
+export type ManualStatus = 'renewed' | 'not_renewed' | 'pending' | ''
+
+/** Mark a policy in Monthly Register as Renewed (green), Not Renewed (red), or Pending. */
+export async function setPolicyManualStatus(policyNo: string, manualStatus: ManualStatus): Promise<void> {
+  const res = await apiFetch(`/api/renewals/policy/${encodeURIComponent(policyNo)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ manual_status: manualStatus }),
+  })
+  if (!res.ok) {
+    let msg = 'Could not update policy status'
+    try {
+      const err = await res.json()
+      if (err.detail) msg = err.detail
+    } catch {}
+    throw new Error(msg)
+  }
+}
 
 /** A failure snapshot (screenshot + page) as a zip — what to send when a website changed. */
 export const downloadSnapshot = (name: string, advisor?: string) =>
@@ -90,13 +143,15 @@ export const downloadBackup = (name: string) =>
   downloadFrom(`/api/admin/backups/${encodeURIComponent(name)}`, name, 'That backup is no longer available')
 
 
+export type PortfolioFormat = 'pdf' | 'xlsx' | 'html'
+
 /**
- * Generate and download a family portfolio HTML for selected policy numbers.
+ * Generate and download a family portfolio statement (Single-Scroll PDF, Excel Breakdown, or Web HTML).
  */
-export async function generatePortfolio(policyNos: string[], title: string): Promise<void> {
+export async function generatePortfolio(policyNos: string[], title: string, format: PortfolioFormat = 'pdf'): Promise<void> {
   const res = await apiFetch('/api/renewals/generate-portfolio', {
     method: 'POST',
-    body: JSON.stringify({ policy_nos: policyNos, title }),
+    body: JSON.stringify({ policy_nos: policyNos, title, format }),
   })
   if (!res.ok) {
     let msg = 'Failed to generate portfolio'
@@ -107,7 +162,7 @@ export async function generatePortfolio(policyNos: string[], title: string): Pro
     throw new Error(msg)
   }
   const disposition = res.headers.get('Content-Disposition') || ''
-  const name = disposition.match(/filename="?([^";]+)"?/)?.[1] || 'Portfolio.html'
+  const name = disposition.match(/filename="?([^";]+)"?/)?.[1] || `Portfolio.${format}`
   const url = URL.createObjectURL(await res.blob())
   const a = document.createElement('a')
   a.href = url

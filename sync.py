@@ -367,7 +367,8 @@ def sync_once(ws_dir: str, db_path: str, history_path: str) -> dict:
         # one computer's file that can't be read right now (still downloading, offline, a
         # different passphrase) never stops the others — or our own upload — from syncing
         try:
-            stamp = f"{os.path.getmtime(path):.0f}:{os.path.getsize(path)}"
+            st = os.stat(path)
+            stamp = f"{st.st_mtime_ns}:{st.st_size}"
             if info.get("stamp") != stamp:
                 data = _decrypt(path, key)
                 for k, v in merge(db_path, history_path, data).items():

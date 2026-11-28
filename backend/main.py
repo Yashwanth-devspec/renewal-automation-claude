@@ -48,7 +48,7 @@ import sync                        # noqa: E402  one customer register on every 
 import updater                     # noqa: E402  automatic updates of the desktop install
 from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
 from bundle_utils import generate_print_bundle, get_bundle_filename
-from portfolio_generator import generate_portfolio_html
+from portfolio_generator import generate_portfolio_html, render_portfolio_pdf, generate_portfolio_excel
 
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
@@ -997,7 +997,10 @@ def get_stats(ws: Workspace = Depends(workspace_for)):
 
 @app.get("/api/csv")
 def get_csv(ws: Workspace = Depends(workspace_for)):
-    return {"rows": read_rows(ws)}
+    rows = read_rows(ws)
+    for r in rows:
+        r["has_pdf"] = bool(_resolve_policy_pdf(ws, r.get("policy_no", ""), r.get("pdf_path", "")))
+    return {"rows": rows}
 
 
 def pending_note(ws: Workspace, row: dict, mode: str):
@@ -1135,8 +1138,253 @@ def build_export_df(ws: Workspace):
     return out
 
 
+def _iso_to_ddmmyyyy(s: str) -> str:
+    s = (s or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        y, m, d = s.split("-")
+        return f"{d}-{m}-{y}"
+    return s
+
+
+def _month_label(ym: str) -> str:
+    try:
+        return datetime.strptime(ym + "-01", "%Y-%m-%d").strftime("%B %Y")
+    except ValueError:
+        return ym
+
+
+def _resolve_policy_pdf(ws: Workspace, policy_no: str, stored_path: str = "") -> str:
+    """Find the downloaded renewal notice PDF for policy_no inside ws.dir."""
+    ws_real = os.path.realpath(ws.dir)
+    pno = _clean_str(policy_no)
+
+    def _safe_existing(p: str) -> str:
+        p = (p or "").strip()
+        if p and os.path.isfile(p) and os.path.realpath(p).startswith(ws_real):
+            return p
+        return ""
+
+    hit = _safe_existing(stored_path)
+    if hit:
+        return hit
+
+    if pno:
+        for r in read_rows(ws):
+            if _clean_str(r.get("policy_no", "")) == pno:
+                hit = _safe_existing(r.get("pdf_path", ""))
+                if hit:
+                    return hit
+
+        if os.path.exists(ws.book_db):
+            conn = book_conn(ws)
+            try:
+                row = conn.execute("SELECT pdf_path FROM policies WHERE policy_no=?", (pno,)).fetchone()
+                if row:
+                    hit = _safe_existing(row["pdf_path"])
+                    if hit:
+                        return hit
+            finally:
+                conn.close()
+
+        dl_dir = os.path.join(ws.dir, "downloads")
+        if len(pno) >= 8 and os.path.isdir(dl_dir):
+            matches = []
+            for root, _, files in os.walk(dl_dir):
+                for fname in files:
+                    if fname.lower().endswith(".pdf") and pno in fname:
+                        full = os.path.join(root, fname)
+                        if os.path.realpath(full).startswith(ws_real):
+                            matches.append(full)
+            if matches:
+                matches.sort(key=os.path.getmtime, reverse=True)
+                return matches[0]
+    return ""
+
+
+def _monthly_rows(ws: Workspace, month: str, include_paths: bool = False) -> list:
+    """Return all saved policies in customers.db expiring in `month` (YYYY-MM),
+    enriched with sent_history status and PDF availability."""
+    if not re.fullmatch(r"\d{4}-\d{2}", month or ""):
+        raise HTTPException(status_code=400, detail="Month must be YYYY-MM")
+    if not os.path.exists(ws.book_db):
+        return []
+    conn = book_conn(ws)
+    try:
+        db_rows = conn.execute(
+            """SELECT policy_no, proposer_name, product, to_date, grace_expiry, mobile,
+                      premium, sum_insured, dob, pdf_path, renewed_by, manual_status, first_seen, updated_at
+               FROM policies
+               WHERE substr(to_date, 1, 7) = ?
+               ORDER BY to_date ASC, proposer_name ASC, policy_no ASC""",
+            (month,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    hist = sent_history(ws)
+    csv_by_pno = {_clean_str(r.get("policy_no", "")): r for r in read_rows(ws) if _clean_str(r.get("policy_no", ""))}
+    out = []
+    for r in db_rows:
+        pno = _clean_str(r["policy_no"])
+        exp = _iso_to_ddmmyyyy(r["to_date"])
+        grace = _iso_to_ddmmyyyy(r["grace_expiry"])
+        n_sent = hist.get(("notice", pno, exp), "")
+        r_sent = hist.get(("reminder", pno, exp), "")
+        resolved_pdf = _resolve_policy_pdf(ws, pno, r["pdf_path"])
+        live = csv_by_pno.get(pno, {})
+        if r["renewed_by"]:
+            status_text = "Renewed"
+        elif n_sent and r_sent:
+            status_text = f"Notice + Reminder ({r_sent.split(' ')[0]})"
+        elif n_sent:
+            status_text = f"Notice sent {n_sent}"
+        elif r_sent:
+            status_text = f"Reminder sent {r_sent}"
+        elif live.get("send_status"):
+            status_text = live["send_status"]
+        else:
+            status_text = ""
+
+        item = {
+            "name": r["proposer_name"] or live.get("name", ""),
+            "policy_no": pno,
+            "expiry_date": exp,
+            "grace_expiry": grace,
+            "mobile": r["mobile"] or live.get("mobile", ""),
+            "premium": _indian(r["premium"]) if r["premium"] else live.get("premium", ""),
+            "sum_insured": r["sum_insured"] or live.get("sum_insured", ""),
+            "product_type": r["product"] or live.get("product_type", ""),
+            "dob": r["dob"] or live.get("dob", ""),
+            "notice_sent": "Yes" if n_sent else (live.get("notice_sent", "")),
+            "reminder_sent": "Yes" if r_sent else (live.get("reminder_sent", "")),
+            "notice_sent_at": n_sent,
+            "reminder_sent_at": r_sent,
+            "renewed_by": r["renewed_by"] or "",
+            "manual_status": (r["manual_status"] or "") if "manual_status" in r.keys() else "",
+            "send_status": status_text,
+            "sent_at": r_sent or n_sent or live.get("sent_at", ""),
+            "has_pdf": bool(resolved_pdf),
+        }
+        if include_paths:
+            item["pdf_path"] = resolved_pdf
+        out.append(item)
+    return out
+
+
+def _available_months(ws: Workspace) -> tuple:
+    """Return (months_list_desc, default_month) from customers.db."""
+    if not os.path.exists(ws.book_db):
+        return [], ""
+    conn = book_conn(ws)
+    try:
+        rows = conn.execute(
+            """SELECT substr(to_date, 1, 7) AS ym, COUNT(*) AS total
+               FROM policies
+               WHERE to_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-*'
+               GROUP BY ym
+               ORDER BY ym DESC"""
+        ).fetchall()
+    finally:
+        conn.close()
+    hist = sent_history(ws)
+    months = []
+    for row in rows:
+        ym = row["ym"]
+        # count notices/reminders for this YYYY-MM in history
+        m_suffix = f"-{ym[5:7]}-{ym[:4]}"
+        n_count = sum(1 for (mode, _, exp) in hist if mode == "notice" and exp.endswith(m_suffix))
+        r_count = sum(1 for (mode, _, exp) in hist if mode == "reminder" and exp.endswith(m_suffix))
+        months.append({
+            "month": ym,
+            "label": _month_label(ym),
+            "total": row["total"],
+            "notices_sent": n_count,
+            "reminders_sent": r_count,
+        })
+    if not months:
+        return [], ""
+    now_ym = datetime.now().strftime("%Y-%m")
+    # Prefer current month or newest upcoming month if scraped; otherwise newest month present
+    upcoming = [m["month"] for m in months if m["month"] >= now_ym]
+    default_month = upcoming[0] if upcoming else months[0]["month"]
+    return months, default_month
+
+
+@app.get("/api/renewals/months")
+def get_renewal_months(ws: Workspace = Depends(workspace_for)):
+    months, default_month = _available_months(ws)
+    return {"months": months, "default_month": default_month}
+
+
+@app.get("/api/renewals/monthly")
+def get_monthly_renewals(month: str = "", ws: Workspace = Depends(workspace_for)):
+    months, default_month = _available_months(ws)
+    target = month.strip() or default_month
+    if not target:
+        return {"month": "", "label": "", "rows": [], "months": []}
+    rows = _monthly_rows(ws, target, include_paths=False)
+    return {
+        "month": target,
+        "label": _month_label(target),
+        "rows": rows,
+        "months": months,
+    }
+
+
+class ManualStatusRequest(BaseModel):
+    manual_status: str
+
+
+@app.patch("/api/renewals/policy/{policy_no:path}/status")
+def set_policy_manual_status(policy_no: str, req: ManualStatusRequest, ws: Workspace = Depends(workspace_for)):
+    """Manually mark one policy in the monthly register as 'renewed' (green), 'not_renewed' (red), or 'pending'."""
+    if not os.path.exists(ws.book_db):
+        raise HTTPException(status_code=404, detail="Customer book not found")
+    pno = _clean_str(policy_no)
+    conn = book_conn(ws)
+    try:
+        if not customers.set_manual_status(conn, pno, req.manual_status):
+            raise HTTPException(status_code=404, detail="Policy not found")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    if LAPTOP_MODE and not (ws.running or ws.checking):
+        threading.Thread(target=run_sync, args=(ws,), daemon=True).start()
+    return {"status": "ok", "policy_no": pno, "manual_status": req.manual_status or "pending"}
+
+
+@app.get("/api/renewals/pdf/{policy_no:path}")
+def view_policy_pdf(policy_no: str, ws: Workspace = Depends(workspace_for)):
+    """Stream one customer's renewal notice PDF inline for viewing in the browser."""
+    path = _resolve_policy_pdf(ws, policy_no)
+    if not path:
+        raise HTTPException(status_code=404, detail="Renewal notice PDF not found for this policy")
+    with open(path, "rb") as f:
+        data = f.read()
+    fname = os.path.basename(path).replace('"', "")
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{fname}"'},
+    )
+
+
 @app.get("/api/renewals/export")
-def export_renewals_clean(ws: Workspace = Depends(workspace_for)):
+def export_renewals_clean(month: str = "", ws: Workspace = Depends(workspace_for)):
+    if month.strip():
+        rows = _monthly_rows(ws, month.strip(), include_paths=False)
+        if not rows:
+            raise HTTPException(status_code=404, detail=f"No renewals saved for {month}")
+        cols = ["name", "expiry_date", "grace_expiry", "premium", "mobile", "product_type", "sum_insured", "policy_no", "dob", "send_status", "sent_at"]
+        df = pd.DataFrame([{c: r.get(c, "") for c in cols} for r in rows])
+        if "sum_insured" in df.columns:
+            df["sum_insured"] = df["sum_insured"].apply(_indian)
+        for col in ("policy_no", "mobile"):
+            if col in df.columns:
+                df[col] = df[col].apply(lambda v: f'="{_clean_str(v)}"' if _clean_str(v) else "")
+        return Response(df.to_csv(index=False), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="Renewals_{month.strip()}.csv"'})
     df = build_export_df(ws)
     if df is None:
         raise HTTPException(status_code=404, detail="No renewals data")
@@ -1146,28 +1394,40 @@ def export_renewals_clean(ws: Workspace = Depends(workspace_for)):
 
 
 @app.get("/api/renewals/pdfs")
-def download_pdfs(ws: Workspace = Depends(workspace_for)):
-    """All renewal notice PDFs of the current list, as one zip."""
-    pdfs = [p for p in (r.get("pdf_path", "") for r in read_rows(ws))
-            if p and os.path.exists(p) and os.path.realpath(p).startswith(os.path.realpath(ws.dir))]
+def download_pdfs(month: str = "", ws: Workspace = Depends(workspace_for)):
+    """All renewal notice PDFs of the current list (or a saved month), as one zip."""
+    if month.strip():
+        source_rows = _monthly_rows(ws, month.strip(), include_paths=True)
+        pdfs = [r.get("pdf_path", "") for r in source_rows if r.get("pdf_path")]
+        label = month.strip()
+    else:
+        pdfs = [p for p in (_resolve_policy_pdf(ws, r.get("policy_no", ""), r.get("pdf_path", "")) for r in read_rows(ws)) if p]
+        label = f"{datetime.now():%Y-%m-%d}"
     if not pdfs:
-        raise HTTPException(status_code=404, detail="No renewal PDFs in the current list")
+        raise HTTPException(status_code=404, detail="No renewal PDFs found for this selection")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        seen_arc = set()
         for p in pdfs:
-            z.write(p, arcname=os.path.join(os.path.basename(os.path.dirname(p)), os.path.basename(p)))
+            arc = os.path.join(os.path.basename(os.path.dirname(p)), os.path.basename(p))
+            if arc not in seen_arc:
+                seen_arc.add(arc)
+                z.write(p, arcname=arc)
     return Response(buf.getvalue(), media_type="application/zip",
-                    headers={"Content-Disposition": f'attachment; filename="Renewal_PDFs_{datetime.now():%Y-%m-%d}.zip"'})
+                    headers={"Content-Disposition": f'attachment; filename="Renewal_PDFs_{label}.zip"'})
 
 
 @app.get("/api/renewals/print-bundle")
-def get_print_bundle(download: bool = False, ws: Workspace = Depends(workspace_for)):
+def get_print_bundle(download: bool = False, month: str = "", ws: Workspace = Depends(workspace_for)):
     """
     Generate and stream a consolidated PDF containing ONLY the first page (Page 1)
-    of every renewal notice in renewals.csv, ordered chronologically date-wise.
-    Enables printing all notices on single sheets with one Ctrl+P command.
+    of every renewal notice in renewals.csv (or a saved month), ordered chronologically date-wise.
     """
-    rows = read_rows(ws)
+    rows = _monthly_rows(ws, month.strip(), include_paths=True) if month.strip() else read_rows(ws)
+    if not month.strip():
+        for r in rows:
+            if not r.get("pdf_path"):
+                r["pdf_path"] = _resolve_policy_pdf(ws, r.get("policy_no", ""), "")
     if not rows:
         raise HTTPException(status_code=404, detail="No renewals data found")
 
@@ -1193,40 +1453,91 @@ def get_print_bundle(download: bool = False, ws: Workspace = Depends(workspace_f
 class GeneratePortfolioRequest(BaseModel):
     policy_nos: List[str]
     title: str = "FAMILY HEALTH PROTECTION PORTFOLIO"
+    format: str = "pdf"
 
 
 @app.post("/api/renewals/generate-portfolio")
 def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = Depends(workspace_for)):
     """
     Generate and stream a consolidated, professional customer health insurance portfolio
-    HTML for the selected policy rows.
+    statement (WhatsApp-ready PDF by default, or standalone HTML) for the selected policies.
     """
-    rows = read_rows(ws)
-    if not rows:
-        raise HTTPException(status_code=404, detail="No renewals data found")
+    selected_order = [_clean_str(p) for p in req.policy_nos if _clean_str(p)]
+    selected_set = set(selected_order)
+    if not selected_set:
+        raise HTTPException(status_code=400, detail="Select at least one policy")
 
-    selected_set = {_clean_str(p) for p in req.policy_nos}
-    matched_rows = [r for r in rows if _clean_str(r.get("policy_no", "")) in selected_set]
+    by_pno = {}
+    for r in read_rows(ws):
+        pno = _clean_str(r.get("policy_no", ""))
+        if pno in selected_set and pno not in by_pno:
+            by_pno[pno] = r
+
+    missing = selected_set - set(by_pno)
+    if missing and os.path.exists(ws.book_db):
+        conn = book_conn(ws)
+        try:
+            for pno in missing:
+                r = conn.execute(
+                    """SELECT policy_no, proposer_name, product, to_date, mobile, premium, sum_insured, dob
+                       FROM policies WHERE policy_no=?""",
+                    (pno,),
+                ).fetchone()
+                if r:
+                    by_pno[pno] = {
+                        "name": r["proposer_name"] or "",
+                        "policy_no": pno,
+                        "expiry_date": _iso_to_ddmmyyyy(r["to_date"]),
+                        "mobile": r["mobile"] or "",
+                        "premium": _indian(r["premium"]) if r["premium"] else "",
+                        "sum_insured": r["sum_insured"] or "",
+                        "product_type": r["product"] or "",
+                        "dob": r["dob"] or "",
+                    }
+        finally:
+            conn.close()
+
+    matched_rows = [by_pno[p] for p in selected_order if p in by_pno]
     if not matched_rows:
         raise HTTPException(status_code=400, detail="No matching policies found for the selected IDs")
 
     cfg = settings(ws)
     advisor_phone = (cfg.get("ADVISOR_PHONE") or "").strip()
     advisor_name = (cfg.get("ADVISOR_NAME") or "N. SHIVA").strip()
+    safe_title = re.sub(r'[^a-zA-Z0-9_\-]+', '_', req.title.strip()).strip("_") or "Portfolio"
+    fmt = (req.format or "pdf").strip().lower()
+    if fmt == "xlsx":
+        xlsx_bytes = generate_portfolio_excel(
+            rows=matched_rows,
+            title=req.title.strip(),
+            advisor_name=advisor_name,
+            advisor_phone=advisor_phone,
+        )
+        filename = f"{safe_title}_{datetime.now():%Y-%m-%d}.xlsx"
+        return Response(
+            content=xlsx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
     html_content = generate_portfolio_html(
         rows=matched_rows,
         title=req.title.strip(),
         advisor_name=advisor_name,
         advisor_phone=advisor_phone,
     )
-    safe_title = re.sub(r'[^a-zA-Z0-9_\-]+', '_', req.title.strip()) or "Portfolio"
-    filename = f"Portfolio_{safe_title}_{datetime.now():%Y-%m-%d}.html"
+    if fmt == "html":
+        filename = f"{safe_title}_{datetime.now():%Y-%m-%d}.html"
+        return Response(
+            content=html_content,
+            media_type="text/html; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    pdf_bytes = render_portfolio_pdf(html_content)
+    filename = f"{safe_title}_{datetime.now():%Y-%m-%d}.pdf"
     return Response(
-        content=html_content,
-        media_type="text/html; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-        }
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

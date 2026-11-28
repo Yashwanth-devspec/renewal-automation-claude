@@ -4,7 +4,7 @@ import type { CustomerFilter } from './CustomersPage'
 import { motion } from 'framer-motion'
 import {
   Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
-  FileDown, FolderOpen, XCircle, Monitor, MessageCircle, ShieldCheck, Settings, RefreshCw, Printer,
+  FileDown, FolderOpen, XCircle, Monitor, MessageCircle, ShieldCheck, Settings, RefreshCw, Printer, Calendar,
 } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
@@ -50,10 +50,11 @@ const eventKey = (ev: LastEvent) => `${ev.at}|${ev.id}`
 const seenEvent = () => { try { return localStorage.getItem('lastSeenEvent') || '' } catch { return '' } }
 const markSeen = (k: string) => { try { localStorage.setItem('lastSeenEvent', k) } catch { /* ignore */ } }
 
-export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
-  onOpenSettings: () => void, onOpenCustomers?: (f: CustomerFilter) => void
+export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth }: {
+  onOpenSettings: () => void, onOpenCustomers?: (f: CustomerFilter) => void, onOpenMonth?: (month: string) => void
 }) {
   const { status, logs, clearLogs, connected } = useBackend()
+  const [months, setMonths] = useState<{ month: string, label: string, total: number, notices_sent: number }[]>([])
   const [fromDate, setFromDate] = useState(todayLocal())
   const [toDate, setToDate] = useState(todayLocal())
   const [starting, setStarting] = useState<Mode | null>(null)  // clicked, waiting for the backend to confirm
@@ -96,6 +97,14 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
     const el = consoleRef.current
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight
   }, [logs, tab])
+
+  // Load saved monthly counts for quick navigation from Dashboard
+  useEffect(() => {
+    apiFetch('/api/renewals/months')
+      .then(r => r.json())
+      .then(d => setMonths(d.months || []))
+      .catch(() => {})
+  }, [lastEvent?.id])
 
   const handleRun = (mode: Mode) => {
     setActionError('')
@@ -603,6 +612,27 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers }: {
             ))}
           </div>
         </section>
+
+        {months.length > 0 && (
+          <section className="glass-card coming-row" style={{ flexWrap: 'wrap', gap: '0.6rem 0.9rem' }}>
+            <span className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Calendar size={15} color="#818cf8" /> Monthly renewals
+            </span>
+            {months.slice(0, 6).map(m => (
+              <button
+                key={m.month}
+                className="outline-btn btn-sm"
+                onClick={() => onOpenMonth?.(m.month)}
+                title={`View all ${m.total} saved policies for ${m.label} (and their renewal notice PDFs)`}
+                style={{ padding: '0.32rem 0.75rem', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              >
+                <span style={{ fontWeight: 600 }}>{m.label}</span>
+                <span className="badge badge-grey" style={{ fontSize: '0.72rem', padding: '1px 6px' }}>{m.total}</span>
+              </button>
+            ))}
+            <span className="desc" style={{ fontSize: '0.78rem', marginLeft: 'auto' }}>pick a month to view customers, PDFs &amp; portfolios</span>
+          </section>
+        )}
 
         {(book.policies ?? 0) > 0 && (
           <section className="glass-card coming-row">

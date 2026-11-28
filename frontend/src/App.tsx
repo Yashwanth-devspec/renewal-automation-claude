@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { LayoutDashboard, FileText, Settings, Star, LogOut, Users, BookUser, BookOpen } from 'lucide-react'
+import { LayoutDashboard, FileText, Settings, Star, LogOut, Users, BookUser, BookOpen, Calendar } from 'lucide-react'
 import Dashboard from './components/Dashboard'
 import DataTable from './components/DataTable'
+import MonthlyRegister from './components/MonthlyRegister'
 import SettingsPage from './components/Settings'
 import AdminPage from './components/AdminPage'
 import CustomersPage, { type CustomerFilter } from './components/CustomersPage'
@@ -22,6 +23,7 @@ interface Session {
 const WORKSPACE_TABS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'customers', label: 'Customers', icon: BookUser },
+  { id: 'monthly', label: 'Monthly Register', icon: Calendar },
   { id: 'notices', label: 'Renewals CSV', icon: FileText },
   { id: 'settings', label: 'Settings', icon: Settings },
   { id: 'guide', label: 'Guide', icon: BookOpen },
@@ -67,6 +69,7 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
   const tabs = [...(hasWorkspace ? WORKSPACE_TABS : []), ...(isAdmin ? [ADMIN_TAB] : [])]
   const [activeTab, setActiveTab] = useState(hasWorkspace ? (guideSeen() ? 'dashboard' : 'guide') : 'admin')
   const [customersFilter, setCustomersFilter] = useState<CustomerFilter>('all')
+  const [monthNav, setMonthNav] = useState<{ month: string, seq: number }>({ month: '', seq: 0 })
   const tab = tabs.some(t => t.id === activeTab) ? activeTab : tabs[0].id
   const viewing = isAdmin ? session.advisors?.find(a => a.id === advisor) : undefined
 
@@ -124,8 +127,10 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
 
         <div className="page-container">
           {tab === 'dashboard' && <Dashboard onOpenSettings={() => setActiveTab('settings')}
-            onOpenCustomers={f => { setCustomersFilter(f); setActiveTab('customers') }} />}
+            onOpenCustomers={f => { setCustomersFilter(f); setActiveTab('customers') }}
+            onOpenMonth={m => { setMonthNav(prev => ({ month: m, seq: prev.seq + 1 })); setActiveTab('monthly') }} />}
           {tab === 'customers' && <CustomersPage filter={customersFilter} onFilter={setCustomersFilter} />}
+          {tab === 'monthly' && <MonthlyRegister requestedMonth={monthNav.month} navSeq={monthNav.seq} />}
           {tab === 'notices' && <DataTable />}
           {tab === 'settings' && <SettingsPage />}
           {tab === 'guide' && <GuidePage onOpenSettings={() => setActiveTab('settings')} onOpenDashboard={() => setActiveTab('dashboard')} />}
