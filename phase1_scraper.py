@@ -34,7 +34,7 @@ import pandas as pd
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 
 from config import (
-    DOWNLOADS_DIR, CSV_PATH, STOP_FLAG,
+    BASE_DIR, DOWNLOADS_DIR, CSV_PATH, STOP_FLAG,
 )
 import browser as chrome  # shared Chrome launcher (browser.py)
 from fileutil import safe_replace  # Windows: retry if the dashboard is reading the file
@@ -371,7 +371,10 @@ def run_scraper() -> bool:
         _run_with_playwright(chrome_proc, df)
         success = True
     except Exception as e:
-        log(f"❌ Fatal error during scraping: {e}")
+        if "has been closed" in str(e):
+            log("❌ Portal Chrome window/tab was closed mid-scrape — keep the Star Health browser window open until scraping finishes.")
+        else:
+            log(f"❌ Fatal error during scraping: {e}")
         import traceback; traceback.print_exc()
     finally:
         try:
@@ -398,7 +401,7 @@ def run_scraper() -> bool:
         except Exception as be:
             log(f"⚠️  Could not generate print bundle: {be}")
 
-    return success or csv_has_data
+    return success
 
 
 def _run_with_playwright(chrome_proc, df: pd.DataFrame):
@@ -1342,6 +1345,8 @@ def _click_three_dot_menu(page, policy_no: str) -> bool:
             time.sleep(0.5)  # fallback if the menu text differs
         return True
     except Exception as e:
+        if "has been closed" in str(e):
+            raise
         log(f"  ⚠️  Could not click ••• using Playwright locators: {e}")
         return False
 

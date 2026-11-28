@@ -1678,8 +1678,10 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
                 finish(ws, "failed", msg)
             return
         if not p1_ok:
-            log_append(ws, "⚠  Phase 1 had errors — review data before sending.", "warn")
-        if req.mode == "grace":
+            msg = f"Scraping stopped mid-way — {count} customer(s) saved so far. Check the log before sending."
+            log_append(ws, "⚠  " + msg, "warn")
+            finish(ws, "scrape_done", msg, count=count)
+        elif req.mode == "grace":
             msg = f"Grace period scrape complete — {count} customer(s). Download the CSV."
             log_append(ws, "✅ " + msg, "ok")
             finish(ws, "grace_done", msg, count=count)
