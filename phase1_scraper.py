@@ -358,30 +358,42 @@ def run_scraper() -> bool:
 
     log(f"Mode: {RENEWAL_MODE}  (skip_download={SKIP_DOWNLOAD})")
 
-    # ── Start Chrome with the saved portal session (DATA_DIR/profiles/portal) ──
-    log("Starting Chrome for the Star Health portal…")
-    try:
-        chrome_proc = chrome.launch("portal")
-    except Exception as e:
-        log(f"❌ Could not start Chrome: {e}")
-        return False
-
+    # ── Start Chrome with the saved portal session and scrape (auto-resumes if Chrome closes mid-way) ──
+    seen_ids = set()
     success = False
-    try:
-        _run_with_playwright(chrome_proc, df)
-        success = True
-    except Exception as e:
-        if "has been closed" in str(e):
-            log("❌ Portal Chrome window/tab was closed mid-scrape — keep the Star Health browser window open until scraping finishes.")
-        else:
-            log(f"❌ Fatal error during scraping: {e}")
-        import traceback; traceback.print_exc()
-    finally:
+    for attempt in range(1, 4):
+        log("Starting Chrome for the Star Health portal…" if attempt == 1
+            else f"🔄 Relaunching Chrome to resume scraping (attempt {attempt}/3, {len(seen_ids)} card(s) already saved)…")
         try:
-            chrome.stop("portal")   # graceful quit, so the login is saved
-            time.sleep(2)  # Give Chrome time to fully exit before Phase 2 starts
-        except Exception:
-            pass
+            chrome_proc = chrome.launch("portal")
+        except Exception as e:
+            log(f"❌ Could not start Chrome: {e}")
+            return False
+
+        retry_closed = False
+        try:
+            _run_with_playwright(chrome_proc, df, seen_ids=seen_ids)
+            success = True
+        except Exception as e:
+            if "has been closed" in str(e) and not os.path.exists(STOP_FLAG) and attempt < 3:
+                log(f"⚠️  Portal Chrome window/tab closed mid-scrape (proc exit={chrome_proc.poll()}) — resuming after {len(seen_ids)} card(s)…")
+                retry_closed = True
+            elif "has been closed" in str(e):
+                log(f"❌ Portal Chrome window/tab was closed mid-scrape (proc exit={chrome_proc.poll()}) — keep the Star Health browser window open until scraping finishes.")
+                import traceback; traceback.print_exc()
+            else:
+                log(f"❌ Fatal error during scraping: {e}")
+                import traceback; traceback.print_exc()
+        finally:
+            try:
+                chrome.stop("portal")   # graceful quit, so the login is saved
+                time.sleep(2)  # Give Chrome time to fully exit before next attempt or Phase 2
+            except Exception:
+                pass
+
+        if success or not retry_closed:
+            break
+        df = load_csv()
 
     # Even if there was an error mid-way, if we managed to save some rows to the
     # CSV then Phase 2 can still run and send to whoever was scraped.
@@ -404,7 +416,7 @@ def run_scraper() -> bool:
     return success
 
 
-def _run_with_playwright(chrome_proc, df: pd.DataFrame):
+def _run_with_playwright(chrome_proc, df: pd.DataFrame, seen_ids: Optional[set] = None):
     with sync_playwright() as p:
         # ── Connect to Chrome via CDP (retry up to 30s) ─────────
         cdp_url = chrome.cdp_url("portal")
@@ -485,7 +497,7 @@ def _run_with_playwright(chrome_proc, df: pd.DataFrame):
             # The portal uses virtual scroll — cards get unmounted when scrolled away.
             # So we cannot scrape first, then click — we must do both in-place.
             log("Starting card processing (scrape + mobile + PDF for each card)…")
-            df = _process_all_cards(page, ctx, df)
+            df = _process_all_cards(page, ctx, df, seen_ids=seen_ids)
         except Exception:
             chrome.save_snapshot(page, "scrape failed")   # what the portal showed when it failed
             raise
@@ -571,7 +583,7 @@ def _scroll_cards_down(page, step_px: int = 500) -> bool:
         return False
 
 
-def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
+def _process_all_cards(page, ctx, df: pd.DataFrame, seen_ids: Optional[set] = None) -> pd.DataFrame:
     """
     Single-pass over all renewal cards:
       1. Find currently visible cards
@@ -586,9 +598,9 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
     pending" check: Star Health removes a customer from this list once they've
     paid, so whoever still appears here genuinely still needs a reminder.
     """
-    seen_ids          = set()
+    seen_ids          = seen_ids if seen_ids is not None else set()
     seen_name_counts  = {}
-    total_processed   = 0
+    total_processed   = len(seen_ids)
     no_new_streak     = 0
     pdf_snapshot_taken = False
     MAX_TEST_CARDS    = 9999
@@ -670,6 +682,9 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
                         log(f"  📄 PDF: {card_data['pdf_path']}")
                         break
                     except Exception as e:
+                        if "has been closed" in str(e):
+                            seen_ids.discard(pol_key)
+                            raise
                         log(f"  ⚠️  PDF download attempt {attempt}/2 failed: {e}")
                         try:
                             page.keyboard.press("Escape")
@@ -1393,7 +1408,9 @@ def _get_mobile_number(page, policy_no: str) -> str:
     try:
         page.keyboard.press("Escape")
         time.sleep(0.3)
-        close_btn = page.locator("button[aria-label='Close'], button:has-text('×'), [class*='close']").first
+        close_btn = page.locator(
+            "[role='dialog'] button[aria-label='Close'], [role='dialog'] button:has-text('×'), [role='dialog'] [class*='close']"
+        ).first
         if close_btn.is_visible(timeout=500):
             close_btn.click(timeout=500)
     except Exception:
@@ -1785,9 +1802,11 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
         log(f"  📄 Verified PDF: {target_name} | Plan: {customer.get('product_type', '')} | Prem: ₹{customer.get('premium', '')}")
         return final_path
     except Exception as e:
-        log(f"  ⚠️  Download failed: {e}")
         if os.path.exists(target_path):
             os.remove(target_path)
+        if "has been closed" in str(e):
+            raise
+        log(f"  ⚠️  Download failed: {e}")
         raise RuntimeError(f"Could not download PDF for {policy_no}")
 
 
