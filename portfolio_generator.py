@@ -18,52 +18,74 @@ def _get_plan_meta(pt: str) -> dict:
     pt_norm = pt.upper().replace(" ", "").replace("_", "").replace("-", "")
     if "SUPERSURPLUS" in pt_norm or pt_norm == "SS" or "TOPUP" in pt_norm:
         return {
+            "kind": "topup",
             "label": "Super Surplus (Top-Up)",
             "full_name": "Super Surplus Insurance (Top-Up)",
             "badge_class": "badge-topup",
             "color": "purple",
             "desc": "High-sum coverage for major hospitalizations at minimal cost",
+            "footer": "High-sum catastrophic buffer",
         }
     elif "COMPREHENSIVE" in pt_norm or pt_norm == "COMP":
         return {
+            "kind": "health",
             "label": "Primary Base Cover",
             "full_name": "Star Comprehensive Health Insurance",
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Complete cashless hospitalization, pre/post care, and health checkups",
+            "footer": "14,000+ cashless hospital network",
         }
     elif "OPTIMA" in pt_norm or pt_norm == "FHO":
         return {
+            "kind": "health",
             "label": "Primary Base Cover",
             "full_name": "Family Health Optima Insurance",
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Comprehensive family floater covering medical emergencies",
+            "footer": "14,000+ cashless hospital network",
         }
     elif "ASSURE" in pt_norm:
         return {
+            "kind": "health",
             "label": "Primary Base Cover",
             "full_name": "Star Health Assure Insurance",
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Advanced healthcare shield with enhanced bonus protection",
+            "footer": "14,000+ cashless hospital network",
+        }
+    elif "ACCIDENT" in pt_norm:
+        return {
+            "kind": "pa",
+            "label": "Personal Accident Cover",
+            "full_name": "Star Accident Care Insurance",
+            "badge_class": "badge-base",
+            "color": "indigo",
+            "desc": "24x7 accidental death, permanent disability & trauma protection",
+            "footer": "24x7 accidental & trauma cover",
         }
     elif "PREMIER" in pt_norm:
         return {
+            "kind": "health",
             "label": "Primary Base Cover",
             "full_name": "Star Premier Health Insurance",
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Executive healthcare shield with zero room rent capping",
+            "footer": "14,000+ cashless hospital network",
         }
     else:
         name = pt.title() if pt else "Health Insurance Policy"
         return {
+            "kind": "health",
             "label": "Primary Health Cover",
             "full_name": name,
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Active cashless hospitalization health insurance policy",
+            "footer": "14,000+ cashless hospital network",
         }
 
 def _fmt_currency(val) -> str:
@@ -84,15 +106,79 @@ def _fmt_currency(val) -> str:
 
 def _parse_premium(val) -> int:
     try:
-        return int(str(val).replace(",", "").replace("₹", "").strip())
-    except:
+        return int(float(str(val).replace(",", "").replace("₹", "").strip()))
+    except Exception:
         return 0
 
 def _parse_sum(val) -> int:
     try:
-        return int(str(val).replace(",", "").replace("₹", "").strip())
-    except:
+        return int(float(str(val).replace(",", "").replace("₹", "").strip()))
+    except Exception:
         return 0
+
+def _norm_phone(mobile: str) -> str:
+    """Normalize Indian mobile to 10 digits for member grouping; empty if missing."""
+    digits = re.sub(r"\D", "", str(mobile or ""))
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    if len(digits) >= 10:
+        return digits[-10:]
+    return digits if len(digits) >= 8 else ""
+
+def _name_core(name: str) -> str:
+    """Canonicalize name without honorifics, punctuation, or spaces so MR.ALIPASHA == ALIPASHA == ALI PASHA."""
+    s = re.sub(r"[^A-Z\s]", " ", str(name or "").upper())
+    s = re.sub(r"\s+", " ", s).strip()
+    while True:
+        stripped = re.sub(r"^(MR|MRS|MS|MISS|DR|SMT|SHRI|SRI)\b\s*", "", s)
+        if stripped == s:
+            break
+        s = stripped
+    return re.sub(r"\s+", "", s)
+
+def _pick_display_name(raw_names: List[str]) -> str:
+    """Choose the cleanest display name for a grouped member (prefers no MR./MRS. prefix when both exist)."""
+    cleaned = [re.sub(r"[\s\-–,.]+$", "", str(n or "").strip()) for n in raw_names if str(n or "").strip()]
+    if not cleaned:
+        return "Policyholder"
+    no_prefix = [n for n in cleaned if not re.match(r"^(?:MR|MRS|MS|MISS|DR|SMT|SHRI|SRI)\.?\s*", n, re.I)]
+    pool = no_prefix or cleaned
+    # Prefer version with spaces or mixed case, longest clean label
+    best = max(pool, key=lambda n: (" " in n, len(n)))
+    return best
+
+def _group_member_rows(rows: List[Dict[str, Any]]) -> List[tuple]:
+    """
+    Group policy rows by (normalized_mobile, canonical_name):
+      - ALIPASHA and MR.ALIPASHA on the same mobile -> 1 member card
+      - Two SURESH policyholders on DIFFERENT mobiles -> 2 separate member cards
+      - Family members with distinct names on a shared mobile -> separate member cards
+    Rows missing a mobile attach to a unique matching canonical_name if one exists.
+    Returns list of (display_name, member_rows).
+    """
+    groups: Dict[tuple, List[Dict[str, Any]]] = {}
+    name_to_keys: Dict[str, List[tuple]] = {}
+    deferred: List[Dict[str, Any]] = []
+
+    for row in rows:
+        phone = _norm_phone(row.get("mobile", ""))
+        core = _name_core(row.get("name", "")) or f"ROW{len(groups) + len(deferred)}"
+        if not phone:
+            deferred.append(row)
+            continue
+        key = (phone, core)
+        if key not in groups:
+            groups[key] = []
+            name_to_keys.setdefault(core, []).append(key)
+        groups[key].append(row)
+
+    for row in deferred:
+        core = _name_core(row.get("name", "")) or f"NOPHONE{len(groups)}"
+        matching = name_to_keys.get(core, [])
+        key = matching[0] if len(matching) == 1 else ("", core)
+        groups.setdefault(key, []).append(row)
+
+    return [(_pick_display_name([r.get("name", "") for r in grp]), grp) for grp in groups.values()]
 
 def _initials(name: str) -> str:
     parts = name.split()
@@ -105,14 +191,21 @@ def _initials(name: str) -> str:
     return "??"
 
 def _format_title(raw_title: str) -> str:
-    """Capitalize properly for professional executive display."""
+    """Capitalize properly for executive display, keeping small words lowercase and preserving acronyms like PA/LIC."""
     t = raw_title.strip()
     if not t:
-        return "Family Health Protection Portfolio"
-    if t.islower():
-        # Title case small words sensibly
-        return re.sub(r"[A-Za-z]+('[A-Za-z]+)?", lambda mo: mo.group(0).capitalize(), t)
-    return t
+        return "Health Protection Portfolio"
+    small = {"and", "for", "of", "to", "in", "on", "with", "or"}
+    words = t.split()
+    out = []
+    for idx, w in enumerate(words):
+        if w.isupper() and len(w) <= 4:
+            out.append(w)
+        elif w.islower():
+            out.append(w if (idx > 0 and w in small) else w.capitalize())
+        else:
+            out.append(w)
+    return " ".join(out)
 
 def _load_asset_b64(filename: str, mime: str) -> str:
     path = os.path.join(BASE_DIR, filename)
@@ -141,7 +234,7 @@ def generate_portfolio_html(
     advisor_phone: str = "9876543210",
     advisor_email: str = "advisor@example.com",
     advisor_office: str = "\"LAXMI NILAYAM\", Behind Karnataka Bank Gvt Road, SINDHANUR, Dist. Raichur",
-    advisor_credentials: str = "LIC Premium Point · LIC (MDRT) Agent · Star Health Insurance Specialist"
+    advisor_credentials: str = "LIC Premium Point · LIC (MDRT) Agent · Star Health Specialist · Vehicle Insurance"
 ) -> str:
     """
     Generate a standalone portfolio HTML for the given policy rows and title.
@@ -157,28 +250,34 @@ def generate_portfolio_html(
     star_logo_b64 = _load_asset_b64("star_logo.png", "image/png")
     advisor_photo_b64 = _load_asset_b64("advisor_photo.webp", "image/webp")
 
-    # Group rows by insured member name
-    members: Dict[str, List[Dict]] = {}
-    for row in rows:
-        name = str(row.get("name", "")).strip().upper()
-        if name not in members:
-            members[name] = []
-        members[name].append(row)
+    # Group rows cleanly by (normalized mobile, canonical name)
+    grouped_members = _group_member_rows(rows)
 
     total_premium = sum(_parse_premium(r.get("premium", 0)) for r in rows)
     total_cover = sum(_parse_sum(r.get("sum_insured", 0)) for r in rows)
-    num_members = len(members)
+    num_members = len(grouped_members)
     num_policies = len(rows)
 
-    # Earliest due date
+    # Earliest due date (and range label when dates span multiple days)
     due_dates = []
     for r in rows:
         try:
             d = datetime.strptime(str(r.get("expiry_date", "")).strip(), "%d-%m-%Y")
             due_dates.append(d)
-        except:
+        except Exception:
             pass
-    due_date_str = due_dates[0].strftime("%d-%b-%Y") if due_dates else "—"
+    if due_dates:
+        earliest_d = min(due_dates)
+        latest_d = max(due_dates)
+        due_date_str = earliest_d.strftime("%d-%b-%Y")
+        due_range_note = (
+            f"All due {earliest_d.strftime('%d-%b-%Y')}"
+            if earliest_d == latest_d
+            else f"Due {earliest_d.strftime('%d-%b')} – {latest_d.strftime('%d-%b-%Y')}"
+        )
+    else:
+        due_date_str = "—"
+        due_range_note = "Check individual policy dates"
 
     # Humanized cover display (Cr / Lakhs)
     if total_cover >= 10000000:
@@ -192,27 +291,46 @@ def generate_portfolio_html(
     title_escaped = html.escape(formatted_title)
     current_year = datetime.now().year
 
-    # 1-Click WhatsApp Renewal Link with personalized prefilled message
+    # Dynamic mix breakdown (Health / Top-Up / Personal Accident)
+    kinds = [_get_plan_meta(str(r.get("product_type", "")))["kind"] for r in rows]
+    mix_parts = []
+    n_health = kinds.count("health")
+    n_topup = kinds.count("topup")
+    n_pa = kinds.count("pa")
+    if n_health:
+        mix_parts.append(f"{n_health} Health")
+    if n_topup:
+        mix_parts.append(f"{n_topup} Top-Up")
+    if n_pa:
+        mix_parts.append(f"{n_pa} Accident Care")
+    mix_summary = " · ".join(mix_parts) or "Active Policies"
+
+    # 1-Click WhatsApp Renewal & Services Enquiry Links
     wa_msg = (
-        f"Hello Shiva Sir, please assist with renewing our family health insurance portfolio for {formatted_title}. "
+        f"Hello Shiva Sir, please assist with renewing our insurance portfolio for {formatted_title}. "
         f"Total Premium: ₹{_fmt_currency(total_premium)} ({num_policies} {'policy' if num_policies == 1 else 'policies'}, Due: {due_date_str}). "
-        f"Please share the payment link / QR code."
+        f"Please share the payment details."
     )
     wa_renewal_url = f"https://wa.me/{adv_wa}?text={urllib.parse.quote(wa_msg)}"
+    wa_services_msg = (
+        f"Hello Shiva Sir, I would like information / a quote for "
+        f"LIC Life Insurance / Star Health / Vehicle Insurance."
+    )
+    wa_services_url = f"https://wa.me/{adv_wa}?text={urllib.parse.quote(wa_services_msg)}"
 
     # Member Breakdown & Table Rows
     member_sections_html = ""
     compact_rows_html = ""
     row_counter = 0
 
-    for idx, (member_name, member_rows) in enumerate(members.items()):
+    for idx, (member_name, member_rows) in enumerate(grouped_members):
         color = AVATAR_COLORS[idx % len(AVATAR_COLORS)]
         inits = _initials(member_name)
         member_premium = sum(_parse_premium(r.get("premium", 0)) for r in member_rows)
         member_cover = sum(_parse_sum(r.get("sum_insured", 0)) for r in member_rows)
         member_cover_disp = f"₹{_fmt_currency(member_cover)}"
-        member_dob = str(member_rows[0].get("dob", "")).strip()
-        member_mobile = str(member_rows[0].get("mobile", "")).strip()
+        member_dob = next((str(r.get("dob", "")).strip() for r in member_rows if str(r.get("dob", "")).strip()), "")
+        member_mobile = next((_norm_phone(r.get("mobile", "")) or str(r.get("mobile", "")).strip() for r in member_rows if str(r.get("mobile", "")).strip()), "")
         num_m_policies = len(member_rows)
 
         policy_cards_html = ""
@@ -245,7 +363,7 @@ def generate_portfolio_html(
                   <span class="text-slate-500">Policy Number:</span>
                   <div class="flex items-center gap-1.5">
                     <code class="font-mono font-bold text-slate-900 text-xs">{policy_no}</code>
-                    <button onclick="copyText('{policy_no}', this)" class="text-slate-400 hover:text-blue-600 transition" title="Copy Policy Number">
+                    <button onclick="copyText('{policy_no}', this)" class="pdf-hide text-slate-400 hover:text-blue-600 transition" title="Copy Policy Number">
                       <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
                     </button>
                   </div>
@@ -262,7 +380,7 @@ def generate_portfolio_html(
             </div>
 
             <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-              <span class="text-[11px] text-slate-500 font-medium">{'High-sum catastrophic buffer' if is_topup else 'Cashless network cover'}</span>
+              <span class="text-[11px] text-slate-500 font-medium">{meta['footer']}</span>
               <span class="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
                 <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Active · Protected
               </span>
@@ -289,7 +407,7 @@ def generate_portfolio_html(
             </tr>"""
 
         member_sections_html += f"""
-      <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden hover:border-slate-300 transition-all">
+      <section class="member-card bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden hover:border-slate-300 transition-all">
         <div class="px-6 py-4 bg-slate-50/90 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div class="flex items-center gap-3.5">
             <div class="w-11 h-11 rounded-xl bg-gradient-to-tr {color[0]} {color[1]} {color[2]} font-black flex items-center justify-center text-sm shadow-sm">{inits}</div>
@@ -368,26 +486,32 @@ def generate_portfolio_html(
     .badge-base {{ background: #EEF2FF; color: #3730A3; border: 1px solid #C7D2FE; }}
     .badge-topup {{ background: #FDF4FF; color: #86198F; border: 1px solid #F5D0FE; }}
     @media print {{
+      @page {{ size: A4; margin: 8mm 6mm; }}
       .no-print {{ display: none !important; }}
       body {{ background: white !important; color: black !important; }}
     }}
+    body.pdf-export {{ -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }}
+    body.pdf-export * {{ box-shadow: none !important; }}
+    body.pdf-export .pdf-hide {{ display: none !important; }}
+    body.pdf-export .pdf-static {{ position: static !important; }}
+    body.pdf-export .member-card {{ break-inside: avoid; page-break-inside: avoid; }}
   </style>
 </head>
 <body class="text-slate-900 min-h-screen flex flex-col">
 
   <!-- Top Verified Navbar with Official Star Health Logo -->
-  <nav class="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200">
+  <nav class="sticky pdf-static top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200">
     <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
       <div class="flex items-center gap-3">
         {logo_html}
         <div class="hidden sm:flex flex-col border-l border-slate-200 pl-3">
-          <div class="flex items-center gap-2">
-            <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-              Verified Agency
-            </span>
-            <span class="text-[11px] font-medium text-slate-500">Licenced Insurance Advisory</span>
-          </div>
-          <div class="text-[11px] text-slate-700 font-semibold">{advisor_name} · Sindhanur Desk</div>
+            <div class="flex items-center gap-2">
+              <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                Verified Agency
+              </span>
+              <span class="text-[11px] font-medium text-slate-500">Licensed Insurance Advisory</span>
+            </div>
+            <div class="text-[11px] text-slate-700 font-semibold">{advisor_name} · Sindhanur Desk</div>
         </div>
       </div>
 
@@ -396,7 +520,7 @@ def generate_portfolio_html(
           <svg class="w-3.5 h-3.5 text-emerald-600" fill="currentColor" viewBox="0 0 24 24"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766.001-3.187-2.575-5.77-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.299.045-.677.063-1.092-.069-.252-.08-.575-.187-.988-.365-1.739-.751-2.874-2.502-2.961-2.617-.087-.116-.708-.94-.708-1.793s.448-1.273.607-1.446c.159-.173.346-.217.462-.217l.332.006c.106.005.249-.04.39.298.144.347.491 1.2.534 1.287.043.087.072.188.014.304-.058.116-.087.188-.173.289l-.26.304c-.087.086-.177.18-.076.354.101.174.449.741.964 1.201.662.591 1.221.774 1.394.86.174.086.276.072.376-.043.101-.116.433-.506.549-.68.116-.173.231-.145.39-.086s1.011.477 1.184.564.289.13.332.202c.045.072.045.419-.099.824z"/></svg>
           WhatsApp Advisor
         </a>
-        <button onclick="window.print()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition shadow-sm">
+        <button onclick="window.print()" class="pdf-hide inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition shadow-sm">
           <svg class="w-3.5 h-3.5 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
           Print PDF
         </button>
@@ -413,18 +537,18 @@ def generate_portfolio_html(
         <div class="space-y-3">
           <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-400/20 text-blue-300 text-xs font-semibold tracking-wide">
             <span class="w-2 h-2 rounded-full bg-blue-400 animate-pulse"></span>
-            ANNUAL HEALTH PROTECTION PORTFOLIO · {current_year}–{current_year + 1}
+            ANNUAL PROTECTION PORTFOLIO · {current_year}–{current_year + 1}
           </div>
-          <h1 class="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight text-white capitalize">{title_escaped}</h1>
+          <h1 class="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight text-white">{title_escaped}</h1>
           <p class="text-sm sm:text-base text-slate-300 max-w-2xl leading-relaxed">
-            Consolidated family health insurance portfolio covering all active policies with complete cashless hospitalisation protection across India.
+            Consolidated renewal portfolio covering your active Star Health &amp; Personal Accident policies with uninterrupted continuity and cashless protection across India.
           </p>
         </div>
 
         <div class="glass-card rounded-2xl p-4 sm:p-5 min-w-[280px]">
           <div class="text-[11px] font-bold uppercase tracking-widest text-amber-400">Chief Insurance Advisor</div>
           <div class="text-xl font-bold text-white mt-1">{advisor_name}</div>
-          <div class="text-xs text-slate-300 mt-0.5">LIC &amp; Star Health Senior Advisory</div>
+          <div class="text-xs text-slate-300 mt-0.5">LIC · Star Health · Vehicle Insurance</div>
           <div class="mt-3 pt-3 border-t border-slate-700/60 flex items-center justify-between">
             <a href="tel:{adv_phone_disp}" class="text-sm font-bold text-amber-300 hover:text-amber-200">{adv_phone_disp}</a>
             <span class="text-[10px] uppercase font-bold text-slate-400">Direct Helpline</span>
@@ -435,7 +559,7 @@ def generate_portfolio_html(
       <!-- 4 Key Metrics Cards -->
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4 mt-8">
         <div class="glass-card rounded-2xl p-5 border-cyan-400/20 bg-cyan-500/[0.03]">
-          <div class="text-xs font-medium text-slate-400">Total Family Health Cover</div>
+          <div class="text-xs font-medium text-slate-400">Total Protection Cover</div>
           <div class="text-2xl sm:text-3xl font-black text-white mt-1">{cover_display}</div>
           <div class="text-[11px] text-cyan-400 mt-1.5 flex items-center gap-1 font-medium">
             <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
@@ -450,9 +574,9 @@ def generate_portfolio_html(
         </div>
 
         <div class="glass-card rounded-2xl p-5">
-          <div class="text-xs font-medium text-slate-400">Insured Family Members</div>
+          <div class="text-xs font-medium text-slate-400">Insured Members</div>
           <div class="text-2xl sm:text-3xl font-black text-white mt-1">{num_members} {'Member' if num_members == 1 else 'Members'}</div>
-          <div class="text-[11px] text-slate-400 mt-1.5">Primary Comprehensive + Top-Ups</div>
+          <div class="text-[11px] text-slate-400 mt-1.5">{mix_summary}</div>
         </div>
 
         <div class="glass-card rounded-2xl p-5 border-rose-400/25 bg-rose-500/[0.05]">
@@ -475,9 +599,9 @@ def generate_portfolio_html(
             <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
           </div>
           <div>
-            <h4 class="font-bold text-sm text-white">How Family Renewal Works</h4>
+            <h4 class="font-bold text-sm text-white">How Renewal Confirmation Works</h4>
             <p class="text-xs text-blue-200 mt-0.5 leading-relaxed">
-              All active health policies for your family are consolidated below. Tap <strong>Confirm Renewal on WhatsApp</strong> or call your advisor N. Shiva to complete payment, retain all cumulative bonuses, and receive instant Star Health 80D tax receipts.
+              All active policies in this statement are consolidated below. Tap <strong>Confirm Renewal on WhatsApp</strong> or call N. Shiva to complete payment smoothly, retain all cumulative bonuses, and receive instant 80D tax receipts.
             </p>
           </div>
         </div>
@@ -494,7 +618,7 @@ def generate_portfolio_html(
     </div>
 
     <!-- View Switcher -->
-    <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div class="pdf-hide bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div class="flex items-center gap-2">
         <button onclick="switchView('dossier')" id="tabDossier" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white shadow-sm transition">
           Member Details
@@ -504,7 +628,7 @@ def generate_portfolio_html(
         </button>
       </div>
       <div class="text-xs text-slate-500">
-        {num_policies} policies active &nbsp;·&nbsp; All due {due_date_str}
+        {num_policies} {'policy' if num_policies == 1 else 'policies'} active &nbsp;·&nbsp; {due_range_note}
       </div>
     </div>
 
@@ -546,7 +670,7 @@ def generate_portfolio_html(
     </div>
 
     <!-- Dedicated Advisor Desk & Service Guarantee (Inspired by visiting card) -->
-    <div class="rounded-2xl bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 text-white p-6 sm:p-8 shadow-xl border border-slate-800 space-y-6">
+    <div class="member-card rounded-2xl bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 text-white p-6 sm:p-8 shadow-xl border border-slate-800 space-y-6">
       <div class="flex flex-col md:flex-row md:items-center justify-between gap-6 pb-6 border-b border-slate-800/80">
         <div class="flex items-start gap-4 sm:gap-6">
           {photo_html}
@@ -616,23 +740,68 @@ def generate_portfolio_html(
           </div>
         </div>
       </div>
+
+      <!-- Complete Advisory & Services Showcase (LIC · Star Health · Vehicle Insurance) -->
+      <div class="pt-5 border-t border-slate-800/80 space-y-3.5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <div class="text-[10px] font-bold uppercase tracking-widest text-amber-400">One-Stop Family &amp; Business Protection</div>
+            <h4 class="text-sm sm:text-base font-bold text-white mt-0.5">Our Core Insurance Advisory Services</h4>
+          </div>
+          <a href="{wa_services_url}" target="_blank" class="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-300 hover:text-emerald-200 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-400/25 transition shrink-0">
+            Get a Free Policy Quote on WhatsApp →
+          </a>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs">
+          <div class="p-4 rounded-xl bg-gradient-to-br from-blue-900/40 to-slate-900/60 border border-blue-400/20 space-y-1.5">
+            <div class="flex items-center gap-2">
+              <span class="w-7 h-7 rounded-lg bg-amber-400/15 border border-amber-400/30 flex items-center justify-center text-amber-300 font-black text-[11px]">LIC</span>
+              <strong class="text-white text-sm font-bold">LIC Life &amp; Wealth Plans</strong>
+            </div>
+            <p class="text-[11px] text-slate-300 leading-relaxed">
+              Term life protection, children’s education &amp; marriage plans, guaranteed retirement pensions &amp; Sec 80C savings (MDRT &amp; LIC Premium Point).
+            </p>
+          </div>
+
+          <div class="p-4 rounded-xl bg-gradient-to-br from-indigo-900/40 to-slate-900/60 border border-indigo-400/20 space-y-1.5">
+            <div class="flex items-center gap-2">
+              <span class="w-7 h-7 rounded-lg bg-cyan-400/15 border border-cyan-400/30 flex items-center justify-center text-cyan-300 font-black text-[11px]">SH</span>
+              <strong class="text-white text-sm font-bold">Star Health Insurance</strong>
+            </div>
+            <p class="text-[11px] text-slate-300 leading-relaxed">
+              Family floaters, senior citizen policies, Super Surplus top-ups &amp; Personal Accident cover with 14,000+ cashless hospitals &amp; claim support.
+            </p>
+          </div>
+
+          <div class="p-4 rounded-xl bg-gradient-to-br from-emerald-900/35 to-slate-900/60 border border-emerald-400/20 space-y-1.5">
+            <div class="flex items-center gap-2">
+              <span class="w-7 h-7 rounded-lg bg-emerald-400/15 border border-emerald-400/30 flex items-center justify-center text-emerald-300 font-black text-[11px]">VEH</span>
+              <strong class="text-white text-sm font-bold">Vehicle &amp; Motor Insurance</strong>
+            </div>
+            <p class="text-[11px] text-slate-300 leading-relaxed">
+              Instant Car, Two-Wheeler &amp; Commercial vehicle renewals, zero-depreciation cover, NCB protection &amp; quick cashless garage claims.
+            </p>
+          </div>
+        </div>
+      </div>
     </div>
 
   </main>
 
-  <!-- Sticky Bottom Action Bar for Quick Renewal -->
-  <div class="sticky bottom-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 py-3.5 px-4 sm:px-6 shadow-2xl no-print">
+  <!-- Bottom Action Bar for Quick Renewal -->
+  <div class="sticky pdf-static bottom-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 py-3.5 px-4 sm:px-6 shadow-2xl no-print">
     <div class="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div>
         <div class="text-[11px] uppercase tracking-wider font-bold text-slate-500">Total Combined Premium Due</div>
         <div class="flex items-baseline gap-2">
           <span class="text-2xl font-black text-slate-900">₹{_fmt_currency(total_premium)}</span>
-          <span class="text-xs text-slate-500">for all {num_policies} policies ({num_members} family {'member' if num_members == 1 else 'members'})</span>
+          <span class="text-xs text-slate-500">for all {num_policies} {'policy' if num_policies == 1 else 'policies'} ({num_members} insured {'member' if num_members == 1 else 'members'})</span>
         </div>
       </div>
 
       <div class="flex items-center gap-2.5">
-        <a href="{wa_renewal_url}" target="_blank" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs text-center shadow-lg shadow-emerald-600/20 transition flex items-center gap-2">
+        <a href="{wa_renewal_url}" target="_blank" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs text-center transition flex items-center gap-2">
           <svg class="w-4 h-4 fill-current text-white" viewBox="0 0 24 24"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766.001-3.187-2.575-5.77-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.299.045-.677.063-1.092-.069-.252-.08-.575-.187-.988-.365-1.739-.751-2.874-2.502-2.961-2.617-.087-.116-.708-.94-.708-1.793s.448-1.273.607-1.446c.159-.173.346-.217.462-.217l.332.006c.106.005.249-.04.39.298.144.347.491 1.2.534 1.287.043.087.072.188.014.304-.058.116-.087.188-.173.289l-.26.304c-.087.086-.177.18-.076.354.101.174.449.741.964 1.201.662.591 1.221.774 1.394.86.174.086.276.072.376-.043.101-.116.433-.506.549-.68.116-.173.231-.145.39-.086s1.011.477 1.184.564.289.13.332.202c.045.072.045.419-.099.824z"/></svg>
           <span>Confirm Renewal on WhatsApp</span>
         </a>
@@ -673,3 +842,265 @@ def generate_portfolio_html(
 </html>"""
 
     return html_out
+
+
+def render_portfolio_pdf(html_content: str) -> bytes:
+    """
+    Render the VIP portfolio HTML into a seamless, continuous 1-page scrollable PDF
+    (no A4 page cuts or white break lines across cards), preserving full dark-navy styling,
+    logos, member cards, and clickable WhatsApp / Call links.
+    Scales cleanly for large member lists so everything stays on 1 continuous scroll page
+    until Chrome's 14,400pt PDF spec ceiling.
+    """
+    import math
+    from playwright.sync_api import sync_playwright
+    try:
+        import browser as _browser
+        chrome_exe = _browser.find_chrome()
+    except Exception:
+        chrome_exe = ""
+
+    with sync_playwright() as p:
+        launch_opts = {"headless": True, "args": ["--no-sandbox", "--disable-dev-shm-usage"]}
+        if chrome_exe:
+            launch_opts["executable_path"] = chrome_exe
+        browser = p.chromium.launch(**launch_opts)
+        try:
+            vp_width = 1160
+            page = browser.new_page(viewport={"width": vp_width, "height": 900}, device_scale_factor=2)
+            try:
+                page.set_content(html_content, wait_until="networkidle", timeout=10_000)
+            except Exception:
+                page.set_content(html_content, wait_until="load", timeout=10_000)
+            page.emulate_media(media="screen")
+            page.evaluate("() => { document.body.classList.add('pdf-export'); }")
+            page.wait_for_timeout(350)
+            scroll_h = page.evaluate("() => Math.ceil(Math.max(document.body.scrollHeight, document.documentElement.scrollHeight))")
+            # Keep 1 continuous page up to ~14,000px PDF height by scaling down smoothly for large lists
+            scale = min(0.80, 13800.0 / max(scroll_h, 1))
+            scale = max(scale, 0.45)
+            pdf_w = int(round(vp_width * scale))
+            pdf_h = math.ceil(scroll_h * scale) + 4
+            if pdf_h <= 14200:
+                return page.pdf(
+                    width=f"{pdf_w}px",
+                    height=f"{pdf_h}px",
+                    scale=scale,
+                    print_background=True,
+                    margin={"top": "0px", "bottom": "0px", "left": "0px", "right": "0px"},
+                    prefer_css_page_size=False,
+                )
+            return page.pdf(
+                format="A4",
+                scale=0.80,
+                print_background=True,
+                margin={"top": "8mm", "bottom": "8mm", "left": "6mm", "right": "6mm"},
+                prefer_css_page_size=False,
+            )
+        finally:
+            browser.close()
+
+
+def generate_portfolio_excel(
+    rows: List[Dict[str, Any]],
+    title: str,
+    advisor_name: str = "N. SHIVA",
+    advisor_phone: str = "9876543210",
+) -> bytes:
+    """
+    Generate a clean, formatted Excel workbook (.xlsx) for family/group breakdowns:
+      - Sheet 1 ('Policy Breakdown'): policy-by-policy statement with numeric cover/premium,
+        exact text policy numbers (no scientific notation), auto-fitted widths, filters, and =SUM totals.
+      - Sheet 2 ('Member Summary'): consolidated per-member totals using the same (mobile, name) grouping.
+    """
+    import io
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    digits = re.sub(r"\D", "", str(advisor_phone))
+    ten = digits[-10:] if len(digits) >= 10 else "9876543210"
+    formatted_title = _format_title(title)
+    grouped_members = _group_member_rows(rows)
+    total_premium = sum(_parse_premium(r.get("premium", 0)) for r in rows)
+    total_cover = sum(_parse_sum(r.get("sum_insured", 0)) for r in rows)
+
+    wb = openpyxl.Workbook()
+    navy_fill = PatternFill("solid", fgColor="0F172A")
+    sub_fill = PatternFill("solid", fgColor="1E293B")
+    summary_fill = PatternFill("solid", fgColor="EFF6FF")
+    hdr_fill = PatternFill("solid", fgColor="1E3A8A")
+    zebra_fill = PatternFill("solid", fgColor="F8FAFC")
+    white_fill = PatternFill("solid", fgColor="FFFFFF")
+    total_fill = PatternFill("solid", fgColor="DBEAFE")
+    thin = Side(style="thin", color="CBD5E1")
+    med_navy = Side(style="medium", color="1E3A8A")
+    cell_border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    total_border = Border(left=thin, right=thin, top=med_navy, bottom=med_navy)
+
+    def _style_banner(ws, max_col: int, subtitle: str):
+        last_col = get_column_letter(max_col)
+        ws.merge_cells(f"A1:{last_col}1")
+        ws.merge_cells(f"A2:{last_col}2")
+        ws.merge_cells(f"A3:{last_col}3")
+        ws["A1"] = f"{formatted_title} — Star Health Renewal Statement"
+        ws["A1"].font = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
+        ws["A1"].fill = navy_fill
+        ws["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws.row_dimensions[1].height = 28
+
+        ws["A2"] = f"Advisor: {advisor_name} (+91 {ten}) · {subtitle} · Generated {datetime.now():%d-%b-%Y}"
+        ws["A2"].font = Font(name="Calibri", size=10, color="BFDBFE")
+        ws["A2"].fill = sub_fill
+        ws["A2"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws.row_dimensions[2].height = 20
+
+        ws["A3"] = (
+            f"Policies: {len(rows)}   |   Members: {len(grouped_members)}   |   "
+            f"Total Cover: ₹{_fmt_currency(total_cover)}   |   Total Annual Premium: ₹{_fmt_currency(total_premium)}"
+        )
+        ws["A3"].font = Font(name="Calibri", size=10, bold=True, color="1E3A8A")
+        ws["A3"].fill = summary_fill
+        ws["A3"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws.row_dimensions[3].height = 22
+        ws.row_dimensions[4].height = 8
+
+    # ── Sheet 1: Policy Breakdown ──────────────────────────────
+    ws1 = wb.active
+    ws1.title = "Policy Breakdown"
+    ws1.views.sheetView[0].showGridLines = True
+    _style_banner(ws1, 10, "Detailed Policy-by-Policy Breakdown")
+
+    headers1 = [
+        "S.No", "Insured Member", "Mobile", "DOB", "Plan / Product",
+        "Cover Category", "Policy Number", "Sum Insured (₹)", "Annual Premium (₹)", "Renewal Due Date",
+    ]
+    ws1.row_dimensions[5].height = 24
+    for col_idx, h in enumerate(headers1, 1):
+        c = ws1.cell(row=5, column=col_idx, value=h)
+        c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        c.fill = hdr_fill
+        c.alignment = Alignment(horizontal="center" if col_idx in (1, 3, 4, 7, 10) else ("right" if col_idx in (8, 9) else "left"), vertical="center")
+        c.border = cell_border
+
+    row_num = 6
+    s_no = 0
+    for member_name, member_rows in grouped_members:
+        disp_name = member_name.title() if member_name.isupper() else member_name
+        for r in member_rows:
+            s_no += 1
+            fill = zebra_fill if s_no % 2 == 0 else white_fill
+            meta = _get_plan_meta(str(r.get("product_type", "")).strip())
+            mobile_val = _norm_phone(r.get("mobile", "")) or str(r.get("mobile", "")).strip()
+            pno_val = str(r.get("policy_no", "")).strip()
+            dob_val = str(r.get("dob", "")).strip()
+            sum_val = _parse_sum(r.get("sum_insured", 0))
+            prem_val = _parse_premium(r.get("premium", 0))
+            due_val = str(r.get("expiry_date", "")).strip()
+
+            vals = [s_no, disp_name, mobile_val, dob_val, meta["full_name"], meta["label"], pno_val, sum_val, prem_val, due_val]
+            ws1.row_dimensions[row_num].height = 20
+            for col_idx, val in enumerate(vals, 1):
+                c = ws1.cell(row=row_num, column=col_idx, value=val)
+                c.font = Font(name="Calibri", size=10, color="0F172A", bold=(col_idx == 2))
+                c.fill = fill
+                c.border = cell_border
+                if col_idx in (3, 7):
+                    c.number_format = "@"
+                    c.alignment = Alignment(horizontal="center", vertical="center")
+                elif col_idx in (8, 9):
+                    c.number_format = '"₹"#,##0'
+                    c.alignment = Alignment(horizontal="right", vertical="center")
+                elif col_idx in (1, 4, 10):
+                    c.alignment = Alignment(horizontal="center", vertical="center")
+                else:
+                    c.alignment = Alignment(horizontal="left", vertical="center")
+            row_num += 1
+
+    last_data = row_num - 1
+    ws1.row_dimensions[row_num].height = 24
+    for col_idx in range(1, 11):
+        c = ws1.cell(row=row_num, column=col_idx)
+        c.fill = total_fill
+        c.border = total_border
+        c.font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+    ws1.cell(row=row_num, column=2, value=f"Total ({s_no} Policies)")
+    sum_c = ws1.cell(row=row_num, column=8, value=f"=SUM(H6:H{last_data})" if last_data >= 6 else 0)
+    sum_c.number_format = '"₹"#,##0'
+    sum_c.alignment = Alignment(horizontal="right", vertical="center")
+    prem_c = ws1.cell(row=row_num, column=9, value=f"=SUM(I6:I{last_data})" if last_data >= 6 else 0)
+    prem_c.number_format = '"₹"#,##0'
+    prem_c.alignment = Alignment(horizontal="right", vertical="center")
+
+    ws1.freeze_panes = "A6"
+    ws1.auto_filter.ref = f"A5:J{last_data}" if last_data >= 6 else "A5:J5"
+
+    widths1 = [6, 26, 15, 13, 32, 22, 22, 17, 19, 16]
+    for idx, w in enumerate(widths1, 1):
+        ws1.column_dimensions[get_column_letter(idx)].width = w
+
+    # ── Sheet 2: Member Summary ────────────────────────────────
+    ws2 = wb.create_sheet("Member Summary")
+    ws2.views.sheetView[0].showGridLines = True
+    _style_banner(ws2, 6, "Member-Wise Consolidated Totals")
+
+    headers2 = ["S.No", "Insured Member", "Mobile", "Policies", "Total Sum Insured (₹)", "Total Annual Premium (₹)"]
+    ws2.row_dimensions[5].height = 24
+    for col_idx, h in enumerate(headers2, 1):
+        c = ws2.cell(row=5, column=col_idx, value=h)
+        c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        c.fill = hdr_fill
+        c.alignment = Alignment(horizontal="center" if col_idx in (1, 3, 4) else ("right" if col_idx in (5, 6) else "left"), vertical="center")
+        c.border = cell_border
+
+    r2 = 6
+    for idx, (member_name, member_rows) in enumerate(grouped_members, 1):
+        fill = zebra_fill if idx % 2 == 0 else white_fill
+        disp_name = member_name.title() if member_name.isupper() else member_name
+        mob = next((_norm_phone(r.get("mobile", "")) or str(r.get("mobile", "")).strip() for r in member_rows if str(r.get("mobile", "")).strip()), "")
+        m_cover = sum(_parse_sum(r.get("sum_insured", 0)) for r in member_rows)
+        m_prem = sum(_parse_premium(r.get("premium", 0)) for r in member_rows)
+        vals = [idx, disp_name, mob, len(member_rows), m_cover, m_prem]
+        ws2.row_dimensions[r2].height = 20
+        for col_idx, val in enumerate(vals, 1):
+            c = ws2.cell(row=r2, column=col_idx, value=val)
+            c.font = Font(name="Calibri", size=10, color="0F172A", bold=(col_idx == 2))
+            c.fill = fill
+            c.border = cell_border
+            if col_idx == 3:
+                c.number_format = "@"
+                c.alignment = Alignment(horizontal="center", vertical="center")
+            elif col_idx in (5, 6):
+                c.number_format = '"₹"#,##0'
+                c.alignment = Alignment(horizontal="right", vertical="center")
+            elif col_idx in (1, 4):
+                c.alignment = Alignment(horizontal="center", vertical="center")
+            else:
+                c.alignment = Alignment(horizontal="left", vertical="center")
+        r2 += 1
+
+    last2 = r2 - 1
+    ws2.row_dimensions[r2].height = 24
+    for col_idx in range(1, 7):
+        c = ws2.cell(row=r2, column=col_idx)
+        c.fill = total_fill
+        c.border = total_border
+        c.font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+    ws2.cell(row=r2, column=2, value=f"Total ({len(grouped_members)} Members)")
+    c_pol = ws2.cell(row=r2, column=4, value=f"=SUM(D6:D{last2})" if last2 >= 6 else 0)
+    c_pol.alignment = Alignment(horizontal="center", vertical="center")
+    c_cov = ws2.cell(row=r2, column=5, value=f"=SUM(E6:E{last2})" if last2 >= 6 else 0)
+    c_cov.number_format = '"₹"#,##0'
+    c_cov.alignment = Alignment(horizontal="right", vertical="center")
+    c_prm = ws2.cell(row=r2, column=6, value=f"=SUM(F6:F{last2})" if last2 >= 6 else 0)
+    c_prm.number_format = '"₹"#,##0'
+    c_prm.alignment = Alignment(horizontal="right", vertical="center")
+
+    ws2.freeze_panes = "A6"
+    widths2 = [6, 28, 15, 11, 22, 23]
+    for idx, w in enumerate(widths2, 1):
+        ws2.column_dimensions[get_column_letter(idx)].width = w
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
