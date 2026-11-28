@@ -88,13 +88,15 @@ class SenderRules(unittest.TestCase):
         self.assertNotIn("Plan", msg)
         self.assertIn("Premium", msg)
 
-    # ── never send twice ──
-    def test_already_sent_customer_is_skipped_by_the_sender_itself(self):
+    # ── already sent vs deliberate resend ──
+    def test_already_sent_unticked_skipped_and_reticked_allowed(self):
         csv_path, history = os.path.join(DATA, "renewals.csv"), os.path.join(DATA, "sent_history.csv")
         for name, value in (("CSV_PATH", csv_path), ("HISTORY_PATH", history)):
             self.addCleanup(setattr, w, name, getattr(w, name))
             setattr(w, name, value)
         rows = [dict(ROW, name="Old", policy_no="1111", mobile="9876543210", pdf_path=self.pdf, notice_sent="No",
+                     send_whatsapp="No", send_status="", sent_at=""),
+                dict(ROW, name="Resend", policy_no="1112", mobile="9876543210", pdf_path=self.pdf, notice_sent="No",
                      send_whatsapp="Yes", send_status="", sent_at=""),
                 dict(ROW, name="New", policy_no="2222", mobile="9876543210", pdf_path=self.pdf, notice_sent="No",
                      send_whatsapp="Yes", send_status="", sent_at="")]
@@ -104,7 +106,8 @@ class SenderRules(unittest.TestCase):
             out.writerows(rows)
         with open(history, "w") as f:
             f.write("sent_at,mode,policy_no,expiry_date,name,mobile\n"
-                    "14-10-2026 10:30,notice,1111,20-10-2026,Old,9876543210\n")
+                    "14-10-2026 10:30,notice,1111,20-10-2026,Old,9876543210\n"
+                    "14-10-2026 10:35,notice,1112,20-10-2026,Resend,9876543210\n")
 
         def no_chrome(*a, **k):
             raise RuntimeError("stop before Chrome")
@@ -115,6 +118,7 @@ class SenderRules(unittest.TestCase):
         result = {r["policy_no"]: r for r in csv.DictReader(open(csv_path))}
         self.assertEqual(result["1111"]["send_status"], "Already sent 14-10-2026 10:30")
         self.assertEqual(result["1111"]["notice_sent"], "Yes")
+        self.assertEqual(result["1112"]["notice_sent"], "No", "re-ticked customer stays pending to resend")
         self.assertEqual(result["2222"]["send_status"], "", "the new customer is still to send")
         self.assertEqual(result["2222"]["notice_sent"], "No")
 

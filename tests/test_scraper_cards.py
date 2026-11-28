@@ -90,6 +90,52 @@ class CardReading(unittest.TestCase):
         self.assertEqual(card["grace_expiry"], "20-11-2026")
         self.assertEqual(card["sum_insured"], 1000000)
 
+    def test_duplicate_customer_multiple_policies_and_sum_prefix_name(self):
+        dom = """
+        <div id="scroller" style="height: 260px; overflow-y: auto;">
+          <div class="list-wrap">
+            <div class="card"><div>ARJUN SHARMA .</div><div>ASSURE INSURANCE</div>
+              <div><p>Policy Number</p><p>1126112500001001</p></div>
+              <div><p>Expiry Date</p><p>16-11-2026</p></div>
+              <div><p>Sum Insured</p><p>10 Lakh</p></div>
+              <div><p>Total Premium</p><p>&#8377;24,500</p></div></div>
+            <div class="card"><div>ARJUN SHARMA .</div><div>ACCIDENT CARE</div>
+              <div><p>Policy Number</p><p>1126112500001002</p></div>
+              <div><p>Expiry Date</p><p>16-11-2026</p></div>
+              <div><p>Sum Insured</p><p>15 Lakh</p></div>
+              <div><p>Renewal Premium</p><p>&#8377;3,420</p></div></div>
+            <div class="card"><div>SUMATHI DEVI</div><div>SUPER SURPLUS</div>
+              <div><p>Policy Number</p><p>P/141115/01/2026/009876</p></div>
+              <div><p>Expiry Date</p><p>29-11-2026</p></div>
+              <div><p>Sum Insured</p><p>25 Lakh</p></div>
+              <div><p>Total Premium</p><p>&#8377;8,910</p></div></div>
+          </div>
+        </div>
+        """
+        page = self.browser.new_page()
+        page.set_content(dom)
+        try:
+            self.assertEqual(
+                scraper._get_visible_policy_numbers(page),
+                ["1126112500001001", "1126112500001002", "P/141115/01/2026/009876"],
+            )
+            c1 = scraper._extract_single_card(page, "1126112500001001")
+            c2 = scraper._extract_single_card(page, "1126112500001002")
+            c3 = scraper._extract_single_card(page, "P/141115/01/2026/009876")
+            self.assertEqual((c1["name"], c1["product_type"], c1["premium"]), ("ARJUN SHARMA", "ASSURE INSURANCE", "24,500"))
+            self.assertEqual((c2["name"], c2["product_type"], c2["premium"]), ("ARJUN SHARMA", "ACCIDENT CARE", "3,420"))
+            self.assertEqual((c3["name"], c3["product_type"], c3["premium"]), ("SUMATHI DEVI", "SUPER SURPLUS", "8,910"))
+            self.assertTrue(scraper._scroll_cards_down(page, step_px=120))
+        finally:
+            page.close()
+
+    def test_mismatched_pdf_ground_truth_rejected(self):
+        customer = {"name": "ARJUN SHARMA", "policy_no": "1126112500001002", "premium": "3,420", "product_type": "ACCIDENT CARE", "dob": ""}
+        wrong_gt = {"policy_no": "1126112500001001", "premium": "24,500", "product_type": "ASSURE", "dob": "15/08/1980"}
+        with self.assertRaises(ValueError):
+            scraper._apply_verified_pdf_ground_truth(customer, wrong_gt, "1126112500001002")
+        self.assertEqual(customer["policy_no"], "1126112500001002")
+
 
     def test_insured_members_panel_is_read_and_self_is_found_anywhere(self):
         page = self.browser.new_page()

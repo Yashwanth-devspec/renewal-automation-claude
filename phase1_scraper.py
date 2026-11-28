@@ -502,13 +502,79 @@ def _run_with_playwright(chrome_proc, df: pd.DataFrame):
 # _process_all_cards — single-pass scrape + process
 # ─────────────────────────────────────────────────────────────
 
+def _dismiss_open_menus(page):
+    """Close any leftover card ••• dropdown/dialog so it never leaks into the next card."""
+    try:
+        menu_item = page.get_by_text(MENU_CALL, exact=True) \
+            .or_(page.get_by_text(MENU_DOWNLOAD_NOTICE, exact=True)) \
+            .or_(page.get_by_text(MENU_VIEW_INSURED)) \
+            .filter(visible=True).first
+        if menu_item.is_visible(timeout=200):
+            page.keyboard.press("Escape")
+            time.sleep(0.2)
+    except Exception:
+        pass
+
+
+def _scroll_cards_down(page, step_px: int = 500) -> bool:
+    """
+    Scroll the renewal card list down by ~one half-viewport (`step_px`) so
+    virtual-scroll containers never jump over adjacent cards.
+    Returns True if any scroll container (or window) actually moved down.
+    """
+    _dismiss_open_menus(page)
+    try:
+        moved = page.evaluate("""
+        ([step, label]) => {
+            const labels = [...document.querySelectorAll('*')].filter(
+                el => el.children.length === 0 &&
+                      ((el.textContent || '').replace(/\\u00a0/g, ' ').replace(/[:\\s]+$/g, '').trim().toLowerCase() === label.toLowerCase() ||
+                       /Policy\\s*(?:Number|No)/i.test((el.textContent || '').trim())) &&
+                      el.getClientRects().length > 0
+            );
+            let scroller = null;
+            if (labels.length > 0) {
+                let p = labels[0].parentElement;
+                while (p && p !== document.body && p !== document.documentElement) {
+                    const st = getComputedStyle(p);
+                    if ((st.overflowY === 'auto' || st.overflowY === 'scroll') &&
+                        p.scrollHeight > p.clientHeight + 20) {
+                        scroller = p;
+                        break;
+                    }
+                    p = p.parentElement;
+                }
+            }
+            const target = scroller || document.scrollingElement || document.documentElement;
+            const before = target ? target.scrollTop : window.scrollY;
+            if (scroller) {
+                scroller.scrollTop += step;
+                if (scroller.scrollTop > before) return true;
+            }
+            window.scrollBy(0, step);
+            const after = target ? target.scrollTop : window.scrollY;
+            return after > before;
+        }
+        """, [step_px, CARD_POLICY_LABEL])
+        if not moved:
+            try:
+                page.locator(f"text='{CARD_POLICY_LABEL}'").last.hover(timeout=2_000)
+            except Exception:
+                pass
+            page.mouse.wheel(delta_x=0, delta_y=step_px)
+        return bool(moved)
+    except Exception as e:
+        log(f"  [DEBUG] Scroll step failed: {e}")
+        return False
+
+
 def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
     """
     Single-pass over all renewal cards:
       1. Find currently visible cards
       2. For each new card (not in seen_ids): extract data, get mobile,
          and (in notice mode only) download PDF
-      3. Scroll down to load more
+      3. Scroll down incrementally to load more
       4. Repeat until no new cards appear
 
     Processing in-place prevents virtual-scroll unmounting issues.
@@ -517,12 +583,13 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
     pending" check: Star Health removes a customer from this list once they've
     paid, so whoever still appears here genuinely still needs a reminder.
     """
-    seen_ids        = set()
-    total_processed = 0
-    no_new_streak   = 0
+    seen_ids          = set()
+    seen_name_counts  = {}
+    total_processed   = 0
+    no_new_streak     = 0
     pdf_snapshot_taken = False
-    MAX_TEST_CARDS  = 9999
-    stopped         = False
+    MAX_TEST_CARDS    = 9999
+    stopped           = False
 
     while True:
         # Get all currently visible policy numbers on the page
@@ -531,13 +598,14 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
 
         added_this_round = 0
         for policy_no in visible_policies:
-            if policy_no in seen_ids:
+            pol_key = _clean_str(policy_no)
+            if not pol_key or pol_key in seen_ids:
                 continue
             if os.path.exists(STOP_FLAG):
                 log("🛑 Stop requested — ending scrape. Customers scraped so far are kept.")
                 stopped = True
                 break
-            seen_ids.add(policy_no)
+            seen_ids.add(pol_key)
             added_this_round += 1
             total_processed += 1
 
@@ -553,6 +621,11 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
             if not card_data:
                 log(f"  ⚠️  Could not parse card for {policy_no}")
                 continue
+
+            norm_name = card_data["name"].strip().upper()
+            seen_name_counts[norm_name] = seen_name_counts.get(norm_name, 0) + 1
+            if seen_name_counts[norm_name] > 1:
+                log(f"  ℹ️  Additional policy #{seen_name_counts[norm_name]} for customer {card_data['name']} ({policy_no})")
 
             log(f"  Name: {card_data['name']}  |  Product: {card_data.get('product_type', '')}  |  Expiry: {card_data['expiry_date']}  |  Premium: {card_data.get('premium','')}")
 
@@ -642,28 +715,21 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
 
         if added_this_round == 0:
             no_new_streak += 1
-            if no_new_streak >= 3:
-                log("  No new cards after 3 scrolls — done.")
+            if no_new_streak >= 4:
+                log("  No new cards after 4 scrolls — done.")
                 break
         else:
             no_new_streak = 0
 
-        # Scroll down to load more cards
-        try:
-            # Hover over the last card so mouse wheel events target the correct scroll container
-            page.locator(f"text='{CARD_POLICY_LABEL}'").last.hover()
-            page.mouse.wheel(delta_x=0, delta_y=1500)
-            time.sleep(1)
-            page.mouse.wheel(delta_x=0, delta_y=1500)
-        except Exception as e:
-            log(f"  [DEBUG] Scroll failed: {e}")
+        # Scroll incrementally (~500 px) so virtual-scroll containers never skip rows
+        _scroll_cards_down(page, step_px=500)
 
-        # Continue as soon as an unseen card appears (was a fixed 2.5s sleep)
-        deadline = time.time() + 2.5
+        # Wait for lazy/virtual-scroll cards to mount
+        deadline = time.time() + 3.5
         while time.time() < deadline:
-            if any(p not in seen_ids for p in _get_visible_policy_numbers(page)):
+            if any(_clean_str(p) not in seen_ids for p in _get_visible_policy_numbers(page)):
                 break
-            time.sleep(0.3)
+            time.sleep(0.25)
 
     # Reminder mode needs no "who paid" bookkeeping: Star Health drops paid
     # customers from the list, so everyone scraped above is still unpaid.
@@ -674,34 +740,50 @@ def _process_all_cards(page, ctx, df: pd.DataFrame) -> pd.DataFrame:
 def _get_visible_policy_numbers(page) -> List[str]:
     """
     Return a list of all policy numbers currently visible on the page.
-    Uses the 'Policy Number' label text node as anchor.
+    Uses the 'Policy Number' label text node as anchor and stops before
+    entering multi-card parent containers so adjacent cards never collide.
     """
     return page.evaluate("""
     (label) => {
         const results = [];
-        // Find all elements whose ONLY text content is the policy label ('Policy Number')
+        const seen = new Set();
+        const isVisible = el => el && el.getClientRects().length > 0;
+        const labelLower = label.trim().toLowerCase();
+        const escaped = labelLower.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+        const multiLabelRx = new RegExp(`(?:${escaped}|policy\\\\s*(?:number|no))\\\\b`, 'gi');
+
         const all = document.querySelectorAll('*');
         for (const el of all) {
-            if (!el.offsetParent) continue;     // not visible
-            const text = (el.textContent || '').trim();
-            if (text !== label) continue;  // exact match only
+            if (!isVisible(el)) continue;
             if (el.children.length > 0) continue;    // must be a leaf text node
+            const rawText = (el.textContent || '').replace(/\\u00a0/g, ' ').trim();
+            const normLabel = rawText.replace(/[:\\s]+$/g, '').toLowerCase();
+            if (normLabel !== labelLower && normLabel !== 'policy number' && normLabel !== 'policy no') continue;
 
-            // Walk up to find a sibling or nearby element with the 16-digit number
+            // Walk up up to 5 levels, stopping BEFORE a multi-card container
             let parent = el.parentElement;
             for (let i = 0; i < 5; i++) {
                 if (!parent) break;
-                const pText = parent.innerText || '';
+                const pText = (parent.innerText || '').replace(/\\u00a0/g, ' ');
+                const labelMatches = pText.match(multiLabelRx) || [];
+                if (labelMatches.length > 1) break;
+
+                const mAnchor = pText.match(/Policy\\s*(?:Number|No)\\s*[:\\n\\r\\t]*\\s*(\\d{10,20}|[A-Z0-9]{1,4}\\/\\d[\\d\\/-]{6,25})/i);
+                if (mAnchor) {
+                    const pno = mAnchor[1].trim();
+                    if (!seen.has(pno)) { seen.add(pno); results.push(pno); }
+                    break;
+                }
                 const m = pText.match(/\\b(\\d{10,20})\\b/);
                 if (m) {
-                    results.push(m[1]);
+                    const pno = m[1].trim();
+                    if (!seen.has(pno)) { seen.add(pno); results.push(pno); }
                     break;
                 }
                 parent = parent.parentElement;
             }
         }
-        // Deduplicate
-        return [...new Set(results)];
+        return results;
     }
     """, CARD_POLICY_LABEL)
 
@@ -709,130 +791,139 @@ def _get_visible_policy_numbers(page) -> List[str]:
 def _extract_single_card(page, policy_no: str) -> Optional[dict]:
     """
     Extract all data from the card containing policy_no.
-    Walks up from the policy number text to find the card container.
+    Walks up from the policy number text to find the card container, stopping
+    before any multi-card ancestor so duplicate-name cards stay isolated.
     Returns a dict with name, policy_no, expiry_date, premium.
     """
-    result = page.evaluate(f"""
-    () => {{
-        const policyNo = '{policy_no}';
-
-        // Find the element whose text IS the policy number (leaf node)
+    result = page.evaluate("""
+    ([policyNo, labelPolicy, labelExpiry, labelGrace, labelPremium, labelSumInsured]) => {
+        // Find the element whose text IS the policy number (prefer visible leaf node)
         let policyEl = null;
-        for (const el of document.querySelectorAll('*')) {{
-            if (el.children.length === 0) {{
+        for (const el of document.querySelectorAll('*')) {
+            if (el.children.length === 0) {
                 const t = (el.textContent || '').trim();
-                if (t === policyNo) {{ policyEl = el; break; }}
-            }}
-        }}
+                const norm = t.replace(/\\D/g, '');
+                if (t === policyNo || (norm && norm === policyNo)) {
+                    policyEl = el;
+                    if (el.getClientRects().length > 0) break;
+                }
+            }
+        }
         if (!policyEl) return null;
 
-        // Walk up to find a card container that has Expiry Date
-        let card = policyEl.parentElement;
-        for (let i = 0; i < 10; i++) {{
-            if (!card) break;
-            const t = card.innerText || '';
-            if (t.includes('{CARD_EXPIRY_LABEL}') && t.includes('{CARD_PREMIUM_LABEL}')) break;
-            card = card.parentElement;
-        }}
+        // Walk up to find a single-card container (stop before wrapping >1 card)
+        const escaped = labelPolicy.trim().replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+        const multiLabelRx = new RegExp(`(?:${escaped}|Policy\\\\s*(?:Number|No))\\\\b`, 'gi');
+        let card = null;
+        let cur = policyEl.parentElement;
+        for (let i = 0; i < 10; i++) {
+            if (!cur) break;
+            const t = (cur.innerText || '').replace(/\\u00a0/g, ' ');
+            const labelCount = (t.match(multiLabelRx) || []).length;
+            if (labelCount > 1) break;
+            if ((t.includes(labelExpiry) || t.includes(labelGrace)) &&
+                (t.includes(labelPremium) || t.includes('Renewal Premium'))) {
+                card = cur;
+            }
+            cur = cur.parentElement;
+        }
         if (!card) return null;
 
         const cardText = card.innerText;
-        // Log the raw card text for debugging (first 400 chars)
         console.log('CARD TEXT:', cardText.slice(0, 400));
 
-        // Extract customer name
-        // The name is the first meaningful text before the policy data.
-        // Walk siblings of the policy element's ancestor to find the name element.
+        // Extract customer name and product type
         let name = '';
         let productType = '';
-        // Strategy: get text lines from the card, skip known non-name lines
         const lines = cardText.split('\\n').map(l => l.trim()).filter(Boolean);
-        const skipWords = new Set(['policy number', 'expiry date', 'sum insured',
-            'upsell sum insured', 'total premium', 'send link', 'expiring today',
+        const skipWords = new Set(['policy number', 'expiry date', 'grace expiry', 'sum insured',
+            'upsell sum insured', 'total premium', 'renewal premium', 'send link', 'expiring today',
             'expiring soon', 'full payment', 'payment pending', 'non contactable',
             'contactable', 'renewals', 'r4+', 'r0', 'r1', 'r2', 'r3', 'r4']);
-        for (let i = 0; i < Math.min(lines.length, 10); i++) {{
+        for (let i = 0; i < Math.min(lines.length, 15); i++) {
             const line = lines[i];
             const ll = line.toLowerCase();
             if (skipWords.has(ll)) continue;
-            if (/^[\\d\\s₹,\\.%-]+$/.test(line)) continue;  // pure numbers
-            if (/^[\\u20b9₹\\d]/.test(line)) continue;         // starts with rupee sign
-            if (/^(Policy|Expiry|Sum|Total|Upsell|Full|Payment|Contactable|R[0-9])/i.test(line)) continue;
-            // Likely a name: starts with a letter, >= 3 chars
-            if (/^[A-Za-z]/.test(line) && line.length >= 3 && line.length < 60) {{
-                // Skip 2-letter initials (avatar circle text like "GC")
-                if (line.length > 2 || line.length === 2 && !/^[A-Z]{{2}}$/.test(line)) {{
+            if (/^[\\d\\s₹,\\.%-]+$/.test(line)) continue;
+            if (/^[\\u20b9₹\\d]/.test(line)) continue;
+            if (/^(Policy|Expiry|Sum|Total|Upsell|Full|Payment|Contactable)\\b|^R[0-9]\\b/i.test(line)) continue;
+            if (/^[A-Za-z]/.test(line) && line.length >= 3 && line.length < 60) {
+                if (line.length > 2 || (line.length === 2 && !/^[A-Z]{2}$/.test(line))) {
                     name = line;
-                    // The next valid line is usually the product type
-                    for (let j = i + 1; j < Math.min(lines.length, 12); j++) {{
+                    for (let j = i + 1; j < Math.min(lines.length, 18); j++) {
                         const nextLine = lines[j];
                         const nll = nextLine.toLowerCase();
                         if (skipWords.has(nll)) continue;
                         if (/^[\\d\\s₹,\\.%-]+$/.test(nextLine)) continue;
                         if (/^[\\u20b9₹\\d]/.test(nextLine)) continue;
-                        if (/^(Policy|Expiry|Sum|Total|Upsell|Full|Payment|Contactable|R[0-9])/i.test(nextLine)) continue;
-                        if (/^[A-Za-z]/.test(nextLine) && nextLine.length >= 3) {{
+                        if (/^(Policy|Expiry|Sum|Total|Upsell|Full|Payment|Contactable)\\b|^R[0-9]\\b/i.test(nextLine)) continue;
+                        if (/^[A-Za-z]/.test(nextLine) && nextLine.length >= 3) {
                             productType = nextLine;
                             break;
-                        }}
-                    }}
+                        }
+                    }
                     break;
-                }}
-            }}
-        }}
+                }
+            }
+        }
 
         // Extract expiry date
-        const expMatch = cardText.match(/{CARD_EXPIRY_LABEL}\\s*\\n?\\s*(\\d{{1,2}}[-/]\\d{{1,2}}[-/]\\d{{4}})/);
+        const escExp = labelExpiry.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+        const escGrace = labelGrace.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+        const expMatch = cardText.match(new RegExp(`${escExp}\\\\s*\\\\n?\\\\s*(\\\\d{1,2}[-/]\\\\d{1,2}[-/]\\\\d{4})`));
         const expiry = expMatch ? expMatch[1] : '';
 
         // Extract grace expiry (visible on Grace tab cards as "Grace Expiry")
-        const graceMatch = cardText.match(/{CARD_GRACE_LABEL}\\s*\\n?\\s*(\\d{{1,2}}[-/]\\d{{1,2}}[-/]\\d{{4}})/);
+        const graceMatch = cardText.match(new RegExp(`${escGrace}\\\\s*\\\\n?\\\\s*(\\\\d{1,2}[-/]\\\\d{1,2}[-/]\\\\d{4})`));
         const graceExpiry = graceMatch ? graceMatch[1] : '';
 
-        // Extract premium — multi-pattern robust match with commercial half-up rounding
+        // Extract premium — multi-pattern robust match
         let premium = '';
+        const escPrem = labelPremium.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
         const premPatterns = [
-            /(?:Total\s+Renewal\s+Premium|Renewal\s+Premium|Total\s+Premium|Total\s+Amount)(?:\s*[:\-–])?\s*(?:₹|Rs\.?|INR)?\s*([0-9,]+(?:\.[0-9]{{1,2}})?)/i,
-            new RegExp(`{CARD_PREMIUM_LABEL}\\s*\\n?\\s*(?:₹|Rs\\.?|INR)?\\s*([0-9,]+(?:\\.[0-9]{{1,2}})?)`, 'i'),
-            /(?:₹|Rs\.?)\s*([0-9,]+(?:\.[0-9]{{1,2}})?)/i
+            /(?:Total\\s+Renewal\\s+Premium|Renewal\\s+Premium|Total\\s+Premium|Total\\s+Amount)(?:\\s*[:\\-–])?[\\s\\n\\r\\t]*(?:₹|Rs\\.?|INR)?\\s*([0-9,]+(?:\\.[0-9]{1,2})?)/i,
+            new RegExp(`${escPrem}[\\\\s\\\\n\\\\r\\\\t]*(?:₹|Rs\\\\.?|INR)?\\\\s*([0-9,]+(?:\\\\.[0-9]{1,2})?)`, 'i'),
+            /(?:₹|Rs\\.?)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)/i
         ];
-        for (const rx of premPatterns) {{
+        for (const rx of premPatterns) {
             const m = cardText.match(rx);
-            if (m && m[1]) {{
+            if (m && m[1]) {
                 const rawNum = m[1].replace(/,/g, '').trim();
                 const val = parseFloat(rawNum);
-                if (!isNaN(val) && val > 0) {{
+                if (!isNaN(val) && val > 0) {
                     const rounded = Math.round(val);
                     premium = rounded.toLocaleString('en-IN');
                     break;
-                }}
-            }}
-        }}
+                }
+            }
+        }
 
         // Extract sum insured
         let sumInsuredRaw = '';
-        for (let i = 0; i < lines.length; i++) {{
-            if (lines[i].toLowerCase() === '{CARD_SUM_INSURED_LABEL.lower()}') {{
-                for (let j = i + 1; j < lines.length && j < i + 4; j++) {{
+        const sumLabelLower = labelSumInsured.toLowerCase();
+        for (let i = 0; i < lines.length; i++) {
+            if (lines[i].toLowerCase() === sumLabelLower) {
+                for (let j = i + 1; j < lines.length && j < i + 4; j++) {
                     const l = lines[j].trim();
-                    if (l && !skipWords.has(l.toLowerCase()) && !/^(upsell|policy|expiry|total|r[0-9])/i.test(l)) {{
+                    if (l && !skipWords.has(l.toLowerCase()) && !/^(upsell|policy|expiry|total)\\b|^r[0-9]\\b/i.test(l)) {
                         sumInsuredRaw = l;
                         break;
-                    }}
-                }}
+                    }
+                }
                 break;
-            }}
-        }}
-        if (!sumInsuredRaw) {{
-            const siMatch = cardText.match(/(?:^|\\n)\\s*{CARD_SUM_INSURED_LABEL}\\s*\\n?\\s*(₹?[\\d,.]+(?:\\s*(?:Lakh|Lac|Crore|Cr))?)/i);
-            if (siMatch) {{
+            }
+        }
+        if (!sumInsuredRaw) {
+            const escSum = labelSumInsured.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+            const siMatch = cardText.match(new RegExp(`(?:^|\\\\n)\\\\s*${escSum}\\\\s*\\\\n?\\\\s*(₹?[\\\\d,.]+(?:\\\\s*(?:Lakh|Lac|Crore|Cr))?)`, 'i'));
+            if (siMatch) {
                 sumInsuredRaw = siMatch[1].trim();
-            }}
-        }}
+            }
+        }
 
-        return {{ name, policy_no: policyNo, expiry_date: expiry, grace_expiry: graceExpiry, premium, product_type: productType, sum_insured_raw: sumInsuredRaw }};
-    }}
-    """)
+        return { name, policy_no: policyNo, expiry_date: expiry, grace_expiry: graceExpiry, premium, product_type: productType, sum_insured_raw: sumInsuredRaw };
+    }
+    """, [policy_no, CARD_POLICY_LABEL, CARD_EXPIRY_LABEL, CARD_GRACE_LABEL, CARD_PREMIUM_LABEL, CARD_SUM_INSURED_LABEL])
 
     if result and result.get('name'):
         # Portal sometimes shows "NAME -" or "NAME ." — drop trailing dashes/commas/dots (it lands in the greeting)
@@ -1217,16 +1308,24 @@ def _apply_date_filter(page, start_date: str, end_date: str) -> bool:
 def _click_three_dot_menu(page, policy_no: str) -> bool:
     """
     Find the card for policy_no and click its ••• button.
-    Waits for the menu to actually appear instead of a fixed sleep.
+    Dismisses any previously open menu first so clicks never hit another card's menu.
     """
     try:
+        _dismiss_open_menus(page)
+
         # Scroll the policy number into view
         policy_text = page.locator(f"text={policy_no}").first
         policy_text.scroll_into_view_if_needed(timeout=5_000)
         time.sleep(0.2)  # brief settle after scroll
 
-        # Find the card container
-        card = page.locator(f"xpath=//*[text()='{policy_no}' or contains(text(), '{policy_no}')]/ancestor::div[contains(., '{CARD_PREMIUM_LABEL}') and contains(., '{CARD_EXPIRY_LABEL}')]").last
+        # Find the single card container for this policy_no (supporting Total Premium / Renewal Premium
+        # and Expiry Date / Grace Expiry while excluding outer wrappers enclosing >1 card)
+        card = page.locator(
+            f"xpath=//*[text()='{policy_no}' or contains(text(), '{policy_no}')]"
+            f"/ancestor::div[(contains(., '{CARD_PREMIUM_LABEL}') or contains(., 'Renewal Premium'))"
+            f" and (contains(., '{CARD_EXPIRY_LABEL}') or contains(., '{CARD_GRACE_LABEL}'))"
+            f" and count(.//*[contains(text(), '{CARD_POLICY_LABEL}') or contains(text(), 'Policy No')]) <= 1]"
+        ).last
 
         # Click the ••• SVG
         three_dots = card.locator("svg.iconify, svg").first
@@ -1479,10 +1578,15 @@ def _extract_pdf_ground_truth(pdf_path: str) -> dict:
         reader = pypdf.PdfReader(pdf_path)
         text = "\n".join([p.extract_text() or "" for p in reader.pages])
 
-        # 1. Authoritative Policy Number
-        m_pol = re.search(r"Policy\s+No\s*[:\-–]?\s*(\d{12,20})", text, re.IGNORECASE)
+        # 1. Authoritative Policy Number (preserves P/... slash IDs as well as 12-20 digit IDs)
+        m_pol = re.search(r"Policy\s+No\s*[:\-–]?\s*([A-Za-z0-9/\-]+)", text, re.IGNORECASE)
         if m_pol:
-            out["policy_no"] = m_pol.group(1).strip()
+            raw_pol = _clean_str(m_pol.group(1))
+            if "/" in raw_pol:
+                first_part = raw_pol.split("/")[0]
+                out["policy_no"] = first_part if len(first_part) >= 8 and first_part.isdigit() else raw_pol
+            else:
+                out["policy_no"] = raw_pol
 
         # 2. Authoritative Product / Plan Name
         m_prod = re.search(r"Product\s+Name\s*[:\-–]?\s*([^\n\r]+?)(?:\s+Policy|\s+UIN|\s+Period|\n|$)", text, re.IGNORECASE)
@@ -1526,11 +1630,43 @@ def _extract_pdf_ground_truth(pdf_path: str) -> dict:
 # PDF download
 # ─────────────────────────────────────────────────────────────
 
+def _pdf_matches_policy(pdf_policy_no: str, expected_policy_no: str) -> bool:
+    """Return True if PDF policy_no is empty (unparsed) or matches expected_policy_no."""
+    if not pdf_policy_no:
+        return True
+    p_pdf = _clean_str(pdf_policy_no).upper()
+    p_exp = _clean_str(expected_policy_no).upper()
+    if p_pdf == p_exp:
+        return True
+    first_pdf = p_pdf.split("/")[0]
+    first_exp = p_exp.split("/")[0]
+    return bool(first_pdf == first_exp and len(first_exp) >= 8 and first_exp.isdigit())
+
+
+def _apply_verified_pdf_ground_truth(customer: dict, gt: dict, expected_policy_no: str, log_premium: bool = False) -> None:
+    """Apply PDF ground truth fields to customer without letting a mismatched PDF overwrite policy_no."""
+    if gt.get("policy_no") and not _pdf_matches_policy(gt["policy_no"], expected_policy_no):
+        raise ValueError(
+            f"PDF policy number {gt['policy_no']} does not match card policy {expected_policy_no}"
+        )
+    if gt.get("premium"):
+        card_prem = customer.get("premium", "")
+        if log_premium and card_prem and card_prem != gt["premium"]:
+            log(f"  📄 Verified Premium from official PDF: ₹{gt['premium']} (card was ₹{card_prem})")
+        customer["premium"] = gt["premium"]
+    if gt.get("product_type"):
+        if not customer.get("product_type") or len(gt["product_type"]) > len(customer.get("product_type", "")):
+            customer["product_type"] = gt["product_type"]
+    if gt.get("dob"):
+        customer["dob"] = gt["dob"]
+
+
 def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     """
     Click ••• menu → 'Download Renewal Notice' for this customer.
     Saves as: <Customer Name> (<shortform>) <PolicyNo>.pdf in downloads/<Month Year>/
-    Also extracts and verifies ground truth (policy_no, premium, product_type, dob) from the PDF.
+    Always opens this card's own ••• menu fresh and validates the PDF policy number
+    so a customer's second policy never receives/overwrites the first policy.
     """
     policy_no    = _clean_str(customer["policy_no"])
     name         = sanitize_filename(_display_name(customer.get("name", "Unknown")))
@@ -1542,31 +1678,24 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     # A fresh notice every run — Star Health may reissue it (e.g. a changed premium).
     # Reused only when it was already downloaded today (e.g. a run restarted after Stop).
     if os.path.exists(final_path) and datetime.fromtimestamp(os.path.getmtime(final_path)).date() == datetime.now().date():
-        log("  ⏭  PDF already downloaded today, verifying and reusing it.")
         gt = _extract_pdf_ground_truth(final_path)
-        if gt["premium"]:
-            customer["premium"] = gt["premium"]
-        if gt["policy_no"]:
-            customer["policy_no"] = gt["policy_no"]
-        if gt["product_type"] and not customer.get("product_type"):
-            customer["product_type"] = gt["product_type"]
-        if gt["dob"]:
-            customer["dob"] = gt["dob"]
-        return final_path
+        try:
+            _apply_verified_pdf_ground_truth(customer, gt, policy_no)
+            log("  ⏭  PDF already downloaded today, verifying and reusing it.")
+            return final_path
+        except ValueError as mismatch_err:
+            log(f"  ⚠️  Cached PDF mismatch ({mismatch_err}) — re-downloading.")
 
     # Check if a PDF for this policy was already downloaded today under an older naming format
     import glob
     for existing_file in glob.glob(os.path.join(month_dir, f"*{policy_no}*.pdf")):
         if datetime.fromtimestamp(os.path.getmtime(existing_file)).date() == datetime.now().date():
             gt = _extract_pdf_ground_truth(existing_file)
-            if gt["premium"]:
-                customer["premium"] = gt["premium"]
-            if gt["policy_no"]:
-                customer["policy_no"] = gt["policy_no"]
-            if gt["product_type"]:
-                customer["product_type"] = gt["product_type"]
-            if gt["dob"]:
-                customer["dob"] = gt["dob"]
+            try:
+                _apply_verified_pdf_ground_truth(customer, gt, policy_no)
+            except ValueError as mismatch_err:
+                log(f"  ⚠️  Skipping mismatched existing PDF {os.path.basename(existing_file)}: {mismatch_err}")
+                continue
             better_name = generate_pdf_filename(name, customer.get("product_type", ""), customer["policy_no"])
             better_path = os.path.join(month_dir, better_name)
             if existing_file != better_path:
@@ -1580,12 +1709,10 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
 
     target_path = final_path + ".download"   # the old notice is replaced only by a valid new PDF
 
-    # Only click the 3-dots menu if the Download button isn't already visible
-    # (The menu might have been left open if 'Call' wasn't found in the previous step)
-    download_btn = page.locator(f"text={MENU_DOWNLOAD_NOTICE}").first
-    if not download_btn.is_visible():
-        if not _click_three_dot_menu(page, policy_no):
-            raise RuntimeError(f"Could not open ••• menu for {policy_no}")
+    # Always open this card's own ••• menu fresh so an open menu from a prior card
+    # can never download the wrong policy's PDF.
+    if not _click_three_dot_menu(page, policy_no):
+        raise RuntimeError(f"Could not open ••• menu for {policy_no}")
 
     # Click the download option
     try:
@@ -1640,24 +1767,14 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
         else:
             log("  ✅ SUCCESS: Valid PDF downloaded.")
 
-        # Extract authoritative ground truth from the valid PDF
+        # Extract authoritative ground truth from the valid PDF and verify policy identity
         gt = _extract_pdf_ground_truth(target_path)
-        if gt["premium"]:
-            card_prem = customer.get("premium", "")
-            if card_prem and card_prem != gt["premium"]:
-                log(f"  📄 Verified Premium from official PDF: ₹{gt['premium']} (card was ₹{card_prem})")
-            customer["premium"] = gt["premium"]
-        if gt["policy_no"]:
-            customer["policy_no"] = gt["policy_no"]
-        if gt["product_type"]:
-            if not customer.get("product_type") or len(gt["product_type"]) > len(customer.get("product_type", "")):
-                customer["product_type"] = gt["product_type"]
+        _apply_verified_pdf_ground_truth(customer, gt, policy_no, log_premium=True)
+        if gt.get("product_type"):
             better_name = generate_pdf_filename(name, customer["product_type"], customer["policy_no"])
             if better_name != target_name:
                 target_name = better_name
                 final_path = os.path.join(month_dir, target_name)
-        if gt["dob"]:
-            customer["dob"] = gt["dob"]
 
         safe_replace(target_path, final_path)
         log(f"  📄 Verified PDF: {target_name} | Plan: {customer.get('product_type', '')} | Prem: ₹{customer.get('premium', '')}")

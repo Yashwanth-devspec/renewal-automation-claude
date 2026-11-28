@@ -1,108 +1,274 @@
+"""
+main.py — Star Health Renewal Automation backend (multi-advisor).
+
+Each advisor has a private workspace — DATA_DIR/advisors/<id>/ with their own
+renewals.csv, renewal PDFs, send history, settings and logged-in portal /
+WhatsApp browser sessions — plus their own live run state and their own Chrome
+ports, so several advisors can run at the same time. An advisor's login only
+ever reaches their own workspace; the admin chooses which advisor to view
+(X-Advisor header, or ?advisor= on the live stream).
+"""
 import os
 import sys
 import csv
 import re
+import hashlib
 import json
 import threading
 import subprocess
 import asyncio
+import io
+import time
+import zipfile
+import shutil
+import secrets
+import ipaddress
 import pandas as pd
 from datetime import datetime
-from pydantic import BaseModel
-from typing import List
-from fastapi import FastAPI, Request, HTTPException, Response
-from fastapi.responses import StreamingResponse
+from urllib.parse import urlparse
+from pydantic import BaseModel, Field
+from typing import List, Optional
+from fastapi import FastAPI, Request, HTTPException, Response, Depends, UploadFile, File
+from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
-# Setup paths
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
-if BACKEND_DIR not in sys.path:
-    sys.path.insert(0, BACKEND_DIR)
+sys.path.insert(0, BASE_DIR)
+import config                      # noqa: E402  defaults; DATA_DIR here is the server-wide root
+import browser as chrome           # noqa: E402  shared Chrome launcher
+import accounts                    # noqa: E402  who can log in
+import auth                        # noqa: E402  session cookie
+import screen                      # noqa: E402  remote screen (portal OTP, WhatsApp QR)
+import sites                       # noqa: E402  everything specific to the two websites
+import backup                      # noqa: E402  encrypted backups of DATA_DIR
+import customers                   # noqa: E402  the customer book (policies, renewals, mobiles)
+import birthday_card               # noqa: E402  birthday wishes: card designs and captions
+import sync                        # noqa: E402  one customer register on every computer (Google Drive)
+import updater                     # noqa: E402  automatic updates of the desktop install
+from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
 from bundle_utils import generate_print_bundle, get_bundle_filename
 from portfolio_generator import generate_portfolio_html
 
-CSV_PATH = os.path.join(BASE_DIR, "renewals.csv")
-CONFIG_PATH = os.path.join(BASE_DIR, "config.py")
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
-DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
-STOP_FLAG = os.path.join(BASE_DIR, ".stop_requested")
+BIRTHDAY_SCRIPT = os.path.join(BASE_DIR, "phase3_birthdays.py")
+HEALTH_SCRIPT = os.path.join(BASE_DIR, "health_check.py")
+HEALTH_CHECK_TIME = os.environ.get("HEALTH_CHECK_TIME", "08:00")   # daily, server time (Asia/Kolkata in Docker)
+BACKUP_TIME = os.environ.get("BACKUP_TIME", "02:30")               # nightly encrypted backup, server time
 DASHBOARD_DIR = os.path.join(BASE_DIR, "frontend", "dist")  # built by `npm run build`
-HISTORY_PATH = os.path.join(BASE_DIR, "sent_history.csv")   # written by phase 2 on every real send
-
-app = FastAPI()
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["Content-Disposition", "X-Bundle-Page-Count"],  # lets the UI read the download file name and count
-)
-
-# ── Global state — the backend is the single source of truth for the UI ──────
-# Everything the dashboard shows (log, run status, progress, counts) comes from
-# here through /api/events, so a refresh or a second tab always sees the same.
-class WorkflowState:
-    running = False
-    stop_requested = False
-    current_proc = None
-    phase = None            # "scrape" | "send" while running
-    mode = None             # "notice" | "reminder" | "grace"
-    started_at = None       # ISO time the current phase started
-    progress = {"done": 0, "total": 0}
-    last_event = None       # how the last phase ended (see _finish)
-    event_seq = 0
-    logs = []               # [{"id", "tag", "text"}], newest last
-    log_seq = 0
-    lock = threading.Lock()
-
-state = WorkflowState()
+ADVISORS_DIR = os.path.join(config.DATA_DIR, "advisors")
+SCREEN_URLS = {"portal": sites.PORTAL_URL, "whatsapp": sites.WHATSAPP_URL}
+BASE_PORT = 9300                   # advisor in slot N gets ports 9300+2N (portal) and 9301+2N (WhatsApp)
 MAX_LOG_LINES = 2000
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # Windows: no console window flashing up per run
 
-def _log_append(msg, tag="dim"):
+# No /docs, /redoc or /openapi.json — they would describe every endpoint to anyone, without a login
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+# Development only: the Vite dev server (localhost:5173) calls the backend on another port.
+# On the server (COOKIE_SECURE=1) the dashboard comes from the same address, so no
+# other site is ever allowed to call the API with an advisor's login.
+DEV_ORIGIN_RE = re.compile(r"https?://(localhost|127\.0\.0\.1)(:\d+)?")
+
+# Laptop mode (the Windows/Mac desktop install): one person, their own computer.
+# The dashboard opens without a login — but only for requests from this computer
+# that are addressed to localhost (blocks other machines and DNS-rebinding tricks).
+LAPTOP_MODE = os.environ.get("LAPTOP_MODE", "0") == "1"
+LAPTOP_ID = "me"
+LOCAL_HOSTS = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$")
+
+if not auth.COOKIE_SECURE and not LAPTOP_MODE:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=DEV_ORIGIN_RE.pattern,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["Content-Disposition", "X-Bundle-Page-Count"],  # lets the UI read the download file name and count
+    )
+
+
+# ── One advisor's workspace: files, browsers and live run state ──────────────
+class Workspace:
+    def __init__(self, uid: str):
+        self.id = uid
+        self.dir = os.path.join(ADVISORS_DIR, uid)
+        os.makedirs(self.dir, exist_ok=True)
+        self.csv = os.path.join(self.dir, "renewals.csv")
+        self.history = os.path.join(self.dir, "sent_history.csv")
+        self.settings_path = os.path.join(self.dir, "settings.json")
+        self.stop_flag = os.path.join(self.dir, ".stop_requested")
+        self.connections_path = os.path.join(self.dir, "connections.json")
+        self.health_path = os.path.join(self.dir, "health.json")
+        self.snapshot_dir = os.path.join(self.dir, "snapshots")
+        self.book_db = os.path.join(self.dir, "customers.db")        # the customer book
+        self.book_csv = os.path.join(self.dir, "book_scrape.csv")    # a "book" scrape's own list
+        self.checking = False                # the daily health check is running (runs wait for it)
+        # live run state — the single source of truth for this advisor's dashboard
+        self.running = False
+        self.stop_requested = False
+        self.current_proc = None
+        self.phase = None            # "scrape" | "send" while running
+        self.mode = None             # "notice" | "reminder" | "grace"
+        self.started_at = None
+        self.progress = {"done": 0, "total": 0}
+        self.last_event = None       # how the last phase ended (see finish)
+        self.attention = None        # {"screen", "reason"} while the portal / WhatsApp waits for a person
+        self.event_seq = 0
+        self.logs = []               # [{"id", "tag", "text"}], newest last
+        self.last_error = ""         # the running script's latest "❌ …" line — the real reason a run failed
+        self.log_seq = 0
+        self.lock = threading.Lock()
+        self.start_lock = threading.Lock()   # "is it running?" + "start" as one step (two people, one workspace)
+        self._caches = {}
+        self.screen_seen = {}                # name → last time the dashboard showed that screen
+        # Last known state of this advisor's logins: whatsapp linked/unlinked, portal logged_in/logged_out
+        try:
+            with open(self.connections_path, encoding="utf-8") as f:
+                self.connections = json.load(f)
+        except (FileNotFoundError, ValueError):
+            self.connections = {"whatsapp": {"state": "unknown", "checked_at": ""},
+                                "portal": {"state": "unknown", "checked_at": ""}}
+
+    def set_connection(self, name: str, state: str, expires: str = ""):
+        """Remember what we last saw (only real answers — 'unknown' never overwrites).
+        expires: until when the portal login is valid (its token cookie lasts ~7 days)."""
+        if state not in ("linked", "unlinked", "logged_in", "logged_out"):
+            return
+        current = self.connections.get(name, {})
+        expires = expires if state == "logged_in" else ""
+        if current.get("state") == state and current.get("checked_at") and (not expires or current.get("expires") == expires):
+            return
+        self.connections[name] = {"state": state, "checked_at": datetime.now().isoformat(timespec="seconds"),
+                                  **({"expires": expires or current.get("expires", "")} if state == "logged_in" else {})}
+        tmp = self.connections_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.connections, f)
+        safe_replace(tmp, self.connections_path)
+
+    # Chrome: own ports and session folders per advisor
+    def port(self, name: str) -> int:
+        slot = (accounts.get(self.id) or {}).get("slot") or 0
+        return BASE_PORT + 2 * slot + (0 if name == "portal" else 1)
+
+    def profile(self, name: str) -> str:
+        # e.g. WHATSAPP_PROFILE_DIR_SHIVA — reuse an existing session folder while testing on a Mac
+        return (os.environ.get(f"{name.upper()}_PROFILE_DIR_{self.id.upper()}")
+                or os.path.join(self.dir, "profiles", name))
+
+    def script_env(self, **extra) -> dict:
+        """Environment for phase 1/2: everything points at this advisor's folder and ports."""
+        env = os.environ.copy()
+        # PYTHONUTF8/PYTHONIOENCODING: the scripts' log has emoji and ₹ — Windows' default
+        # console encoding can't write them and the script would crash on its first line
+        env.update({"DATA_DIR": self.dir, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
+                    "PORTAL_PORT": str(self.port("portal")), "WHATSAPP_PORT": str(self.port("whatsapp")),
+                    "PORTAL_PROFILE_DIR": self.profile("portal"), "WHATSAPP_PROFILE_DIR": self.profile("whatsapp")})
+        env.update({k: str(v) for k, v in extra.items()})
+        return env
+
+    def uses(self, name: str) -> bool:
+        """Is the running phase driving this browser?"""
+        return self.running and ((name == "portal" and self.phase == "scrape") or (name == "whatsapp" and self.phase == "send"))
+
+    def cached(self, key: str, path: str, compute):
+        """compute() again only when the file at path changes."""
+        try:
+            version = os.path.getmtime(path)
+        except OSError:
+            version = 0.0
+        hit = self._caches.get(key)
+        if hit and hit[0] == version:
+            return hit[1]
+        value = compute()
+        self._caches[key] = (version, value)
+        return value
+
+
+_workspaces: dict = {}
+_ws_lock = threading.Lock()
+
+def get_workspace(uid: str) -> Workspace:
+    with _ws_lock:
+        if uid not in _workspaces:
+            _workspaces[uid] = Workspace(uid)
+        return _workspaces[uid]
+
+
+# ── Log + run lifecycle ──────────────────────────────────────────────────────
+def log_append(ws: Workspace, msg: str, tag: str = "dim"):
     ts = datetime.now().strftime("%H:%M:%S")
-    with state.lock:
-        state.log_seq += 1
-        state.logs.append({"id": state.log_seq, "tag": tag, "text": f"[{ts}]  {msg}"})
-        del state.logs[:-MAX_LOG_LINES]
+    with ws.lock:
+        ws.log_seq += 1
+        ws.logs.append({"id": ws.log_seq, "tag": tag, "text": f"[{ts}]  {msg}"})
+        del ws.logs[:-MAX_LOG_LINES]
 
 
-def _begin(phase: str, mode: str):
-    state.running, state.stop_requested = True, False
-    state.phase, state.mode = phase, mode
-    state.started_at = datetime.now().isoformat(timespec="seconds")
-    state.progress = {"done": 0, "total": 0}
+def try_begin(ws: Workspace, phase: str, mode: str) -> bool:
+    """Start a phase unless one is already running — atomically, so two clicks
+    (e.g. the advisor and the admin at the same moment) can't start two runs."""
+    with ws.start_lock:
+        if ws.running or ws.checking:
+            return False
+        begin(ws, phase, mode)
+        return True
 
 
-def _finish(kind: str, message: str, **extra):
+def begin(ws: Workspace, phase: str, mode: str):
+    ws.running, ws.stop_requested = True, False
+    ws.phase, ws.mode = phase, mode
+    ws.started_at = datetime.now().isoformat(timespec="seconds")
+    ws.progress = {"done": 0, "total": 0}
+    ws.attention = None
+    ws.last_error = ""
+    if os.path.exists(ws.stop_flag):
+        os.remove(ws.stop_flag)
+
+
+def finish(ws: Workspace, kind: str, message: str, **extra):
     """
     End the current phase. kind: scrape_done | grace_done | send_done | failed | stopped.
-    The UI reacts to a new last_event id (e.g. opens the review screen after scrape_done).
+    The UI reacts to a new last_event (e.g. opens the review screen after scrape_done).
     """
-    state.event_seq += 1
-    state.last_event = {"id": state.event_seq, "type": kind, "mode": state.mode, "phase": state.phase,
-                        "message": message, "at": datetime.now().isoformat(timespec="seconds"), **extra}
-    state.running, state.phase, state.current_proc = False, None, None
+    ws.event_seq += 1
+    ws.last_event = {"id": ws.event_seq, "type": kind, "mode": ws.mode, "phase": ws.phase,
+                     "message": message, "at": datetime.now().isoformat(timespec="seconds"), **extra}
+    ws.running, ws.phase, ws.current_proc, ws.attention = False, None, None, None
+    if LAPTOP_MODE:                     # share what this run scraped/sent with the other computers
+        threading.Thread(target=run_sync, args=(ws, "after the run"), daemon=True).start()
 
 
-# Progress parsed from the scripts' own log lines
 _RE_CARD = re.compile(r"Processing card #(\d+)")
+_RE_LOGIN_UNTIL = re.compile(r"Portal login valid until (\S+)")
 _RE_SEND = re.compile(r"→ \[(\d+)/(\d+)\]")
 
-def _track_progress(line: str):
+def track_progress(ws: Workspace, line: str):
+    """Progress and 'needs a person' steps, read from the scripts' own log lines."""
+    if "ACTION REQUIRED — Please log in to Star Health portal" in line:
+        ws.attention = {"screen": "portal",
+                        "reason": "The Star Health portal needs you to log in (user ID, OTP, security question)."}
+        ws.set_connection("portal", "logged_out")
+    elif "WhatsApp needs linking" in line:
+        ws.attention = {"screen": "whatsapp", "reason": "WhatsApp needs linking — scan the QR code with your phone."}
+        ws.set_connection("whatsapp", "unlinked")
+    elif "Login detected" in line or "Renewals page loaded" in line:
+        ws.attention = None
+        ws.set_connection("portal", "logged_in")
+    elif "WhatsApp Web ready" in line:
+        ws.attention = None
+        ws.set_connection("whatsapp", "linked")
+    m = _RE_LOGIN_UNTIL.search(line)
+    if m:
+        ws.set_connection("portal", "logged_in", m.group(1))
     m = _RE_CARD.search(line)
     if m:
-        state.progress = {"done": int(m.group(1)), "total": 0}
+        ws.progress = {"done": int(m.group(1)), "total": 0}
         return
     m = _RE_SEND.search(line)
     if m:
-        state.progress = {"done": int(m.group(1)), "total": int(m.group(2))}
+        ws.progress = {"done": int(m.group(1)), "total": int(m.group(2))}
+
 
 def _tag_for(line):
     ll = line.lower()
@@ -111,16 +277,208 @@ def _tag_for(line):
     if any(w in ll for w in ("❌", "error", "fail", "exception")): return "err"
     return "dim"
 
-@app.get("/health")
-def health_check():
-    return {"status": "ok"}
+
+def run_script(ws: Workspace, path: str, env: dict) -> bool:
+    try:
+        ws.current_proc = subprocess.Popen([sys.executable, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                           encoding="utf-8", errors="replace", bufsize=1, env=env, cwd=BASE_DIR,
+                                           creationflags=NO_WINDOW)
+        with keep_awake():   # a laptop must not fall asleep mid-run (servers don't sleep)
+            for line in ws.current_proc.stdout:
+                line = line.rstrip()
+                if line:
+                    if "❌" in line:
+                        ws.last_error = re.sub(r"^\[\d\d:\d\d:\d\d\]\s*", "", line).replace("❌", "").strip()
+                    track_progress(ws, line)
+                    log_append(ws, line, _tag_for(line))
+            ws.current_proc.wait()
+        ws.current_proc.stdout.close()
+        ok = ws.current_proc.returncode == 0
+        ws.current_proc = None
+        return ok
+    except Exception as ex:
+        ws.current_proc = None
+        if not ws.stop_requested:
+            log_append(ws, f"Error: {ex}", "err")
+        return False
 
 
+# ── Daily health check: is the automation still working with today's sites? ──
+def read_health(ws: Workspace) -> dict:
+    def compute():
+        try:
+            with open(ws.health_path, encoding="utf-8") as f:
+                return json.load(f)
+        except (FileNotFoundError, ValueError):
+            return {}
+    return ws.cached("health", ws.health_path, compute)
+
+
+def snapshots(ws: Workspace) -> list:
+    """Failure snapshots (screenshot + page), newest first."""
+    try:
+        names = {f.rsplit(".", 1)[0] for f in os.listdir(ws.snapshot_dir) if f.endswith((".png", ".html"))}
+    except FileNotFoundError:
+        return []
+    return sorted(names, reverse=True)
+
+
+def run_health_check(ws: Workspace, why: str) -> bool:
+    """Run health_check.py for this advisor (blocking). False if a run/check is already going."""
+    with ws.start_lock:
+        if ws.running or ws.checking:
+            return False
+        ws.checking = True
+    try:
+        view = connections_view(ws)
+        parts = [n for n in ("portal", "whatsapp") if view[n]["state"] != "not_setup"]
+        before = set(snapshots(ws))
+        log_append(ws, f"=== {why}: checking the portal and WhatsApp still work (nothing is sent) ===")
+        env = ws.script_env(HEALTH_PARTS=",".join(parts))
+        proc = subprocess.Popen([sys.executable, HEALTH_SCRIPT], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                encoding="utf-8", errors="replace", bufsize=1, env=env, cwd=BASE_DIR,
+                                           creationflags=NO_WINDOW)
+        result = {}
+        for line in proc.stdout:
+            line = line.rstrip()
+            if line.startswith("HEALTH_RESULT "):
+                result = json.loads(line[len("HEALTH_RESULT "):])
+            elif line:
+                log_append(ws, line, _tag_for(line))
+        proc.wait()
+        proc.stdout.close()
+        if not result:
+            result = {n: {"status": "broken", "message": "The check itself crashed — see the log."} for n in ("portal", "whatsapp")}
+        # what the check saw also tells us the login state
+        if result.get("portal", {}).get("status") == "ok":
+            ws.set_connection("portal", "logged_in")
+        elif result.get("portal", {}).get("status") == "needs_login":
+            ws.set_connection("portal", "logged_out")
+        if result.get("whatsapp", {}).get("status") == "ok":
+            ws.set_connection("whatsapp", "linked")
+        elif result.get("whatsapp", {}).get("status") == "needs_link":
+            ws.set_connection("whatsapp", "unlinked")
+        statuses = [r["status"] for r in result.values()]
+        overall = "broken" if "broken" in statuses else "attention" if {"needs_login", "needs_link"} & set(statuses) else "ok"
+        health = {"at": datetime.now().isoformat(timespec="seconds"), "why": why, "overall": overall,
+                  "parts": result, "snapshots": sorted(set(snapshots(ws)) - before, reverse=True)}
+        tmp = ws.health_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(health, f)
+        safe_replace(tmp, ws.health_path)
+        log_append(ws, {"ok": "✅ Check passed — everything works.",
+                        "attention": "⚠️  Check: a login needs renewing (see the dashboard).",
+                        "broken": "❌ Check found a problem — a website may have changed (see the dashboard)."}[overall],
+                   {"ok": "ok", "attention": "warn", "broken": "err"}[overall])
+        return True
+    finally:
+        ws.checking = False
+
+
+async def _daily_health_checks():
+    """Every day at HEALTH_CHECK_TIME, check each advisor once (one at a time, to spare memory).
+    An advisor who is running something or has a screen open is retried a minute later."""
+    while True:
+        await asyncio.sleep(60)
+        now = datetime.now()
+        if HEALTH_CHECK_TIME == "off" or now.strftime("%H:%M") < HEALTH_CHECK_TIME:
+            continue
+        today = now.strftime("%Y-%m-%d")
+        for a in accounts.advisors():
+            ws = get_workspace(a["id"])
+            if read_health(ws).get("at", "").startswith(today) or ws._caches.get("health_tried") == today:
+                continue
+            view = connections_view(ws)
+            if all(view[n]["state"] == "not_setup" for n in ("portal", "whatsapp")):
+                continue                                   # nothing set up yet — nothing to check
+            if ws.running or ws.checking or any(time.time() - t < SCREEN_IDLE_SECONDS for t in ws.screen_seen.values()):
+                continue                                   # busy — try again next minute
+            ws._caches["health_tried"] = today
+            await asyncio.to_thread(run_health_check, ws, "Daily check")
+
+
+async def _nightly_backups():
+    """One encrypted backup a day at BACKUP_TIME (or later that day, e.g. after a restart).
+    Failures are recorded in the backup status, which the admin page shows."""
+    tried = ""
+    while True:
+        await asyncio.sleep(60)
+        now = datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        if not backup.enabled() or now.strftime("%H:%M") < BACKUP_TIME or tried == today:
+            continue
+        if backup.status().get("last_ok", "").startswith(today):
+            continue
+        tried = today
+        try:
+            await asyncio.to_thread(backup.make_backup, "Nightly backup")
+        except backup.BackupError as e:
+            print(f"[backup] {e}", flush=True)
+
+
+# ── Settings: config.py defaults + this advisor's settings.json ──────────────
+def settings(ws: Workspace) -> dict:
+    def compute():
+        values = {k: getattr(config, k) for k in config.EDITABLE_SETTINGS}
+        try:
+            with open(ws.settings_path, encoding="utf-8") as f:
+                saved = json.load(f)
+            values.update({k: v for k, v in saved.items() if k in config.EDITABLE_SETTINGS})
+        except (FileNotFoundError, ValueError):
+            pass
+        return values
+    return ws.cached("settings", ws.settings_path, compute)
+
+
+def ten_digits(number: str, field: str) -> str:
+    """'+91 98765-43210' / '919876543210' / '9876543210' → '9876543210'; '' stays ''.
+    Anything else is refused with a clear message."""
+    digits = re.sub(r"\D", "", number or "")
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    if digits and len(digits) != 10:
+        raise HTTPException(status_code=400, detail=f"{field} must be a 10-digit mobile number")
+    return digits
+
+
+TEMPLATE_FIELDS = ("name", "policy_no", "expiry_date", "due_date", "due_in", "premium", "product_type", "sum_insured",
+                   "advisor_name", "advisor_title", "advisor_company", "advisor_phone")
+CAPTION_LIMIT = 1024   # WhatsApp's limit for a document caption (the renewal notice message)
+
+
+def template_problem(template: str, label: str, limit: int = 0) -> str:
+    """Why this message template would fail for every customer — or '' if it's fine."""
+    # long-ish sample values, so the length check is realistic
+    sample = {k: "X" * 20 for k in TEMPLATE_FIELDS}
+    try:
+        text = template.format(**sample)
+    except KeyError as e:
+        return (f"{label}: {{{e.args[0]}}} isn't a field. Use one of: "
+                + ", ".join("{" + f + "}" for f in TEMPLATE_FIELDS))
+    except (ValueError, IndexError):
+        return f"{label}: a stray {{ or }} — remove it (only fields like {{name}} may use braces)"
+    if limit and len(text) > limit:
+        return f"{label} is too long for WhatsApp ({len(text)} of {limit} characters) — please shorten it"
+    return ""
+
+
+def save_settings(ws: Workspace, values: dict):
+    saved = {}
+    if os.path.exists(ws.settings_path):
+        with open(ws.settings_path, encoding="utf-8") as f:
+            saved = json.load(f)
+    saved.update({k: v for k, v in values.items() if k in config.EDITABLE_SETTINGS})
+    tmp = ws.settings_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(saved, f, ensure_ascii=False, indent=1)
+    safe_replace(tmp, ws.settings_path)
+
+
+# ── CSV helpers ──────────────────────────────────────────────────────────────
 def _run_label(rows) -> str:
     """Which button produced renewals.csv — read from the flags phase 1 writes."""
     def has(col):
         return any(str(r.get(col) or "").strip() for r in rows)
-    # reminder_sent first: CSVs from older versions also set notice_sent in reminder runs
     if has("reminder_sent"): return "Reminder"
     if has("notice_sent"):   return "Renewal"
     if has("grace_expiry"):  return "Grace"
@@ -145,275 +503,675 @@ def _clean_str(val) -> str:
     return s
 
 
-def _read_rows():
-    if not os.path.exists(CSV_PATH):
-        return []
+def read_rows(ws: Workspace) -> list:
     try:
-        with open(CSV_PATH, newline="", encoding="utf-8") as f:
+        with open(ws.csv, newline="", encoding="utf-8") as f:
             return [{k: _clean_str(v) for k, v in r.items()} for r in csv.DictReader(f)]
     except Exception:
         return []
 
 
-def _csv_version() -> float:
-    try:
-        return os.path.getmtime(CSV_PATH)
-    except OSError:
-        return 0.0
-
-
-_summary_cache = {"version": None, "value": None}
-
-def _csv_summary() -> dict:
+def csv_summary(ws: Workspace) -> dict:
     """Counts shown on the dashboard — recomputed only when renewals.csv changes."""
-    version = _csv_version()
-    if _summary_cache["version"] == version:
-        return _summary_cache["value"]
-    rows = _read_rows()
-    notices = reminders = pending = sent = not_sent = 0
-    for row in rows:
-        nv = str(row.get("notice_sent", row.get("whatsapp_sent", "")) or "").strip().lower()
-        rv = str(row.get("reminder_sent", "") or "").strip().lower()
-        if nv == "yes": notices += 1
-        if rv == "yes": reminders += 1
-        # "No" = still to be sent in this run's mode ("" = not applicable)
-        if "no" in (nv, rv): pending += 1
-        st = (row.get("send_status") or "").strip()
-        if st == "Sent": sent += 1
-        elif st: not_sent += 1
-    pend_mode = "reminder" if any((r.get("reminder_sent") or "").strip().lower() == "no" for r in rows) else "notice"
-    flag = "reminder_sent" if pend_mode == "reminder" else "notice_sent"
-    scraped = [r.get("scraped_at") or "" for r in rows if (r.get(flag) or "").strip().lower() == "no"]
-    value = {
-        "total": len(rows), "notices": notices, "reminders": reminders, "pending": pending,
-        "sent": sent, "not_sent": not_sent,
-        "run_label": _run_label(rows) if rows else "",
-        "scraped_at": max((r.get("scraped_at") or "" for r in rows), default=""),
-        "pending_mode": pend_mode, "pending_scraped_at": max(scraped, default=""),
-        "version": version,
-    }
-    _summary_cache.update(version=version, value=value)
+    def compute():
+        rows = read_rows(ws)
+        notices = reminders = pending = sent = not_sent = 0
+        for row in rows:
+            nv = str(row.get("notice_sent", "") or "").strip().lower()
+            rv = str(row.get("reminder_sent", "") or "").strip().lower()
+            notices += nv == "yes"
+            reminders += rv == "yes"
+            pending += "no" in (nv, rv)          # "No" = still to send in this run's mode
+            st = (row.get("send_status") or "").strip()
+            if st == "Sent": sent += 1
+            elif st: not_sent += 1
+        pend_mode = "reminder" if any((r.get("reminder_sent") or "").strip().lower() == "no" for r in rows) else "notice"
+        flag = "reminder_sent" if pend_mode == "reminder" else "notice_sent"
+        scraped = [r.get("scraped_at") or "" for r in rows if (r.get(flag) or "").strip().lower() == "no"]
+        try:
+            version = os.path.getmtime(ws.csv)
+        except OSError:
+            version = 0.0
+        return {"total": len(rows), "notices": notices, "reminders": reminders, "pending": pending,
+                "sent": sent, "not_sent": not_sent, "run_label": _run_label(rows) if rows else "",
+                "scraped_at": max((r.get("scraped_at") or "" for r in rows), default=""),
+                "pending_mode": pend_mode, "pending_scraped_at": max(scraped, default=""), "version": version}
+    return ws.cached("summary", ws.csv, compute)
+
+
+def sent_history(ws: Workspace) -> dict:
+    """{(mode, policy_no, expiry_date): sent_at} for every real send so far."""
+    def compute():
+        value = {}
+        try:
+            with open(ws.history, newline="", encoding="utf-8") as f:
+                for r in csv.DictReader(f):
+                    mode_k = _clean_str(r.get("mode", "")).lower()
+                    pol_k = _clean_str(r.get("policy_no", ""))
+                    exp_k = _clean_str(r.get("expiry_date", ""))
+                    value[(mode_k, pol_k, exp_k)] = r["sent_at"]
+        except FileNotFoundError:
+            pass
+        return value
+    return ws.cached("history", ws.history, compute)
+
+
+def connections_view(ws: Workspace) -> dict:
+    """Connection states for the dashboard; a never-used browser profile means 'not set up yet'."""
+    view = {}
+    for name in SCREEN_URLS:
+        c = dict(ws.connections.get(name) or {"state": "unknown", "checked_at": ""})
+        profile = ws.profile(name)
+        if c.get("state") == "unknown" and not (os.path.isdir(profile) and os.listdir(profile)):
+            c["state"] = "not_setup"
+        view[name] = c
+    return view
+
+
+def advisor_info(ws: Workspace) -> dict:
+    acc = accounts.get(ws.id) or {}
+    return {"id": ws.id, "name": acc.get("name", ws.id)}
+
+
+def _show_phone(number) -> str:
+    digits = re.sub(r"\D", "", str(number or ""))[-10:]
+    return f"+91 {digits[:5]} {digits[5:]}" if len(digits) == 10 else ""
+
+
+SCREENS_TTL = 3.0
+
+def screens_open(ws: Workspace) -> dict:
+    """Is each browser open? Asking Chrome can take up to a second (on Windows even when
+    it's simply closed), and the live stream asks 5× a second — so remember it briefly."""
+    hit = ws._caches.get("screens")
+    if hit and time.time() - hit[0] < SCREENS_TTL:
+        return hit[1]
+    value = {name: chrome.is_running(name, ws.port(name)) for name in SCREEN_URLS}
+    ws._caches["screens"] = (time.time(), value)
     return value
 
 
-def _status() -> dict:
-    """Everything the dashboard needs, pushed to the page by /api/events."""
+# ── Automatic updates (laptop install only) ─────────────────────────────────
+UPDATE_HOME = os.environ.get("STAR_RENEWALS_HOME") or os.path.dirname(os.path.abspath(config.DATA_DIR))
+UPDATE = {"current": updater.current_version(), "latest": "", "notes": "", "error": "", "checked_at": "",
+          "installing": False}
+
+
+def check_for_update() -> dict:
+    key = updater.read_key(UPDATE_HOME)
+    if not key:
+        UPDATE.update(error="", latest="")
+        return UPDATE
+    try:
+        rel = updater.latest_release(key)
+        UPDATE.update(latest=rel["version"], notes=rel["notes"], error="")
+    except updater.UpdateError as e:
+        UPDATE.update(error=str(e))
+    UPDATE["checked_at"] = datetime.now().isoformat(timespec="seconds")
+    return UPDATE
+
+
+def update_view() -> dict:
+    return {"current": UPDATE["current"] or "development copy", "latest": UPDATE["latest"],
+            "available": updater.is_newer(UPDATE["latest"], UPDATE["current"]), "notes": UPDATE["notes"],
+            "error": UPDATE["error"], "checked_at": UPDATE["checked_at"], "installing": UPDATE["installing"],
+            "configured": bool(updater.read_key(UPDATE_HOME))}
+
+
+async def _update_checks():
+    """Laptop install: look for a new version shortly after start, then every 12 hours."""
+    await asyncio.sleep(20)
+    while True:
+        await asyncio.to_thread(check_for_update)
+        await asyncio.sleep(12 * 3600)
+
+
+def status(ws: Workspace) -> dict:
+    """Everything one advisor's dashboard needs, pushed by /api/events."""
+    s = settings(ws)
     return {
-        "running": state.running, "phase": state.phase, "mode": state.mode,
-        "started_at": state.started_at, "progress": state.progress,
-        "stopping": state.stop_requested and state.running,
-        "last_event": state.last_event,
-        "csv": _csv_summary(),
-        "safe_test_mode": bool(_load_config().SAFE_TEST_MODE),
-        "test_number": _load_config().TEST_NUMBER,
+        "running": ws.running, "phase": ws.phase, "mode": ws.mode,
+        "started_at": ws.started_at, "progress": ws.progress,
+        "stopping": ws.stop_requested and ws.running,
+        "last_event": ws.last_event,
+        "csv": csv_summary(ws),
+        "safe_test_mode": bool(s["SAFE_TEST_MODE"]),
+        "test_number": _show_phone(s["TEST_NUMBER"]),
+        "attention": ws.attention,
+        "screens": screens_open(ws),
+        "connections": connections_view(ws),
+        # first-time setup step 1: signature filled in, and a test number while in test mode
+        "details_ready": bool(str(s["ADVISOR_NAME"]).strip() and len(re.sub(r"\D", "", str(s["ADVISOR_PHONE"]))) >= 10
+                              and (not s["SAFE_TEST_MODE"] or _show_phone(s["TEST_NUMBER"]))),
+        "advisor": advisor_info(ws),
+        "checking": ws.checking,
+        "health": read_health(ws),
+        "update": update_view() if LAPTOP_MODE else None,
+        "sync": sync_summary(ws) if LAPTOP_MODE else None,
     }
 
 
+# ── Who is asking, and which workspace they may use ──────────────────────────
+def is_local_request(request: Request) -> bool:
+    peer = request.client.host if request.client else ""
+    return peer in ("127.0.0.1", "::1") and bool(LOCAL_HOSTS.match(request.headers.get("host", "")))
+
+
+def account_from_request(request: Request):
+    """The logged-in account — None if not logged in, removed, or the password was changed since.
+    In laptop mode, the computer's own user is always signed in (local requests only)."""
+    if LAPTOP_MODE:
+        return accounts.get(LAPTOP_ID) if is_local_request(request) else None
+    parsed = auth.read_token(request.cookies.get(auth.COOKIE, ""))
+    if not parsed:
+        return None
+    acc = accounts.get(parsed[0])
+    return acc if acc and accounts.session_stamp(acc) == parsed[1] else None
+
+
+def current_account(request: Request) -> dict:
+    acc = account_from_request(request)
+    if not acc:
+        raise HTTPException(status_code=401, detail="Please log in")
+    return acc
+
+
+def workspace_for(request: Request) -> Workspace:
+    """An advisor always gets their own workspace; the admin picks one (X-Advisor / ?advisor=)."""
+    acc = current_account(request)
+    if acc["role"] == "advisor":
+        return get_workspace(acc["id"])
+    target = (request.headers.get("x-advisor") or request.query_params.get("advisor") or "").lower()
+    target_acc = accounts.get(target)
+    if not target_acc or target_acc["role"] != "advisor":
+        raise HTTPException(status_code=400, detail="Choose an advisor first")
+    return get_workspace(target)
+
+
+def require_admin(request: Request) -> dict:
+    acc = current_account(request)
+    if acc["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    return acc
+
+
+OPEN_PATHS = {"/api/auth/login", "/api/auth/status", "/api/auth/logout"}
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in OPEN_PATHS and request.method != "OPTIONS":
+        if not account_from_request(request):
+            return JSONResponse({"detail": "Please log in"}, status_code=401)
+    return await call_next(request)
+
+
+# Where Caddy can be: the Docker network / this machine (RFC 1918, loopback, IPv6 local)
+PROXY_NETWORKS = [ipaddress.ip_network(n) for n in
+                  ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128", "fc00::/7")]
+
+
+def client_ip(request: Request) -> str:
+    """
+    The visitor's address. Behind Caddy the direct peer is Caddy (a private Docker
+    address), which puts the real one last in X-Forwarded-For. That header is only
+    believed from a private/loopback peer — anyone else could write anything in it
+    to dodge the login limits.
+    """
+    peer = request.client.host if request.client else ""
+    try:
+        addr = ipaddress.ip_address(peer)
+        behind_proxy = any(addr in net for net in PROXY_NETWORKS if addr.version == net.version)
+    except ValueError:
+        behind_proxy = False
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if behind_proxy and forwarded:
+        return forwarded.split(",")[-1].strip()[:64] or peer
+    return peer
+
+
+# The dashboard only loads its own files, plus the Inter font from Google Fonts.
+CSP = ("default-src 'self'; script-src 'self'; "
+       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "
+       "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; "
+       "form-action 'self'; frame-ancestors 'none'")
+SECURITY_HEADERS = {
+    "Content-Security-Policy": CSP,
+    "X-Frame-Options": "DENY",                       # no embedding in another site (clickjacking)
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+if auth.COOKIE_SECURE:                               # served over HTTPS: browsers never use plain HTTP again
+    SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def same_site_origin(request: Request) -> bool:
+    """A browser request that changes something must come from this dashboard itself."""
+    origin = request.headers.get("origin")
+    if not origin:                                   # not sent by a browser page (curl, tests)
+        return True
+    if urlparse(origin).netloc == request.headers.get("host", ""):
+        return True
+    return not auth.COOKIE_SECURE and not LAPTOP_MODE and bool(DEV_ORIGIN_RE.fullmatch(origin))
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Registered last, so it wraps everything — every response gets the headers, even errors."""
+    if LAPTOP_MODE and not is_local_request(request):
+        response = JSONResponse({"detail": "This dashboard only opens on this computer"}, status_code=403)
+    elif request.method in UNSAFE_METHODS and request.url.path.startswith("/api/") and not same_site_origin(request):
+        response = JSONResponse({"detail": "Request from another website refused"}, status_code=403)
+    else:
+        response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    path = request.url.path
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"   # customer data never kept in a browser/proxy cache
+    elif path.startswith("/assets/"):
+        # file names carry a content hash: a new version has new names, so these can be kept
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    else:
+        # the page itself: always ask for the current one — after an update the browser must not
+        # keep showing the old dashboard from its cache
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+SCREEN_IDLE_SECONDS = 10 * 60
+
+async def _close_idle_screens():
+    """
+    A remote screen whose dashboard tab was simply closed (no Done) would leave
+    its Chrome running forever, using memory parallel runs need. Close any
+    portal / WhatsApp browser that no run is using and nobody has looked at for
+    10 minutes — including ones left over from before a server restart.
+    """
+    started = time.time()
+    while True:
+        await asyncio.sleep(60)
+        for a in accounts.advisors():
+            ws = get_workspace(a["id"])
+            for name in SCREEN_URLS:
+                last = ws.screen_seen.get(name, started)
+                if (not ws.uses(name) and time.time() - last > SCREEN_IDLE_SECONDS
+                        and chrome.is_running(name, ws.port(name))):
+                    await asyncio.to_thread(chrome.stop, name, ws.port(name))
+                    ws.screen_seen.pop(name, None)
+
+
+@app.on_event("startup")
+async def _startup():
+    os.makedirs(ADVISORS_DIR, exist_ok=True)
+    if LAPTOP_MODE:
+        if accounts.get(LAPTOP_ID) is None:   # first start on this computer: its one user
+            accounts.create(LAPTOP_ID, "You", secrets.token_urlsafe(24))
+        asyncio.create_task(_update_checks())
+        asyncio.create_task(_sync_loop())
+    else:
+        accounts.bootstrap_admin()
+    asyncio.create_task(_close_idle_screens())
+    asyncio.create_task(_daily_health_checks())
+    asyncio.create_task(_nightly_backups())
+
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
+
+
+# ── Login ────────────────────────────────────────────────────────────────────
+class LoginRequest(BaseModel):
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=256)
+
+
+def security_log(event: str, uid: str, ip: str):
+    """One line per sign-in attempt in the server log (docker compose logs app)."""
+    safe_uid = re.sub(r"[^a-z0-9_.@-]", "?", uid)[:40]
+    print(f"[security] {datetime.now():%Y-%m-%d %H:%M:%S} {event} login={safe_uid} from={ip}", flush=True)
+
+
+@app.post("/api/auth/login")
+def login(req: LoginRequest, request: Request, response: Response):
+    uid = req.username.strip().lower()
+    ip = client_ip(request)
+    wait = auth.blocked_for(ip, uid)
+    if wait:
+        security_log("blocked", uid, ip)
+        minutes = max(1, -(-wait // 60))
+        raise HTTPException(status_code=429, headers={"Retry-After": str(wait)},
+                            detail=f"Too many wrong attempts — try again in {minutes} minute{'s' if minutes > 1 else ''}")
+    if not accounts.verify(uid, req.password):
+        auth.record_failure(ip, uid)
+        security_log("failed", uid, ip)
+        raise HTTPException(status_code=401, detail="Wrong name or password")
+    auth.record_success(ip, uid)
+    security_log("ok", uid, ip)
+    response.set_cookie(auth.COOKIE, auth.make_token(uid, accounts.session_stamp(accounts.get(uid))), max_age=auth.MAX_AGE, httponly=True,
+                        samesite="lax", secure=auth.COOKIE_SECURE)
+    return {"status": "ok"}
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response):
+    response.delete_cookie(auth.COOKIE)
+    return {"status": "ok"}
+
+
+@app.get("/api/auth/status")
+def auth_status(request: Request):
+    acc = account_from_request(request)
+    if not acc:
+        return {"authenticated": False}
+    out = {"authenticated": True, "user": acc["id"], "name": acc["name"], "role": acc["role"], "laptop": LAPTOP_MODE}
+    if LAPTOP_MODE:   # show the name they set in Settings, not the internal account name
+        out["name"] = str(settings(get_workspace(acc["id"]))["ADVISOR_NAME"]).strip() or "You"
+    if acc["role"] == "admin":
+        out["advisors"] = [{"id": a["id"], "name": a["name"]} for a in accounts.advisors()]
+    return out
+
+
+# ── Admin: manage advisors ───────────────────────────────────────────────────
+class NewAdvisor(BaseModel):
+    id: str
+    name: str
+    password: str
+    phone: str = ""
+
+@app.get("/api/admin/advisors")
+def admin_list(admin: dict = Depends(require_admin)):
+    out = []
+    for a in accounts.advisors():
+        ws = get_workspace(a["id"])
+        s = status(ws)
+        out.append({"id": a["id"], "name": a["name"], "phone": settings(ws)["ADVISOR_PHONE"],
+                    "created": a.get("created"), "running": s["running"], "phase": s["phase"], "mode": s["mode"],
+                    "progress": s["progress"], "attention": s["attention"], "last_event": s["last_event"],
+                    "csv": {k: s["csv"][k] for k in ("total", "pending", "sent", "run_label")},
+                    "safe_test_mode": s["safe_test_mode"], "screens": s["screens"],
+                    "checking": s["checking"], "health": s["health"]})
+    return {"advisors": out}
+
+
+@app.post("/api/admin/advisors")
+def admin_create(req: NewAdvisor, admin: dict = Depends(require_admin)):
+    phone = ten_digits(req.phone, "Advisor phone")   # check before creating anything
+    try:
+        acc = accounts.create(req.id, req.name, req.password)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    ws = get_workspace(acc["id"])
+    # Start them with their own name/number in the signature; test mode on until they're ready
+    save_settings(ws, {"ADVISOR_NAME": acc["name"], "ADVISOR_PHONE": phone, "SAFE_TEST_MODE": True})
+    return {"status": "ok", "id": acc["id"]}
+
+
+class PasswordRequest(BaseModel):
+    password: str
+
+@app.post("/api/admin/advisors/{uid}/password")
+def admin_password(uid: str, req: PasswordRequest, admin: dict = Depends(require_admin)):
+    acc = accounts.get(uid)
+    if not acc or acc["role"] != "advisor":
+        raise HTTPException(status_code=404, detail="No such advisor")
+    try:
+        accounts.set_password(acc["id"], req.password)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "ok"}
+
+
+@app.delete("/api/admin/advisors/{uid}")
+def admin_delete(uid: str, admin: dict = Depends(require_admin)):
+    acc = accounts.get(uid)
+    if not acc or acc["role"] != "advisor":
+        raise HTTPException(status_code=404, detail="No such advisor")
+    ws = get_workspace(acc["id"])
+    if ws.running:
+        raise HTTPException(status_code=409, detail="A run is in progress for this advisor")
+    for name in SCREEN_URLS:
+        chrome.stop(name, ws.port(name))
+    accounts.delete(acc["id"])
+    # Keep their data (customer lists, PDFs) — move it aside instead of deleting
+    archive = os.path.join(config.DATA_DIR, "removed_advisors", f"{acc['id']}_{datetime.now():%Y%m%d_%H%M%S}")
+    os.makedirs(os.path.dirname(archive), exist_ok=True)
+    shutil.move(ws.dir, archive)
+    with _ws_lock:
+        _workspaces.pop(acc["id"], None)
+    return {"status": "ok", "archived_to": archive}
+
+
+# ── Admin: encrypted backups ─────────────────────────────────────────────────
+def backup_overview() -> dict:
+    st = backup.status()
+    last_ok = st.get("last_ok", "")
+    try:
+        stale = not last_ok or (datetime.now() - datetime.fromisoformat(last_ok)).total_seconds() > 36 * 3600
+    except ValueError:
+        stale = True
+    return {"enabled": backup.enabled(), "time": BACKUP_TIME, "last": st, "last_ok": last_ok, "stale": stale,
+            "remote": os.environ.get("BACKUP_REMOTE", "").strip(), "files": backup.list_backups()}
+
+
+@app.get("/api/admin/backups")
+def admin_backups(admin: dict = Depends(require_admin)):
+    return backup_overview()
+
+
+@app.post("/api/admin/backups/run")
+def admin_backup_now(admin: dict = Depends(require_admin)):
+    """Back up now (blocking — a backup takes seconds; the admin page waits for the result)."""
+    try:
+        result = backup.make_backup(f"By {admin['id']}")
+    except backup.BackupError as e:
+        return {"status": "error", "message": str(e), **backup_overview()}
+    return {"status": "ok", "message": result["message"], **backup_overview()}
+
+
+@app.get("/api/admin/backups/{name}")
+def admin_backup_download(name: str, admin: dict = Depends(require_admin)):
+    """An encrypted backup file — useless without the private key, so safe to keep on a laptop."""
+    try:
+        path = backup.path_of(name)
+    except backup.BackupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return FileResponse(path, media_type="application/octet-stream", filename=name)
+
+
+# ── Workspace endpoints (an advisor's own data; the admin passes X-Advisor) ──
 @app.get("/api/status")
-def get_status():
-    return _status()
+def get_status(ws: Workspace = Depends(workspace_for)):
+    return status(ws)
 
 
 @app.get("/api/stats")
-def get_stats():
-    return {**_csv_summary(), "running": state.running}
+def get_stats(ws: Workspace = Depends(workspace_for)):
+    return {**csv_summary(ws), "running": ws.running}
+
 
 @app.get("/api/csv")
-def get_csv():
-    rows = []
-    if os.path.exists(CSV_PATH):
-        try:
-            with open(CSV_PATH, newline="", encoding="utf-8") as f:
-                rows = list(csv.DictReader(f))
-        except Exception: pass
-    return {"rows": rows}
-
-_history_cache = {"version": None, "value": {}}
-
-def _sent_history() -> dict:
-    """{(mode, policy_no, expiry_date): sent_at} for every real send so far."""
-    try:
-        version = os.path.getmtime(HISTORY_PATH)
-    except OSError:
-        return {}
-    if _history_cache["version"] != version:
-        value = {}
-        with open(HISTORY_PATH, newline="", encoding="utf-8") as f:
-            for r in csv.DictReader(f):
-                pno = _clean_str(r.get("policy_no", ""))
-                exp = _clean_str(r.get("expiry_date", ""))
-                mode = _clean_str(r.get("mode", ""))
-                value[(mode, pno, exp)] = _clean_str(r.get("sent_at", ""))
-        _history_cache.update(version=version, value=value)
-    return _history_cache["value"]
+def get_csv(ws: Workspace = Depends(workspace_for)):
+    return {"rows": read_rows(ws)}
 
 
-def _pending_note(row: dict, mode: str):
+def pending_note(ws: Workspace, row: dict, mode: str):
     """(note shown in the review screen, ticked by default?) for one unsent customer."""
-    mobile = _clean_str(row.get("mobile", ""))
+    mobile = (row.get("mobile") or "").strip()
     pdf = (row.get("pdf_path") or "").strip()
-    status = (row.get("send_status") or "").strip()
-    policy_no = _clean_str(row.get("policy_no", ""))
+    st = (row.get("send_status") or "").strip()
     if not mobile:
         return "No mobile number", False
+    own = re.sub(r"\D", "", str(settings(ws)["ADVISOR_PHONE"]))[-10:]
+    if len(own) == 10 and re.sub(r"\D", "", mobile)[-10:] == own:
+        return "This is your own number — the portal has no customer number", False
     if mode == "notice" and not (pdf and os.path.exists(pdf)):
         return "No renewal PDF", False
-    sent_before = _sent_history().get((mode, policy_no, _clean_str(row.get("expiry_date", ""))))
+    sent_before = sent_history(ws).get((
+        _clean_str(mode).lower(),
+        _clean_str(row.get("policy_no", "")),
+        _clean_str(row.get("expiry_date", "")),
+    ))
     if sent_before:
-        what = "Reminder" if mode == "reminder" else "Notice"
-        return f"{what} already sent {sent_before}", False
+        return f"{'Reminder' if mode == 'reminder' else 'Notice'} already sent {sent_before}", False
     if (row.get("send_whatsapp") or "").strip().lower() == "no":
         return "Excluded earlier", False
-    if status.startswith("Not on WhatsApp"):
+    if st.startswith("Not on WhatsApp"):
         return "Not on WhatsApp last time", False
-    if status.startswith("Unconfirmed"):
+    if st.startswith("Unconfirmed"):
         return "Not confirmed last time — check WhatsApp before ticking", False
-    if status.startswith("Failed"):
+    if st.startswith("Failed"):
         return "Failed last time — will retry", True
     return "", True
 
 
+def missing_family_policies(ws: Workspace, pending: list, rows: list, mode: str) -> list:
+    """For each pending customer: a note when the customer book knows ANOTHER policy on the
+    same number, due within 20 days, that isn't in this list (and wasn't sent already) —
+    the date range was probably too narrow to send them together."""
+    out = [""] * len(pending)
+    # notices only: in a reminder run a policy missing from the list has usually been paid
+    if mode != "notice" or not os.path.exists(ws.book_db):
+        return out
+    in_list = {r.get("policy_no", "") for r in rows}
+    sent = sent_history(ws)
+    by_number = {}
+    for n, c in enumerate(pending):
+        digits = re.sub(r"\D", "", c.get("mobile") or "")[-10:]
+        if len(digits) == 10:
+            by_number.setdefault(digits, []).append(n)
+    try:
+        conn = customers.connect(ws.book_db)
+        try:
+            for digits, members in by_number.items():
+                dues = []
+                for n in members:
+                    try:
+                        dues.append(datetime.strptime(pending[n]["expiry_date"].strip(), "%d-%m-%Y").date())
+                    except (KeyError, ValueError):
+                        pass
+                extra = [p for p in customers.also_due(conn, digits, dues, in_list)
+                         if not any(k[0] == mode and k[1] == p["policy_no"] for k in sent)]
+                if extra:
+                    p = extra[0]
+                    due = datetime.strptime(p["to_date"], "%Y-%m-%d").strftime("%d-%m-%Y")
+                    more = f" (+{len(extra) - 1} more)" if len(extra) > 1 else ""
+                    note = (f"Same number has policy {p['policy_no']} due {due}{more} that isn't in this list — "
+                            "widen the dates to send them together")
+                    for n in members:
+                        out[n] = note
+        finally:
+            conn.close()
+    except Exception as e:    # a hint only — never block the review screen
+        print(f"[review] customer book check skipped: {e}", flush=True)
+    return out
+
+
 @app.get("/api/renewals/pending")
-def get_pending_renewals():
-    """
-    Customers scraped but not sent yet — feeds the review screen both right
-    after a scrape and later via "Send Pending …". Mode comes from the CSV.
-    """
-    rows = _read_rows()  # csv module → every value stays text (policy numbers, mobiles)
+def get_pending_renewals(ws: Workspace = Depends(workspace_for)):
+    """Customers scraped but not sent yet — for the review screen (right after a scrape or later)."""
+    if LAPTOP_MODE and not ws.running:
+        run_sync(ws)            # show what the other computer sent a moment ago, too
+    rows = read_rows(ws)
     mode = "reminder" if any((r.get("reminder_sent") or "").strip().lower() == "no" for r in rows) else "notice"
     flag = "reminder_sent" if mode == "reminder" else "notice_sent"
     customers = []
     for r in rows:
         if (r.get(flag) or "").strip().lower() != "no":
             continue
-        note, ticked = _pending_note(r, mode)
+        note, ticked = pending_note(ws, r, mode)
         customers.append({**r, "note": note, "preselected": ticked})
+    for c, extra in zip(customers, missing_family_policies(ws, customers, rows, mode)):
+        if extra:
+            c["note"] = " · ".join(x for x in (c["note"], extra) if x)
     scraped_at = max((c.get("scraped_at") or "" for c in customers), default="")
     return {"mode": mode, "count": len(customers), "scraped_at": scraped_at, "customers": customers}
 
 
-def _build_export_df():
-    """renewals.csv → user-facing columns only (what dad reads). None if no data."""
-    if not os.path.exists(CSV_PATH):
-        return None
-    # dtype=str keeps mobile / policy numbers exact (no 9876543210.0)
+def _indian(val) -> str:
     try:
-        df = pd.read_csv(CSV_PATH, dtype=str).fillna("")
-    except pd.errors.EmptyDataError:
+        s = str(int(float(str(val).replace("₹", "").replace(",", "").strip())))
+    except (ValueError, TypeError):
+        return str(val)
+    if len(s) <= 3:
+        return s
+    head, groups = s[:-3], []
+    while len(head) > 2:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    return ",".join(([head] if head else []) + groups + [s[-3:]])
+
+
+def build_export_df(ws: Workspace):
+    """renewals.csv → user-facing columns only. None if no data."""
+    try:
+        df = pd.read_csv(ws.csv, dtype=str).fillna("")   # dtype=str keeps mobiles / policy numbers exact
+    except (FileNotFoundError, pd.errors.EmptyDataError):
         return None
     if df.empty:
-        # Header only (a scrape just started) — nothing to format
         return pd.DataFrame(columns=["sl_no", "name", "expiry_date", "premium", "mobile",
                                      "product_type", "sum_insured", "policy_no"])
-
-    # Auto-fill missing DOB from PDF if available
-    if "dob" in df.columns and "pdf_path" in df.columns:
-        def fill_dob(row):
-            current_dob = str(row.get("dob", "")).strip()
-            if current_dob and current_dob.lower() not in ["nan", "none", ""]:
-                return current_dob
-            pdf_p = str(row.get("pdf_path", "")).strip()
-            if pdf_p and os.path.exists(pdf_p):
-                try:
-                    import pypdf
-                    reader = pypdf.PdfReader(pdf_p)
-                    text = "\n".join([page.extract_text() or "" for page in reader.pages])
-                    match = re.search(r"^\s*1\s+[A-Z0-9\.\s]+?\s+(\d{2}-[A-Za-z]{3}-\d{4})", text, re.MULTILINE)
-                    if match:
-                        dob_str = match.group(1)
-                        dt = datetime.strptime(dob_str, "%d-%b-%Y")
-                        return dt.strftime("%d/%m/%Y")
-                    match2 = re.search(r"(\d{2}-[A-Za-z]{3}-\d{4})\s+\d+\s+(?:Self|\d+)", text)
-                    if match2:
-                        dob_str = match2.group(1)
-                        dt = datetime.strptime(dob_str, "%d-%b-%Y")
-                        return dt.strftime("%d/%m/%Y")
-                except Exception:
-                    pass
-            return ""
-        df["dob"] = df.apply(fill_dob, axis=1)
-
-    # Only keep user-facing columns in correct order
-    export_cols = [
-        "sl_no", "name", "expiry_date", "grace_expiry",
-        "premium", "mobile", "product_type", "sum_insured",
-        "policy_no", "dob", "send_status", "sent_at",
-    ]
-    # Columns that only some modes fill (grace_expiry: grace, dob: notice,
-    # send_status/sent_at: after WhatsApp) are dropped when entirely empty.
-    optional_cols = {"grace_expiry", "dob", "send_status", "sent_at"}
-
-    available = [
-        c for c in export_cols
-        if c in df.columns and not (c in optional_cols and (df[c].str.strip() == "").all())
-    ]
-    export_df = df[available].copy()
-    
-    # Format sum_insured nicely in Indian number format (e.g. 10 lakhs -> 10,00,000)
-    if "sum_insured" in export_df.columns:
-        def format_sum(val):
-            try:
-                clean = str(val).replace("₹", "").replace(",", "").strip()
-                v = int(float(clean))
-                s = str(v)
-                if len(s) <= 3:
-                    return s
-                last3 = s[-3:]
-                rest = s[:-3]
-                groups = []
-                while len(rest) > 2:
-                    groups.insert(0, rest[-2:])
-                    rest = rest[:-2]
-                if rest:
-                    groups.insert(0, rest)
-                prefix = ",".join(groups)
-                return f"{prefix},{last3}"
-            except Exception:
-                return str(val)
-        export_df["sum_insured"] = export_df["sum_insured"].apply(format_sum)
-
+    export_cols = ["sl_no", "name", "expiry_date", "grace_expiry", "premium", "mobile", "product_type",
+                   "sum_insured", "policy_no", "dob", "send_status", "sent_at"]
+    optional = {"grace_expiry", "dob", "send_status", "sent_at"}   # dropped when entirely empty
+    cols = [c for c in export_cols if c in df.columns and not (c in optional and (df[c].str.strip() == "").all())]
+    out = df[cols].copy()
+    if "sum_insured" in out.columns:
+        out["sum_insured"] = out["sum_insured"].apply(_indian)
     # Protect 16-digit policy numbers and mobile numbers from Excel floating-point rounding
-    # Excel rounds numbers > 15 digits (IEEE 754); ="" forces Excel to display exact text
-    if "policy_no" in export_df.columns:
-        export_df["policy_no"] = export_df["policy_no"].apply(
+    if "policy_no" in out.columns:
+        out["policy_no"] = out["policy_no"].apply(
             lambda v: f'="{_clean_str(v)}"' if _clean_str(v) else ""
         )
-    if "mobile" in export_df.columns:
-        export_df["mobile"] = export_df["mobile"].apply(
+    if "mobile" in out.columns:
+        out["mobile"] = out["mobile"].apply(
             lambda v: f'="{_clean_str(v)}"' if _clean_str(v) else ""
         )
-
-    return export_df
+    return out
 
 
 @app.get("/api/renewals/export")
-def export_renewals_clean():
-    """Export clean CSV with only user-facing columns."""
-    export_df = _build_export_df()
-    if export_df is None:
+def export_renewals_clean(ws: Workspace = Depends(workspace_for)):
+    df = build_export_df(ws)
+    if df is None:
         raise HTTPException(status_code=404, detail="No renewals data")
-    csv_content = export_df.to_csv(index=False)
-    return Response(
-        content=csv_content,
-        media_type="text/csv",
-        headers={
-            "Content-Disposition": f'attachment; filename="{_run_label(_read_rows())}_{datetime.now().strftime("%Y-%m-%d")}.csv"'
-        }
-    )
+    name = f"{_run_label(read_rows(ws))}_{datetime.now():%Y-%m-%d}.csv"
+    return Response(df.to_csv(index=False), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/api/renewals/pdfs")
+def download_pdfs(ws: Workspace = Depends(workspace_for)):
+    """All renewal notice PDFs of the current list, as one zip."""
+    pdfs = [p for p in (r.get("pdf_path", "") for r in read_rows(ws))
+            if p and os.path.exists(p) and os.path.realpath(p).startswith(os.path.realpath(ws.dir))]
+    if not pdfs:
+        raise HTTPException(status_code=404, detail="No renewal PDFs in the current list")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in pdfs:
+            z.write(p, arcname=os.path.join(os.path.basename(os.path.dirname(p)), os.path.basename(p)))
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="Renewal_PDFs_{datetime.now():%Y-%m-%d}.zip"'})
 
 
 @app.get("/api/renewals/print-bundle")
-def get_print_bundle(download: bool = False):
+def get_print_bundle(download: bool = False, ws: Workspace = Depends(workspace_for)):
     """
     Generate and stream a consolidated PDF containing ONLY the first page (Page 1)
     of every renewal notice in renewals.csv, ordered chronologically date-wise.
     Enables printing all notices on single sheets with one Ctrl+P command.
     """
-    rows = _read_rows()
+    rows = read_rows(ws)
     if not rows:
-        raise HTTPException(status_code=404, detail="No renewals data found in renewals.csv")
+        raise HTTPException(status_code=404, detail="No renewals data found")
 
-    pdf_bytes, count, included = generate_print_bundle(rows=rows, base_dir=BASE_DIR)
+    pdf_bytes, count, included = generate_print_bundle(rows=rows, base_dir=ws.dir)
     if count == 0:
         raise HTTPException(
             status_code=404,
@@ -432,249 +1190,342 @@ def get_print_bundle(download: bool = False):
     )
 
 
-class PortfolioRequest(BaseModel):
+class GeneratePortfolioRequest(BaseModel):
     policy_nos: List[str]
-    title: str
+    title: str = "FAMILY HEALTH PROTECTION PORTFOLIO"
 
 
 @app.post("/api/renewals/generate-portfolio")
-def generate_portfolio(req: PortfolioRequest):
-    """Generate a standalone HTML portfolio for selected policy numbers."""
-    rows = _read_rows()
-    selected = [r for r in rows if str(r.get("policy_no", "")).strip() in req.policy_nos]
-    if not selected:
-        raise HTTPException(status_code=404, detail="No matching policies found")
-    if not req.title.strip():
-        raise HTTPException(status_code=400, detail="Title cannot be empty")
-    cfg = _load_config()
-    adv_phone = getattr(cfg, "ADVISOR_PHONE", "").strip() or "9876543210"
-    adv_name = getattr(cfg, "ADVISOR_NAME", "N. SHIVA")
-    adv_email = getattr(cfg, "ADVISOR_EMAIL", "").strip() or "advisor@example.com"
-    adv_office = getattr(cfg, "ADVISOR_OFFICE", '"LAXMI NILAYAM", Behind Karnataka Bank Gvt Road, SINDHANUR, Dist. Raichur')
-    adv_credentials = getattr(cfg, "ADVISOR_CREDENTIALS", "LIC Premium Point · LIC (MDRT) Agent · Star Health Insurance Specialist")
+def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = Depends(workspace_for)):
+    """
+    Generate and stream a consolidated, professional customer health insurance portfolio
+    HTML for the selected policy rows.
+    """
+    rows = read_rows(ws)
+    if not rows:
+        raise HTTPException(status_code=404, detail="No renewals data found")
+
+    selected_set = set(req.policy_nos)
+    matched_rows = [r for r in rows if r.get("policy_no") in selected_set]
+    if not matched_rows:
+        raise HTTPException(status_code=400, detail="No matching policies found for the selected IDs")
+
+    cfg = settings(ws)
+    advisor_phone = cfg.get("ADVISOR_PHONE") or ""
     html_content = generate_portfolio_html(
-        selected,
-        req.title.strip(),
-        advisor_name=adv_name,
-        advisor_phone=adv_phone,
-        advisor_email=adv_email,
-        advisor_office=adv_office,
-        advisor_credentials=adv_credentials,
+        rows=matched_rows,
+        account_title=req.title,
+        advisor_phone=advisor_phone,
     )
-    today = datetime.now().strftime("%Y-%m-%d")
-    safe_title = re.sub(r'[^\w\s-]', '', req.title)[:40].strip().replace(' ', '_')
-    filename = f"Portfolio_{safe_title}_{today}.html"
+    safe_title = re.sub(r'[^a-zA-Z0-9_\-]+', '_', req.title.strip()) or "Portfolio"
+    filename = f"Portfolio_{safe_title}_{datetime.now():%Y-%m-%d}.html"
     return Response(
-        content=html_content.encode("utf-8"),
-        media_type="text/html",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+        content=html_content,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        }
     )
 
-
-
-_cfg_cache = {"key": None, "mod": None}
-
-def _load_config():
-    """config.py as the scripts will see it — defaults plus local_settings.json.
-    Re-read only when either file changes (the live status asks often)."""
-    import importlib.util
-    settings_path = os.path.join(BASE_DIR, "local_settings.json")
-    key = tuple(os.path.getmtime(p) if os.path.exists(p) else 0 for p in (CONFIG_PATH, settings_path))
-    if _cfg_cache["key"] != key:
-        spec = importlib.util.spec_from_file_location("_cfgtmp", CONFIG_PATH)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _cfg_cache.update(key=key, mod=mod)
-    return _cfg_cache["mod"]
 
 
 @app.get("/api/config")
-def get_config():
-    cfg = _load_config()
-    return {k: (bool(getattr(cfg, k, False)) if k == "SAFE_TEST_MODE" else getattr(cfg, k, ""))
-            for k in cfg.EDITABLE_SETTINGS}
+def get_config(ws: Workspace = Depends(workspace_for)):
+    return settings(ws)
+
 
 class ConfigUpdate(BaseModel):
     SAFE_TEST_MODE: bool
     TEST_NUMBER: str
-    PROFILE_DIR: str
+    ADVISOR_NAME: str
+    ADVISOR_TITLE: str
+    ADVISOR_COMPANY: str
     ADVISOR_PHONE: str
     WHATSAPP_MESSAGE: str = ""
     REMINDER_MESSAGE: str = ""
+    BIRTHDAY_SENDER: Optional[bool] = None      # left out by an older screen: keep what's saved
 
 @app.post("/api/config")
-def update_config(data: ConfigUpdate):
-    """Save to local_settings.json (git-ignored, owner-only) — never into config.py,
-    so real phone numbers can't be committed."""
+def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
+    values = {k: v for k, v in data.model_dump().items()
+              if not (k.endswith("_MESSAGE") and not v) and v is not None}
     try:
-        path = _load_config().LOCAL_SETTINGS_PATH
-        saved = {}
-        if os.path.exists(path):
-            with open(path, encoding="utf-8") as f:
-                saved = json.load(f)
-        values = data.model_dump() if hasattr(data, "model_dump") else data.dict()
-        saved.update({k: v for k, v in values.items() if not (k.endswith("_MESSAGE") and not v)})
-        tmp = path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(saved, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, path)
+        values["TEST_NUMBER"] = ten_digits(values["TEST_NUMBER"], "Test number")
+        values["ADVISOR_PHONE"] = ten_digits(values["ADVISOR_PHONE"], "Phone number")
+    except HTTPException as e:
+        return {"status": "error", "errors": [e.detail]}
+    problems = [p for p in (
+        template_problem(values.get("WHATSAPP_MESSAGE", settings(ws)["WHATSAPP_MESSAGE"]), "Renewal notice", CAPTION_LIMIT),
+        template_problem(values.get("REMINDER_MESSAGE", settings(ws)["REMINDER_MESSAGE"]), "Reminder"),
+    ) if p]
+    if problems:
+        return {"status": "error", "errors": problems}
+    if values["SAFE_TEST_MODE"] and not values["TEST_NUMBER"]:
+        return {"status": "error", "errors": ["Test mode needs a test number (10 digits) — or turn test mode off"]}
+    try:
+        save_settings(ws, values)
         return {"status": "ok", "errors": []}
     except Exception as e:
         return {"status": "error", "errors": [str(e)]}
 
+
+# ── Runs ─────────────────────────────────────────────────────────────────────
 class RunRequest(BaseModel):
     mode: str
     from_date: str
     to_date: str
 
-@app.post("/api/run")
-def start_run(req: RunRequest):
-    if state.running: return {"status": "error", "message": "Already running"}
-    _clear_stop_flag()
-    _begin("scrape", req.mode)
 
-    env = os.environ.copy()
-    env.update({"RENEWAL_MODE": req.mode, "RENEWAL_FROM": req.from_date, "RENEWAL_TO": req.to_date})
-    
+def check_dates(req: RunRequest):
+    """Expiry range must be real dates, 'from' not after 'to' (grace scrapes the whole tab)."""
     if req.mode == "grace":
-        _log_append("=== Grace Period scrape (whole Grace tab) ===", "dim")
+        return
+    try:
+        start = datetime.strptime(req.from_date, "%Y-%m-%d")
+        end = datetime.strptime(req.to_date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Pick both expiry dates")
+    if start > end:
+        raise HTTPException(status_code=400, detail="'Expiry from' is after 'Expiry to' — swap the dates")
+    if (end - start).days > 92:
+        raise HTTPException(status_code=400, detail="That's more than 3 months of renewals at once — pick a shorter range")
+
+def save_to_book(ws: Workspace, csv_path: str) -> dict:
+    """Every scrape also updates the customer book. Never fails a run."""
+    try:
+        conn = customers.connect(ws.book_db)
+        try:
+            result = customers.ingest_scrape(conn, csv_path)
+            result["members"] = customers.ingest_members(conn, os.path.splitext(csv_path)[0] + "_members.csv")
+        finally:
+            conn.close()
+        if result["read"]:
+            log_append(ws, f"📇 Customer book: {result['added']} new, {result['updated']} updated"
+                           + (f", {result['renewals_linked']} renewal(s) linked" if result.get("renewals_linked") else "")
+                           + (f", {result['members']} insured member(s) saved" if result.get("members") else ""), "ok")
+        return result
+    except Exception as e:
+        log_append(ws, f"⚠  Couldn't update the customer book: {e}", "warn")
+        return {"read": 0, "added": 0, "updated": 0}
+
+
+@app.post("/api/run")
+def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
+    if req.mode not in ("notice", "reminder", "grace", "book"):
+        raise HTTPException(status_code=400, detail="Unknown mode")
+    check_dates(req)
+    if not try_begin(ws, "scrape", req.mode):
+        return {"status": "error", "message": "The daily check is running — try again in a minute." if ws.checking else "Already running"}
+    env = ws.script_env(RENEWAL_MODE=req.mode, RENEWAL_FROM=req.from_date, RENEWAL_TO=req.to_date)
+    if req.mode == "book":
+        # its own list file, so the send list (renewals.csv) is never touched
+        env = ws.script_env(RENEWAL_MODE="book", RENEWAL_FROM=req.from_date, RENEWAL_TO=req.to_date,
+                            RENEWALS_CSV=ws.book_csv)
+        log_append(ws, f"=== Update customer book: {req.from_date} → {req.to_date} (nothing is sent) ===")
+    elif req.mode == "grace":
+        log_append(ws, "=== Grace Period scrape (whole Grace tab) ===")
     else:
         label = "Send Renewal Notices" if req.mode == "notice" else "Send Reminders"
-        _log_append(f"=== {label}: {req.from_date} → {req.to_date} ===", "dim")
-    
+        log_append(ws, f"=== {label}: {req.from_date} → {req.to_date} ===")
+
     def worker():
-        _log_append("▶ Phase 1: Scraping Star Health portal…", "dim")
-        p1_ok = _run_script(PHASE1_SCRIPT, env)
-
-        if state.stop_requested:
-            _log_append("🛑 Scrape stopped by user.", "err")
-            _finish("stopped", "Scrape stopped — customers scraped so far are kept.")
+        log_append(ws, "▶ Phase 1: Scraping Star Health portal…")
+        p1_ok = run_script(ws, PHASE1_SCRIPT, env)
+        if req.mode == "book":
+            book = save_to_book(ws, ws.book_csv)
+            if ws.stop_requested:
+                log_append(ws, "🛑 Stopped — customers read so far are saved in the book.", "err")
+                finish(ws, "stopped", f"Stopped — {book['read']} customer(s) read so far are saved in the book.")
+            elif book["read"] or p1_ok:
+                msg = (f"Customer book updated — {book['read']} customer(s) read: "
+                       f"{book['added']} new, {book['updated']} updated.")
+                log_append(ws, "✅ " + msg, "ok")
+                finish(ws, "book_done", msg, count=book["read"])
+            else:
+                msg = f"Updating the customer book failed: {ws.last_error}" if ws.last_error else \
+                      "Updating the customer book failed — see the log."
+                log_append(ws, "❌ " + msg, "err")
+                finish(ws, "failed", msg)
             return
-
-        csv_has_rows = False
-        csv_row_count = 0
-        if os.path.exists(CSV_PATH):
-            try:
-                with open(CSV_PATH, newline="", encoding="utf-8") as f:
-                    rows = list(csv.DictReader(f))
-                    csv_row_count = len(rows)
-                    csv_has_rows  = csv_row_count > 0
-            except Exception: pass
-            
-        if not csv_has_rows:
+        save_to_book(ws, ws.csv)       # every notice / reminder / grace scrape feeds the book too
+        if ws.stop_requested:
+            log_append(ws, "🛑 Scrape stopped by user.", "err")
+            finish(ws, "stopped", "Scrape stopped — customers scraped so far are kept.")
+            return
+        count = len(read_rows(ws))
+        if not count:
             if p1_ok:
                 msg = "No customers found for this date range — nothing to send."
-                _log_append("ℹ️  " + msg, "warn")
-                _finish("scrape_done", msg, count=0)
+                log_append(ws, "ℹ️  " + msg, "warn")
+                finish(ws, "scrape_done", msg, count=0)
             else:
-                msg = "Scraping failed — see the log (portal login timed out, Chrome or the portal not reachable…)."
-                _log_append("❌ " + msg, "err")
-                _finish("failed", msg)
+                msg = (f"Scraping failed: {ws.last_error}" if ws.last_error
+                       else "Scraping failed — see the log (portal login timed out, Chrome or the portal not reachable…).")
+                log_append(ws, "❌ " + msg, "err")
+                finish(ws, "failed", msg)
             return
-            
         if not p1_ok:
-            _log_append("⚠  Phase 1 had errors — review data before sending.", "warn")
-
+            log_append(ws, "⚠  Phase 1 had errors — review data before sending.", "warn")
         if req.mode == "grace":
-            # Grace mode: scrape only — no WhatsApp, no review screen.
-            msg = f"Grace period scrape complete — {csv_row_count} customer(s). Download the CSV."
-            _log_append("✅ " + msg, "ok")
-            _finish("grace_done", msg, count=csv_row_count)
+            msg = f"Grace period scrape complete — {count} customer(s). Download the CSV."
+            log_append(ws, "✅ " + msg, "ok")
+            finish(ws, "grace_done", msg, count=count)
         else:
-            # Notice / Reminder: the UI opens the review screen on scrape_done
-            msg = f"Scraping complete — {csv_row_count} customer(s). Review and confirm sending."
-            _log_append("✅ " + msg, "ok")
-            _finish("scrape_done", msg, count=csv_row_count)
+            msg = f"Scraping complete — {count} customer(s). Review and confirm sending."
+            log_append(ws, "✅ " + msg, "ok")
+            finish(ws, "scrape_done", msg, count=count)
 
     threading.Thread(target=worker, daemon=True).start()
     return {"status": "started"}
 
-def _run_script(path, env):
-    if not os.path.exists(path):
-        _log_append(f"Cannot find {os.path.basename(path)}", "err")
-        return False
-    try:
-        state.current_proc = subprocess.Popen(
-            [sys.executable, path],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            # Unbuffered: each log line reaches the dashboard immediately, not in 8 KB bursts
-            text=True, bufsize=1, env={**env, "PYTHONUNBUFFERED": "1"}, cwd=BASE_DIR,
-        )
-        # Keep the Mac (and its display) awake while this script runs — a sleeping
-        # Mac or locked screen breaks scraping and WhatsApp pasting. caffeinate
-        # exits by itself when the script's process ends.
-        try:
-            subprocess.Popen(["caffeinate", "-dis", "-w", str(state.current_proc.pid)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
-        for line in state.current_proc.stdout:
-            line = line.rstrip()
-            if line:
-                _track_progress(line)
-                _log_append(line, _tag_for(line))
-        state.current_proc.wait()
-        ret = state.current_proc.returncode
-        state.current_proc = None
-        return ret == 0
-    except Exception as ex:
-        state.current_proc = None
-        if not state.stop_requested:
-            _log_append(f"Error: {ex}", "err")
-        return False
 
-def _clear_stop_flag():
-    if os.path.exists(STOP_FLAG):
-        os.remove(STOP_FLAG)
+# ── Customer book ────────────────────────────────────────────────────────────
+def book_conn(ws: Workspace):
+    return customers.connect(ws.book_db)
+
+
+@app.get("/api/customers")
+def list_customers(q: str = "", ws: Workspace = Depends(workspace_for)):
+    conn = book_conn(ws)
+    try:
+        return {"summary": customers.summary(conn),
+                "customers": customers.customers(conn, q, settings(ws)["ADVISOR_PHONE"])}
+    finally:
+        conn.close()
+
+
+@app.get("/api/customers/summary")
+def customers_summary(ws: Workspace = Depends(workspace_for)):
+    """The book's numbers only — for the Dashboard's 'Coming up' tiles."""
+    if not os.path.exists(ws.book_db):
+        return {}
+    conn = book_conn(ws)
+    try:
+        return customers.summary(conn)
+    finally:
+        conn.close()
+
+
+@app.get("/api/customers/due")
+def customers_due(start: str, end: str, ws: Workspace = Depends(workspace_for)):
+    """How many policies in the customer book expire in a date range (YYYY-MM-DD) — shown
+    under the run dates so dad sees roughly how many a run will find."""
+    if not os.path.exists(ws.book_db):
+        return {"count": None}
+    conn = book_conn(ws)
+    try:
+        n = conn.execute("SELECT COUNT(*) FROM policies WHERE renewed_by='' AND to_date BETWEEN ? AND ?",
+                         (start, end)).fetchone()[0]
+        return {"count": n}
+    finally:
+        conn.close()
+
+
+@app.post("/api/open/pdfs")
+def open_pdf_folder(ws: Workspace = Depends(workspace_for)):
+    """Desktop install: open this computer's renewal-PDF folder in Finder / Explorer."""
+    laptop_only()
+    folder = os.path.join(ws.dir, "downloads")
+    os.makedirs(folder, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(folder)                 # noqa: S606 — a local folder on this computer
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", folder])
+    else:
+        subprocess.Popen(["xdg-open", folder])
+    return {"folder": folder}
+
+
+@app.get("/api/customers/{key}")
+def get_customer(key: str, ws: Workspace = Depends(workspace_for)):
+    conn = book_conn(ws)
+    try:
+        c = customers.customer(conn, key, settings(ws)["ADVISOR_PHONE"])
+    finally:
+        conn.close()
+    if not c["policies"]:
+        raise HTTPException(status_code=404, detail="No such customer")
+    return c
+
+
+class MobileRequest(BaseModel):
+    mobile: str
+
+@app.post("/api/customers/policy/{policy_no}/mobile")
+def set_policy_mobile(policy_no: str, req: MobileRequest, ws: Workspace = Depends(workspace_for)):
+    conn = book_conn(ws)
+    try:
+        if not customers.set_mobile(conn, policy_no, req.mobile):
+            raise HTTPException(status_code=404, detail="No such policy")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    return {"status": "ok"}
+
+
+REPORT_MAX_BYTES = 20 * 1024 * 1024
+
+@app.post("/api/customers/report")
+async def upload_report(file: UploadFile = File(...), ws: Workspace = Depends(workspace_for)):
+    """The portal's premium report (.xlsx / .xls / .csv) → policies, endorsements and renewal links.
+    The uploaded file is deleted once it's read — the book keeps what's needed."""
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in (".xlsx", ".xlsm", ".xls", ".csv"):
+        raise HTTPException(status_code=400, detail="Upload the report as it was downloaded: .xlsx, .xls or .csv")
+    data = await file.read(REPORT_MAX_BYTES + 1)
+    if len(data) > REPORT_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="That file is over 20 MB — download a shorter date range")
+    tmp = os.path.join(ws.dir, f".report_upload{ext}")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    def ingest():   # SQLite: open, use and close the connection in the same thread
+        conn = book_conn(ws)
+        try:
+            return customers.ingest_report(conn, tmp)
+        finally:
+            conn.close()
+    try:
+        result = await asyncio.to_thread(ingest)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Couldn't read that file: {e}"[:300])
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    log_append(ws, f"📇 Premium report: {result['added']} new, {result['updated']} updated policies, "
+                   f"{result['renewals_linked']} renewal(s) linked, {result['endorsements']} endorsement(s)", "ok")
+    return {"status": "ok", **result}
 
 
 class ConfirmSendRequest(BaseModel):
     excluded: List[str] = []
 
-
 @app.patch("/api/renewals/confirm-send")
-def confirm_send(req: ConfirmSendRequest):
-    """
-    Update send_whatsapp column in renewals.csv:
-    - "No"  for every policy_no in req.excluded
-    - "Yes" for all others (resets any previous review)
-    Returns { confirmed: N, excluded: N }
-    """
-    if not os.path.exists(CSV_PATH):
+def confirm_send(req: ConfirmSendRequest, ws: Workspace = Depends(workspace_for)):
+    """send_whatsapp = "No" for every excluded policy_no, "Yes" for the rest."""
+    if not os.path.exists(ws.csv):
         return {"error": "renewals.csv not found"}
-
     try:
-        rows = []
-        with open(CSV_PATH, newline="", encoding="utf-8") as f:
+        with open(ws.csv, newline="", encoding="utf-8") as f:
             reader = csv.DictReader(f)
-            fieldnames = reader.fieldnames or []
-            # Ensure send_whatsapp column exists in fieldnames
-            if "send_whatsapp" not in fieldnames:
-                fieldnames = list(fieldnames) + ["send_whatsapp"]
-            for row in reader:
-                rows.append(row)
-
-        excluded_set = {_clean_str(p) for p in req.excluded}
-        confirmed_count = 0
-        excluded_count  = 0
-
+            fieldnames = list(reader.fieldnames or [])
+            rows = list(reader)
+        if "send_whatsapp" not in fieldnames:
+            fieldnames.append("send_whatsapp")
+        excluded = {_clean_str(p) for p in req.excluded}
         for row in rows:
             pno = _clean_str(row.get("policy_no", ""))
-            if pno in excluded_set or row.get("policy_no", "") in excluded_set:
-                row["send_whatsapp"] = "No"
-                excluded_count += 1
-            else:
-                row["send_whatsapp"] = "Yes"
-                confirmed_count += 1
-
-        with open(CSV_PATH, "w", newline="", encoding="utf-8") as f:
+            row["send_whatsapp"] = "No" if (pno in excluded or row.get("policy_no", "") in excluded) else "Yes"
+        tmp = ws.csv + ".tmp"
+        with open(tmp, "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
             writer.writeheader()
             writer.writerows(rows)
-
-        return {"confirmed": confirmed_count, "excluded": excluded_count}
-
+        safe_replace(tmp, ws.csv)
+        n_ex = sum(r["send_whatsapp"] == "No" for r in rows)
+        return {"confirmed": len(rows) - n_ex, "excluded": n_ex}
     except Exception as e:
         return {"error": str(e)}
 
@@ -684,83 +1535,574 @@ class Phase2Request(BaseModel):
     from_date: str
     to_date: str
 
-
 @app.post("/api/run-phase2")
-def start_phase2(req: Phase2Request):
-    """Trigger Phase 2 (WhatsApp sender) as a background task."""
-    if state.running:
-        return {"status": "error", "message": "Already running"}
-    _clear_stop_flag()
-    _begin("send", req.mode)
-
-    env = os.environ.copy()
-    env.update({"RENEWAL_MODE": req.mode, "RENEWAL_FROM": req.from_date, "RENEWAL_TO": req.to_date})
-
-    _log_append("▶ Phase 2: Sending WhatsApp messages…", "dim")
+def start_phase2(req: Phase2Request, ws: Workspace = Depends(workspace_for)):
+    """Send WhatsApp messages for the reviewed customers, in the background."""
+    s = settings(ws)
+    if s["SAFE_TEST_MODE"] and not _show_phone(s["TEST_NUMBER"]):
+        return {"status": "error", "message": "Test mode is on but there's no test number — add it in Settings "
+                                              "(or turn test mode off for real customers). Nothing was sent."}
+    if not try_begin(ws, "send", req.mode):
+        return {"status": "error", "message": "The daily check is running — try again in a minute." if ws.checking else "Already running"}
+    env = ws.script_env(RENEWAL_MODE=req.mode, RENEWAL_FROM=req.from_date, RENEWAL_TO=req.to_date)
+    log_append(ws, "▶ Phase 2: Sending WhatsApp messages…")
 
     def worker():
-        p2_ok = _run_script(PHASE2_SCRIPT, env)
-        summary = _csv_summary()
+        run_sync(ws, "before sending")       # know what the other computer sent a moment ago
+        p2_ok = run_script(ws, PHASE2_SCRIPT, env)
+        summary = csv_summary(ws)
         counts = {"sent": summary["sent"], "not_sent": summary["not_sent"]}
-        if state.stop_requested:
-            _log_append("🛑 Sending stopped by user.", "err")
-            _finish("stopped", "Sending stopped — customers not reached yet are still pending.", **counts)
+        if ws.stop_requested:
+            log_append(ws, "🛑 Sending stopped by user.", "err")
+            finish(ws, "stopped", "Sending stopped — customers not reached yet are still pending.", **counts)
         elif p2_ok:
             msg = f"WhatsApp sending complete — {counts['sent']} sent, {counts['not_sent']} not sent."
-            _log_append("✅ " + msg, "ok")
-            _finish("send_done", msg, **counts)
+            log_append(ws, "✅ " + msg, "ok")
+            finish(ws, "send_done", msg, **counts)
         else:
-            msg = "WhatsApp sending failed — see the log (WhatsApp Web didn't load, session expired…)."
-            _log_append("❌ " + msg, "err")
-            _finish("failed", msg, **counts)
+            msg = (f"WhatsApp sending failed: {ws.last_error}" if ws.last_error
+                   else "WhatsApp sending failed — see the log (WhatsApp Web didn't load, session expired…).")
+            log_append(ws, "❌ " + msg, "err")
+            finish(ws, "failed", msg, **counts)
 
     threading.Thread(target=worker, daemon=True).start()
     return {"status": "started"}
 
 
 @app.post("/api/stop")
-def stop_run():
-    if not state.running: return {"status": "not_running"}
-    state.stop_requested = True
-    _log_append("⛔ Stop requested — automation will halt after current customer…", "warn")
-    # The scripts run in separate processes, so a file flag is the signal.
-    # Both check it before each customer and exit cleanly (closing Chrome).
-    open(STOP_FLAG, "a").close()
-
-    proc = state.current_proc
+def stop_run(ws: Workspace = Depends(workspace_for)):
+    if not ws.running:
+        return {"status": "not_running"}
+    ws.stop_requested = True
+    log_append(ws, "⛔ Stop requested — automation will halt after current customer…", "warn")
+    open(ws.stop_flag, "a").close()   # the scripts check this flag before each customer
+    proc = ws.current_proc
     if proc:
         def force_stop_if_stuck():
-            # Still running after 90s (e.g. stuck on a portal login wait) → terminate.
-            # The scripts turn SIGTERM into a normal exit so Chrome is still closed.
             try:
                 proc.wait(timeout=90)
             except subprocess.TimeoutExpired:
-                _log_append("⛔ Still running after 90s — forcing stop.", "warn")
+                log_append(ws, "⛔ Still running after 90s — forcing stop.", "warn")
                 proc.terminate()
+                # a forced stop gives the script no chance to close its Chrome (on Windows
+                # at all) — close it properly here so the logins are kept
+                for name in SCREEN_URLS:
+                    chrome.stop(name, ws.port(name))
         threading.Thread(target=force_stop_if_stuck, daemon=True).start()
     return {"status": "stop_requested"}
 
-@app.post("/api/open-downloads")
-def open_downloads():
-    if not os.path.exists(DOWNLOADS_DIR):
-        os.makedirs(DOWNLOADS_DIR)
-    subprocess.Popen(["open", DOWNLOADS_DIR])
+
+# ── Health check + failure snapshots ─────────────────────────────────────────
+@app.post("/api/health/check")
+def health_check_now(ws: Workspace = Depends(workspace_for)):
+    """Run the health check now, in the background ("Check now")."""
+    if ws.running or ws.checking:
+        return {"status": "error", "message": "Busy — a run or a check is already going."}
+    if any(chrome.is_running(n, ws.port(n)) for n in SCREEN_URLS):
+        return {"status": "error", "message": "A portal or WhatsApp screen is open — press Done on it first."}
+    threading.Thread(target=run_health_check, args=(ws, "Check now"), daemon=True).start()
+    return {"status": "started"}
+
+
+@app.get("/api/snapshots")
+def list_snapshots(ws: Workspace = Depends(workspace_for)):
+    return {"snapshots": snapshots(ws)}
+
+
+@app.get("/api/snapshots/{name}")
+def download_snapshot(name: str, ws: Workspace = Depends(workspace_for)):
+    """One snapshot (screenshot + page HTML) as a zip — what to send when a site changed."""
+    if name not in snapshots(ws):
+        raise HTTPException(status_code=404, detail="No such snapshot")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for ext in (".png", ".html"):
+            path = os.path.join(ws.snapshot_dir, name + ext)
+            if os.path.exists(path):
+                z.write(path, arcname=name + ext)
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="snapshot_{ws.id}_{name}.zip"'})
+
+
+# ── Remote screen: see and operate this advisor's server Chrome ──────────────
+def _screen_port(ws: Workspace, name: str) -> int:
+    if name not in SCREEN_URLS:
+        raise HTTPException(status_code=404, detail="Unknown screen")
+    port = ws.port(name)
+    if not chrome.is_running(name, port):
+        raise HTTPException(status_code=409, detail="That browser isn't open")
+    return port
+
+
+@app.post("/api/screen/{name}/open")
+async def screen_open(name: str, ws: Workspace = Depends(workspace_for)):
+    """Open the portal / WhatsApp browser outside a run (to log in or link WhatsApp)."""
+    if name not in SCREEN_URLS:
+        raise HTTPException(status_code=404, detail="Unknown screen")
+    if ws.checking:
+        raise HTTPException(status_code=409, detail="The daily check is using the browser — try again in a minute")
+    if ws.running:
+        if ws.uses(name):
+            return {"status": "ok"}   # the run already has it open
+        raise HTTPException(status_code=409, detail="A run is in progress — wait for it to finish")
+    port = ws.port(name)
+    ws.screen_seen[name] = time.time()
+    if not chrome.is_running(name, port):
+        await asyncio.to_thread(chrome.launch, name, port, ws.profile(name))
+        await asyncio.sleep(1)
+        await screen.navigate(port, SCREEN_URLS[name])
+    ws._caches.pop("screens", None)
     return {"status": "ok"}
 
-@app.post("/api/open-csv")
-def open_csv():
-    if os.path.exists(CSV_PATH):
-        subprocess.Popen(["open", "-R", CSV_PATH])
+
+@app.post("/api/screen/{name}/close")
+async def screen_close(name: str, ws: Workspace = Depends(workspace_for)):
+    if ws.uses(name):
+        raise HTTPException(status_code=409, detail="The run is using this browser")
+    await asyncio.to_thread(chrome.stop, name, ws.port(name))
+    ws._caches.pop("screens", None)
     return {"status": "ok"}
 
-@app.get("/api/events")
-async def stream_events(request: Request):
+
+@app.get("/api/screen/{name}/shot")
+async def screen_shot(name: str, ws: Workspace = Depends(workspace_for)):
+    port = _screen_port(ws, name)
+    ws.screen_seen[name] = time.time()
+    try:
+        img = await screen.screenshot(port)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Screen not ready: {e}")
+    try:   # note whether WhatsApp is linked / the portal is logged in
+        js = screen.WHATSAPP_STATE_JS if name == "whatsapp" else screen.PORTAL_STATE_JS
+        state = await screen.evaluate(port, js)
+        expires = ""
+        if name == "portal" and state == "logged_in":
+            expires = await screen.cookie_expiry(port, sites.PORTAL_URL, sites.PORTAL_TOKEN_COOKIE)
+        # The portal passes through its login address while it signs in with a
+        # saved login — only believe "logged out" when seen twice in a row
+        previous = ws._caches.get(f"seen_{name}")
+        ws._caches[f"seen_{name}"] = state
+        if not (name == "portal" and state == "logged_out" and previous != "logged_out"):
+            ws.set_connection(name, state, expires)
+        # Freshly linked WhatsApp often greets with "What's new" — close it (a run does this itself)
+        if name == "whatsapp" and state == "linked" and not ws.uses(name):
+            await screen.evaluate(port, sites.WHATSAPP_DISMISS_POPUP_JS)
+    except Exception:
+        pass
+    return Response(img, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+def _interactive(ws: Workspace, name: str):
+    """While a run drives this browser, only allow input when the run is waiting for a person."""
+    if ws.uses(name) and not (ws.attention and ws.attention["screen"] == name):
+        raise HTTPException(status_code=409, detail="Watch only — the automation is using this screen")
+
+
+class ClickRequest(BaseModel):
+    x: float
+    y: float
+
+@app.post("/api/screen/{name}/click")
+async def screen_click(name: str, req: ClickRequest, ws: Workspace = Depends(workspace_for)):
+    _interactive(ws, name)
+    await screen.click(_screen_port(ws, name), min(max(req.x, 0), 1), min(max(req.y, 0), 1))
+    return {"status": "ok"}
+
+
+class TypeRequest(BaseModel):
+    text: str
+
+@app.post("/api/screen/{name}/type")
+async def screen_type(name: str, req: TypeRequest, ws: Workspace = Depends(workspace_for)):
+    _interactive(ws, name)
+    target = await screen.type_text(_screen_port(ws, name), req.text[:500])
+    if not target:
+        raise HTTPException(status_code=409, detail="There's no box to type into on this page — click one in the picture first")
+    return {"status": "ok", "typed_into": target}
+
+
+class KeyRequest(BaseModel):
+    key: str
+
+@app.post("/api/screen/{name}/key")
+async def screen_key(name: str, req: KeyRequest, ws: Workspace = Depends(workspace_for)):
+    _interactive(ws, name)
+    if req.key not in screen.KEYS:
+        raise HTTPException(status_code=400, detail="Unsupported key")
+    await screen.press_key(_screen_port(ws, name), req.key)
+    return {"status": "ok"}
+
+
+# ── Updates (laptop install) ─────────────────────────────────────────────────
+def laptop_only():
+    if not LAPTOP_MODE:
+        raise HTTPException(status_code=404, detail="Only for the desktop install")
+
+
+@app.get("/api/update")
+def get_update(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    return update_view()
+
+
+class UpdateKey(BaseModel):
+    key: str = Field(max_length=300)
+
+@app.post("/api/update/key")
+async def set_update_key(req: UpdateKey, ws: Workspace = Depends(workspace_for)):
+    """Save the read-only GitHub key (checked against GitHub first). It's never sent back or logged."""
+    laptop_only()
+    try:
+        await asyncio.to_thread(updater.save_key, UPDATE_HOME, req.key)
+    except updater.UpdateError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await asyncio.to_thread(check_for_update)
+    return update_view()
+
+
+@app.post("/api/update/check")
+async def update_check_now(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    await asyncio.to_thread(check_for_update)
+    return update_view()
+
+
+@app.post("/api/update/install")
+async def update_install(ws: Workspace = Depends(workspace_for)):
+    """Download + verify the new version, then hand over to its installer (which restarts the app)."""
+    laptop_only()
+    if any(w.running or w.checking for w in list(_workspaces.values())):
+        raise HTTPException(status_code=409, detail="A run is going — update after it finishes")
+    if not updater.is_newer(UPDATE["latest"], UPDATE["current"]):
+        raise HTTPException(status_code=400, detail="There's no newer version")
+    key = updater.read_key(UPDATE_HOME)
+    UPDATE["installing"] = True
+    try:
+        rel = await asyncio.to_thread(updater.latest_release, key)
+        pkg = await asyncio.to_thread(updater.download_and_verify, rel, key, os.path.join(UPDATE_HOME, "update"))
+        updater.run_installer(pkg)
+    except updater.UpdateError as e:
+        UPDATE["installing"] = False
+        raise HTTPException(status_code=400, detail=str(e))
+    log_append(ws, f"⬇️  Installing {rel['version']} — the dashboard reopens by itself in a few minutes", "ok")
+    return {"status": "installing", "version": rel["version"]}
+
+
+# ── Sync between computers (laptop install): one customer register everywhere ──
+SYNC_EVERY = 5 * 60
+
+
+def run_sync(ws: Workspace, why: str = "") -> dict:
+    """One sync round, never two at once; never raises. Skipped when sync is off."""
+    if not LAPTOP_MODE or not sync.read_key(ws.dir):
+        return {}
+    lock = ws._caches.setdefault("sync_lock", threading.Lock())
+    if not lock.acquire(timeout=120):
+        return {}
+    try:
+        result = sync.sync_once(ws.dir, ws.book_db, ws.history)
+        problems = result.get("problems") or []
+        ws._caches["sync_status"] = {"ok": not problems, "error": "; ".join(problems), **result}
+        if problems and why:
+            log_append(ws, f"⚠  Sync {why}: couldn't read {'; '.join(problems)}", "warn")
+        got = [f"{result[k]} {label}" for k, label in (("added", "new customer(s)"), ("updated", "updated"),
+                                                        ("sent", "sent record(s)"), ("wishes", "birthday wish(es)"))
+               if result.get(k)]
+        if got:
+            log_append(ws, f"🔄 Synced with {', '.join(c['name'] for c in result['computers']) or 'the other computer'}: "
+                           + ", ".join(got), "ok")
+        return result
+    except Exception as e:
+        ws._caches["sync_status"] = {"ok": False, "error": str(e),
+                                     "at": datetime.now().isoformat(timespec="seconds")}
+        if why == "before sending":
+            log_append(ws, f"⚠  Couldn't sync with the other computer before sending ({e}). Anything it sent in "
+                           "the last few minutes isn't known here — check with them if unsure.", "warn")
+        elif why:
+            log_append(ws, f"⚠  Sync {why} didn't work: {e}", "warn")
+        return {}
+    finally:
+        lock.release()
+
+
+async def _sync_loop():
+    """Laptop install: sync shortly after start, then every 5 minutes (not during a run)."""
+    await asyncio.sleep(15)
+    while True:
+        ws = get_workspace(LAPTOP_ID)
+        if not (ws.running or ws.checking):
+            await asyncio.to_thread(run_sync, ws)
+        await asyncio.sleep(SYNC_EVERY)
+
+
+def sync_summary(ws: Workspace) -> dict:
+    """For the Dashboard: is sync on, when did it last work, with which computers, any trouble."""
+    if not sync.read_key(ws.dir):
+        return {"on": False}
+    state = ws.cached("sync_state", os.path.join(ws.dir, "sync_state.json"), lambda: sync.load_state(ws.dir))
+    st = ws._caches.get("sync_status", {})
+    return {"on": True, "last": state.get("last", ""), "ok": st.get("ok", True), "error": st.get("error", ""),
+            "computers": [v.get("name", "") for v in state.get("seen", {}).values()]}
+
+
+def sync_view(ws: Workspace) -> dict:
+    state = sync.load_state(ws.dir)
+    on = bool(sync.read_key(ws.dir) and state.get("folder"))
+    return {"on": on, "folder": state.get("folder", ""), "name": state.get("name", ""),
+            "status": ws._caches.get("sync_status", {}), "last": state.get("last", ""),
+            "computers": [{"name": v.get("name", ""), "at": v.get("at", "")} for v in state.get("seen", {}).values()],
+            "suggested": [] if on else sync.drive_folders()}
+
+
+@app.get("/api/sync")
+def get_sync(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    return sync_view(ws)
+
+
+class SyncSetup(BaseModel):
+    folder: str
+    passphrase: str
+    name: str = ""
+
+
+@app.post("/api/sync/setup")
+async def setup_sync(req: SyncSetup, ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    try:
+        await asyncio.to_thread(sync.setup, ws.dir, req.folder, req.passphrase, req.name.strip())
+    except sync.SyncError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    log_append(ws, "🔄 Sync between computers turned on", "ok")
+    await asyncio.to_thread(run_sync, ws, "after turning it on")
+    return sync_view(ws)
+
+
+@app.get("/api/sync/code")
+def sync_code(ws: Workspace = Depends(workspace_for)):
+    """The sync code/passphrase this computer uses — to type on the next computer. This computer only."""
+    laptop_only()
+    return {"code": sync.read_code(ws.dir)}
+
+
+@app.get("/api/sync/new-code")
+def sync_new_code(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    return {"code": sync.new_code()}
+
+
+@app.post("/api/sync/now")
+async def sync_now(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    if ws.running:
+        raise HTTPException(status_code=409, detail="A run is going — it syncs by itself when it finishes")
+    await asyncio.to_thread(run_sync, ws, "now")
+    return sync_view(ws)
+
+
+@app.post("/api/sync/off")
+def sync_off(ws: Workspace = Depends(workspace_for)):
+    laptop_only()
+    sync.turn_off(ws.dir)
+    ws._caches.pop("sync_status", None)
+    return sync_view(ws)
+
+
+# ── Birthday wishes ─────────────────────────────────────────────────────────
+def birthday_list(ws: Workspace) -> list:
+    """Today's (and the last 2 days') birthdays, each number with its card design and caption
+    already chosen — so the preview dad sees is exactly what goes out."""
+    if not os.path.exists(ws.book_db):
+        return []
+    conn = customers.connect(ws.book_db)
+    try:
+        groups = customers.birthdays(conn)
+    finally:
+        conn.close()
+    s = settings(ws)
+    own = re.sub(r"\D", "", str(s["ADVISOR_PHONE"]))[-10:]
+    groups = [g for g in groups if g["mobile"] != own]     # the portal had the advisor's own number
+    used_captions, used_designs = set(), set()
+    for g in groups:
+        g["design"] = birthday_card.pick_design(g["people"], used=None if g["wished"] else used_designs)
+        g["caption"] = birthday_card.caption(g["people"], g["days_ago"], s["ADVISOR_NAME"], s["ADVISOR_COMPANY"],
+                                             used=None if g["wished"] else used_captions)
+    return groups
+
+
+@app.get("/api/birthdays")
+def get_birthdays(ws: Workspace = Depends(workspace_for)):
+    return {"enabled": bool(settings(ws)["BIRTHDAY_SENDER"]), "groups": birthday_list(ws)}
+
+
+@app.get("/api/birthdays/card/{key}")
+async def birthday_card_preview(key: str, ws: Workspace = Depends(workspace_for)):
+    """The card exactly as it will be sent (drawn by Chrome, cached until it changes)."""
+    group = next((g for g in birthday_list(ws) if g["key"] == key), None)
+    if not group:
+        raise HTTPException(status_code=404, detail="No birthday with that key today")
+    s = settings(ws)
+    page = birthday_card.card_html(group["people"], group["days_ago"], s["ADVISOR_NAME"], s["ADVISOR_COMPANY"],
+                                   group["design"])
+    path = os.path.join(ws.dir, "birthday_cards", "preview",
+                        hashlib.sha256(page.encode()).hexdigest()[:20] + ".png")
+    if not os.path.exists(path):
+        try:
+            await asyncio.to_thread(birthday_card.render, page, path, chrome.find_chrome())
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Couldn't draw the card: {e}")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+class BirthdaySend(BaseModel):
+    keys: list
+
+
+@app.post("/api/birthdays/send")
+def send_birthdays(req: BirthdaySend, ws: Workspace = Depends(workspace_for)):
+    s = settings(ws)
+    if not s["BIRTHDAY_SENDER"]:
+        raise HTTPException(status_code=400, detail="Birthday wishes are sent from one computer only — "
+                                                    "turn it on in Settings on that computer")
+    if s["SAFE_TEST_MODE"] and not _show_phone(s["TEST_NUMBER"]):
+        raise HTTPException(status_code=400, detail="Test mode is on but there's no test number — add it in Settings")
+    jobs = [g for g in birthday_list(ws) if g["key"] in set(req.keys) and not g["wished"]]
+    if not jobs:
+        raise HTTPException(status_code=400, detail="Nothing to send — everyone ticked was already wished")
+    return start_birthday_run(ws, jobs, s)
+
+
+@app.post("/api/birthdays/sample")
+def send_birthday_sample(ws: Workspace = Depends(workspace_for)):
+    """A sample card + caption to the advisor's own test number — to see what customers get.
+    Works on any computer; never goes to a customer and is never recorded."""
+    s = settings(ws)
+    test = _show_phone(s["TEST_NUMBER"])
+    if not test:
+        raise HTTPException(status_code=400, detail="Add your test number in Settings first")
+    people = [{"name": "Ravi Kumar", "relation": "SELF", "dob": "1980-01-01", "age": 46}]
+    ws.sample_turn = getattr(ws, "sample_turn", -1) + 1           # each sample shows the next design
+    job = {"key": "sample", "mobile": re.sub(r"\D", "", test)[-10:], "days_ago": 0, "people": people, "sample": True,
+           "design": birthday_card.ROTATION[ws.sample_turn % len(birthday_card.ROTATION)],
+           "caption": birthday_card.caption(people, 0, s["ADVISOR_NAME"], s["ADVISOR_COMPANY"])}
+    return start_birthday_run(ws, [job], s)
+
+
+def start_birthday_run(ws: Workspace, jobs: list, s: dict):
+    if not try_begin(ws, "send", "birthday"):
+        raise HTTPException(status_code=409, detail="The daily check is running — try again in a minute."
+                            if ws.checking else "Something is already running — wait for it to finish")
+    path = os.path.join(ws.dir, "birthday_jobs.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(jobs, f, ensure_ascii=False)
+    env = ws.script_env(BIRTHDAY_JOBS=path, BOOK_DB=ws.book_db)
+    log_append(ws, f"▶ Sending {len(jobs)} birthday wish(es)…")
+
+    def worker():
+        run_sync(ws, "before sending")
+        ok = run_script(ws, BIRTHDAY_SCRIPT, env)
+        left = [g for g in birthday_list(ws) if g["key"] in {j["key"] for j in jobs} and not g["wished"]]
+        sent = len(jobs) - len(left)
+        if ws.stop_requested:
+            finish(ws, "stopped", f"Birthday wishes stopped — {sent} sent.")
+        elif ok:
+            msg = (f"Sample card sent to {_show_phone(s['TEST_NUMBER'])} — check your phone."
+                   if jobs[0].get("sample") else
+                   f"Birthday wishes sent: {sent} of {len(jobs)}." if not s["SAFE_TEST_MODE"]
+                   else f"Test birthday wishes sent to {_show_phone(s['TEST_NUMBER'])} (nothing recorded as wished).")
+            log_append(ws, "🎂 " + msg, "ok")
+            finish(ws, "birthday_done", msg)
+        else:
+            msg = f"Birthday wishes failed: {ws.last_error}" if ws.last_error else "Birthday wishes failed — see the log."
+            log_append(ws, "❌ " + msg, "err")
+            finish(ws, "failed", msg)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"status": "started", "count": len(jobs)}
+
+
+# ── Unlink WhatsApp: log this computer out and forget the session ───────────
+def unlink_whatsapp(ws: Workspace) -> dict:
     """
-    Live stream for the dashboard (Server-Sent Events):
-      event: log    — one log line (with id, so a reconnect resumes after the last one)
-      event: status — the full _status() whenever anything changes
-    A fresh page gets the whole recent log, so a refresh never loses it, and any
-    number of tabs see the same thing.
+    Log the automation's WhatsApp out properly (WhatsApp's own Log out, so it also
+    leaves the phone's Linked devices list), then delete the saved session so
+    nothing of it stays on this computer. If WhatsApp's menu can't be used, the
+    session is still deleted and the reply says to remove it on the phone too.
+    """
+    port, profile = ws.port("whatsapp"), ws.profile("whatsapp")
+    logged_out = False
+    try:
+        if not chrome.is_running("whatsapp", port):
+            chrome.launch("whatsapp", port, profile)
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            b = p.chromium.connect_over_cdp(chrome.cdp_url("whatsapp", port))
+            ctx = b.contexts[0] if b.contexts else b.new_context()
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.goto(sites.WHATSAPP_URL, wait_until="domcontentloaded", timeout=60_000)
+            page.locator(f"{sites.WA_CHAT_LIST}, {sites.WA_QR}").first.wait_for(timeout=60_000)
+            if page.locator(sites.WA_QR).count():
+                logged_out = True                      # already not linked
+            else:
+                page.evaluate(sites.WHATSAPP_DISMISS_POPUP_JS)
+                for sel in sites.WA_MENU_BUTTONS:
+                    btn = page.locator(sel).first
+                    if not btn.count():
+                        continue
+                    btn.click(timeout=5000)
+                    item = page.get_by_text(sites.WA_LOGOUT_TEXT, exact=True).filter(visible=True).first
+                    try:
+                        item.wait_for(timeout=4000)
+                    except Exception:
+                        page.keyboard.press("Escape")
+                        continue
+                    item.click(timeout=5000)
+                    # WhatsApp asks "Log out?" — its confirm button says Log out too
+                    page.get_by_role("button", name=sites.WA_LOGOUT_TEXT).filter(visible=True).last.click(timeout=8000)
+                    page.locator(sites.WA_QR).first.wait_for(timeout=30_000)   # back to the QR = logged out
+                    logged_out = True
+                    break
+    except Exception as e:
+        log_append(ws, f"⚠  WhatsApp's own Log out didn't work ({str(e).splitlines()[0][:120]}) — removing the session here anyway", "warn")
+    finally:
+        chrome.stop("whatsapp", port)
+    # only ever delete the app's own session folder (never a folder pointed to for testing)
+    inside_app = os.path.realpath(profile).startswith(os.path.realpath(ws.dir) + os.sep)
+    if inside_app:
+        shutil.rmtree(profile, ignore_errors=True)
+    ws.connections["whatsapp"] = {"state": "unknown", "checked_at": ""}   # shows as "not set up"
+    tmp = ws.connections_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(ws.connections, f)
+    safe_replace(tmp, ws.connections_path)
+    ws._caches.pop("screens", None)
+    if logged_out:
+        msg = "WhatsApp is unlinked — logged out and removed from this computer. Use Link WhatsApp to link again."
+    else:
+        msg = ("WhatsApp is removed from this computer. To be sure, also remove it on the phone: "
+               "WhatsApp → ⋮ → Linked devices → tap this computer → Log out.")
+    log_append(ws, ("✅ " if logged_out else "⚠  ") + msg, "ok" if logged_out else "warn")
+    return {"status": "ok", "logged_out": logged_out, "message": msg}
+
+
+@app.post("/api/screen/whatsapp/unlink")
+async def screen_unlink_whatsapp(ws: Workspace = Depends(workspace_for)):
+    if ws.running or ws.checking:
+        raise HTTPException(status_code=409, detail="A run or check is using WhatsApp — wait until it finishes")
+    with ws.start_lock:              # nothing may start while unlinking
+        ws.checking = True
+    try:
+        return await asyncio.to_thread(unlink_whatsapp, ws)
+    finally:
+        ws.checking = False
+
+
+# ── Live stream for one advisor's dashboard ──────────────────────────────────
+@app.get("/api/events")
+async def stream_events(request: Request, ws: Workspace = Depends(workspace_for)):
+    """
+    Server-Sent Events: 'log' (one line, with id so a reconnect resumes after it)
+    and 'status' (this advisor's full status whenever anything changes).
     """
     last = request.headers.get("last-event-id", "")
     after = int(last) if last.isdigit() else 0
@@ -769,12 +2111,12 @@ async def stream_events(request: Request):
         nonlocal after
         sent_status, idle_ticks = None, 0
         while not await request.is_disconnected():
-            status = json.dumps(_status(), sort_keys=True)
-            if status != sent_status:
-                sent_status = status
-                yield f"event: status\ndata: {status}\n\n"
-            with state.lock:
-                new = [l for l in state.logs if l["id"] > after]
+            st = json.dumps(await asyncio.to_thread(status, ws), sort_keys=True)   # off the server's main loop
+            if st != sent_status:
+                sent_status = st
+                yield f"event: status\ndata: {st}\n\n"
+            with ws.lock:
+                new = [l for l in ws.logs if l["id"] > after]
             for line in new:
                 after = line["id"]
                 yield f"id: {line['id']}\nevent: log\ndata: {json.dumps(line)}\n\n"
@@ -786,12 +2128,15 @@ async def stream_events(request: Request):
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
-# The built dashboard is served from here too, so one server runs everything
-# (http://localhost:8000). Mounted last so it never shadows an /api route.
+
+# The built dashboard is served from here too (one address for everything).
+# Mounted last so it never shadows an /api route.
 if os.path.isdir(DASHBOARD_DIR):
     app.mount("/", StaticFiles(directory=DASHBOARD_DIR, html=True), name="dashboard")
 
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    # HOST=0.0.0.0 inside Docker (the reverse proxy in front provides HTTPS)
+    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")),
+                server_header=False)   # don't announce the server software
