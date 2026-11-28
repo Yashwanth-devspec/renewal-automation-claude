@@ -1205,16 +1205,18 @@ def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = D
     if not rows:
         raise HTTPException(status_code=404, detail="No renewals data found")
 
-    selected_set = set(req.policy_nos)
-    matched_rows = [r for r in rows if r.get("policy_no") in selected_set]
+    selected_set = {_clean_str(p) for p in req.policy_nos}
+    matched_rows = [r for r in rows if _clean_str(r.get("policy_no", "")) in selected_set]
     if not matched_rows:
         raise HTTPException(status_code=400, detail="No matching policies found for the selected IDs")
 
     cfg = settings(ws)
-    advisor_phone = cfg.get("ADVISOR_PHONE") or ""
+    advisor_phone = (cfg.get("ADVISOR_PHONE") or "").strip()
+    advisor_name = (cfg.get("ADVISOR_NAME") or "N. SHIVA").strip()
     html_content = generate_portfolio_html(
         rows=matched_rows,
-        account_title=req.title,
+        title=req.title.strip(),
+        advisor_name=advisor_name,
         advisor_phone=advisor_phone,
     )
     safe_title = re.sub(r'[^a-zA-Z0-9_\-]+', '_', req.title.strip()) or "Portfolio"
