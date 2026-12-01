@@ -369,7 +369,7 @@ def generate_portfolio_html(
                   </div>
                 </div>
                 <div class="flex items-center justify-between">
-                  <span class="text-slate-500">Sum Insured:</span>
+                  <span class="text-slate-500">Sum Assured:</span>
                   <span class="{sum_color}">₹{_fmt_currency(sum_ins)}</span>
                 </div>
                 <div class="flex items-center justify-between">
@@ -423,7 +423,7 @@ def generate_portfolio_html(
             </div>
           </div>
           <div class="text-left sm:text-right">
-            <div class="text-xs text-slate-500 font-medium">Individual Protection: <strong class="text-slate-900 font-bold">{member_cover_disp}</strong></div>
+            <div class="text-xs text-slate-500 font-medium">Member Sum Assured: <strong class="text-slate-900 font-bold">{member_cover_disp}</strong></div>
             <div class="text-lg font-black text-slate-900">₹{_fmt_currency(member_premium)} <span class="text-xs font-normal text-slate-500">per year</span></div>
           </div>
         </div>
@@ -559,7 +559,7 @@ def generate_portfolio_html(
       <!-- 4 Key Metrics Cards -->
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4 mt-8">
         <div class="glass-card rounded-2xl p-5 border-cyan-400/20 bg-cyan-500/[0.03]">
-          <div class="text-xs font-medium text-slate-400">Total Protection Cover</div>
+          <div class="text-xs font-medium text-slate-400">Total Sum Assured</div>
           <div class="text-2xl sm:text-3xl font-black text-white mt-1">{cover_display}</div>
           <div class="text-[11px] text-cyan-400 mt-1.5 flex items-center gap-1 font-medium">
             <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
@@ -570,7 +570,7 @@ def generate_portfolio_html(
         <div class="glass-card rounded-2xl p-5 border-amber-400/25 bg-amber-500/[0.05]">
           <div class="text-xs font-medium text-amber-300/90">Total Premium Due</div>
           <div class="text-2xl sm:text-3xl font-black text-amber-400 mt-1">₹{_fmt_currency(total_premium)}</div>
-          <div class="text-[11px] text-slate-400 mt-1.5">Includes 18% GST · All {num_policies} Policies</div>
+          <div class="text-[11px] text-slate-400 mt-1.5">Annual Renewal Payable · All {num_policies} {'Policy' if num_policies == 1 else 'Policies'}</div>
         </div>
 
         <div class="glass-card rounded-2xl p-5">
@@ -601,7 +601,7 @@ def generate_portfolio_html(
           <div>
             <h4 class="font-bold text-sm text-white">How Renewal Confirmation Works</h4>
             <p class="text-xs text-blue-200 mt-0.5 leading-relaxed">
-              All active policies in this statement are consolidated below. Tap <strong>Confirm Renewal on WhatsApp</strong> or call N. Shiva to complete payment smoothly, retain all cumulative bonuses, and receive instant 80D tax receipts.
+              All active policies in this statement are consolidated below. Tap <strong>Confirm Renewal on WhatsApp</strong> or call {html.escape(advisor_name)} to complete payment smoothly, retain all cumulative bonuses, and receive instant 80D tax receipts.
             </p>
           </div>
         </div>
@@ -645,7 +645,7 @@ def generate_portfolio_html(
               <th class="py-3.5 px-4">Insured Member</th>
               <th class="py-3.5 px-4">Plan Name</th>
               <th class="py-3.5 px-4">Policy Number</th>
-              <th class="py-3.5 px-4 text-right">Sum Insured</th>
+              <th class="py-3.5 px-4 text-right">Sum Assured</th>
               <th class="py-3.5 px-4 text-center">Due Date</th>
               <th class="py-3.5 px-4 text-right text-amber-300">Annual Premium</th>
               <th class="py-3.5 px-4 text-center">Status</th>
@@ -655,7 +655,7 @@ def generate_portfolio_html(
           <tfoot>
             <tr class="bg-slate-900 text-white font-bold text-xs">
               <td colspan="4" class="py-4 px-4 uppercase tracking-wider text-slate-300">
-                Consolidated Total — {num_policies} Policies, {num_members} Family {'Member' if num_members == 1 else 'Members'}
+                Consolidated Total — {num_policies} {'Policy' if num_policies == 1 else 'Policies'}, {num_members} Family {'Member' if num_members == 1 else 'Members'}
               </td>
               <td class="py-4 px-4 text-right font-black text-white text-sm">₹{_fmt_currency(total_cover)}</td>
               <td class="py-4 px-4 text-center text-slate-400">{due_date_str}</td>
@@ -901,6 +901,41 @@ def render_portfolio_pdf(html_content: str) -> bytes:
             browser.close()
 
 
+def _inject_xlsx_cached_values(xlsx_bytes: bytes, sheet_cached: Dict[str, Dict[str, int]]) -> bytes:
+    """
+    Populate cached <v> numeric results alongside <f> formulas so macOS QuickLook,
+    Apple Numbers, and WhatsApp document previews render totals instead of 0.
+    """
+    import io
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    ET.register_namespace("", ns)
+    ET.register_namespace("r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships")
+    ET.register_namespace("mc", "http://schemas.openxmlformats.org/markup-compatibility/2006")
+    ET.register_namespace("x14ac", "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac")
+
+    in_buf = io.BytesIO(xlsx_bytes)
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(in_buf, "r") as zin, zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            raw = zin.read(info.filename)
+            if info.filename in sheet_cached:
+                cell_vals = sheet_cached[info.filename]
+                root = ET.fromstring(raw)
+                for c in root.findall(f".//{{{ns}}}c"):
+                    ref = c.attrib.get("r", "")
+                    if ref in cell_vals:
+                        v = c.find(f"{{{ns}}}v")
+                        if v is None:
+                            v = ET.SubElement(c, f"{{{ns}}}v")
+                        v.text = str(cell_vals[ref])
+                raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+            zout.writestr(info, raw)
+    return out_buf.getvalue()
+
+
 def generate_portfolio_excel(
     rows: List[Dict[str, Any]],
     title: str,
@@ -909,8 +944,8 @@ def generate_portfolio_excel(
 ) -> bytes:
     """
     Generate a clean, formatted Excel workbook (.xlsx) for family/group breakdowns:
-      - Sheet 1 ('Policy Breakdown'): policy-by-policy statement with numeric cover/premium,
-        exact text policy numbers (no scientific notation), auto-fitted widths, filters, and =SUM totals.
+      - Sheet 1 ('Policy Breakdown'): policy-by-policy statement with numeric Indian Rupee
+        (₹#,##,##0) Sum Assured / premium, exact text policy numbers, filters, and =SUM totals.
       - Sheet 2 ('Member Summary'): consolidated per-member totals using the same (mobile, name) grouping.
     """
     import io
@@ -918,6 +953,7 @@ def generate_portfolio_excel(
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
+    INDIAN_RUPEE_FMT = '[$-en-IN]"₹"#,##,##0'
     digits = re.sub(r"\D", "", str(advisor_phone))
     ten = digits[-10:] if len(digits) >= 10 else "9876543210"
     formatted_title = _format_title(title)
@@ -957,7 +993,7 @@ def generate_portfolio_excel(
 
         ws["A3"] = (
             f"Policies: {len(rows)}   |   Members: {len(grouped_members)}   |   "
-            f"Total Cover: ₹{_fmt_currency(total_cover)}   |   Total Annual Premium: ₹{_fmt_currency(total_premium)}"
+            f"Total Sum Assured: ₹{_fmt_currency(total_cover)}   |   Total Annual Premium: ₹{_fmt_currency(total_premium)}"
         )
         ws["A3"].font = Font(name="Calibri", size=10, bold=True, color="1E3A8A")
         ws["A3"].fill = summary_fill
@@ -973,7 +1009,7 @@ def generate_portfolio_excel(
 
     headers1 = [
         "S.No", "Insured Member", "Mobile", "DOB", "Plan / Product",
-        "Cover Category", "Policy Number", "Sum Insured (₹)", "Annual Premium (₹)", "Renewal Due Date",
+        "Cover Category", "Policy Number", "Sum Assured (₹)", "Annual Premium (₹)", "Renewal Due Date",
     ]
     ws1.row_dimensions[5].height = 24
     for col_idx, h in enumerate(headers1, 1):
@@ -1009,7 +1045,7 @@ def generate_portfolio_excel(
                     c.number_format = "@"
                     c.alignment = Alignment(horizontal="center", vertical="center")
                 elif col_idx in (8, 9):
-                    c.number_format = '"₹"#,##0'
+                    c.number_format = INDIAN_RUPEE_FMT
                     c.alignment = Alignment(horizontal="right", vertical="center")
                 elif col_idx in (1, 4, 10):
                     c.alignment = Alignment(horizontal="center", vertical="center")
@@ -1024,18 +1060,18 @@ def generate_portfolio_excel(
         c.fill = total_fill
         c.border = total_border
         c.font = Font(name="Calibri", size=10, bold=True, color="0F172A")
-    ws1.cell(row=row_num, column=2, value=f"Total ({s_no} Policies)")
+    ws1.cell(row=row_num, column=2, value=f"Total ({s_no} {'Policy' if s_no == 1 else 'Policies'})")
     sum_c = ws1.cell(row=row_num, column=8, value=f"=SUM(H6:H{last_data})" if last_data >= 6 else 0)
-    sum_c.number_format = '"₹"#,##0'
+    sum_c.number_format = INDIAN_RUPEE_FMT
     sum_c.alignment = Alignment(horizontal="right", vertical="center")
     prem_c = ws1.cell(row=row_num, column=9, value=f"=SUM(I6:I{last_data})" if last_data >= 6 else 0)
-    prem_c.number_format = '"₹"#,##0'
+    prem_c.number_format = INDIAN_RUPEE_FMT
     prem_c.alignment = Alignment(horizontal="right", vertical="center")
 
     ws1.freeze_panes = "A6"
     ws1.auto_filter.ref = f"A5:J{last_data}" if last_data >= 6 else "A5:J5"
 
-    widths1 = [6, 26, 15, 13, 32, 22, 22, 17, 19, 16]
+    widths1 = [6, 26, 15, 13, 32, 22, 22, 19, 20, 16]
     for idx, w in enumerate(widths1, 1):
         ws1.column_dimensions[get_column_letter(idx)].width = w
 
@@ -1044,7 +1080,7 @@ def generate_portfolio_excel(
     ws2.views.sheetView[0].showGridLines = True
     _style_banner(ws2, 6, "Member-Wise Consolidated Totals")
 
-    headers2 = ["S.No", "Insured Member", "Mobile", "Policies", "Total Sum Insured (₹)", "Total Annual Premium (₹)"]
+    headers2 = ["S.No", "Insured Member", "Mobile", "Policies", "Total Sum Assured (₹)", "Total Annual Premium (₹)"]
     ws2.row_dimensions[5].height = 24
     for col_idx, h in enumerate(headers2, 1):
         c = ws2.cell(row=5, column=col_idx, value=h)
@@ -1071,7 +1107,7 @@ def generate_portfolio_excel(
                 c.number_format = "@"
                 c.alignment = Alignment(horizontal="center", vertical="center")
             elif col_idx in (5, 6):
-                c.number_format = '"₹"#,##0'
+                c.number_format = INDIAN_RUPEE_FMT
                 c.alignment = Alignment(horizontal="right", vertical="center")
             elif col_idx in (1, 4):
                 c.alignment = Alignment(horizontal="center", vertical="center")
@@ -1086,21 +1122,28 @@ def generate_portfolio_excel(
         c.fill = total_fill
         c.border = total_border
         c.font = Font(name="Calibri", size=10, bold=True, color="0F172A")
-    ws2.cell(row=r2, column=2, value=f"Total ({len(grouped_members)} Members)")
+    m_cnt = len(grouped_members)
+    ws2.cell(row=r2, column=2, value=f"Total ({m_cnt} {'Member' if m_cnt == 1 else 'Members'})")
     c_pol = ws2.cell(row=r2, column=4, value=f"=SUM(D6:D{last2})" if last2 >= 6 else 0)
     c_pol.alignment = Alignment(horizontal="center", vertical="center")
     c_cov = ws2.cell(row=r2, column=5, value=f"=SUM(E6:E{last2})" if last2 >= 6 else 0)
-    c_cov.number_format = '"₹"#,##0'
+    c_cov.number_format = INDIAN_RUPEE_FMT
     c_cov.alignment = Alignment(horizontal="right", vertical="center")
     c_prm = ws2.cell(row=r2, column=6, value=f"=SUM(F6:F{last2})" if last2 >= 6 else 0)
-    c_prm.number_format = '"₹"#,##0'
+    c_prm.number_format = INDIAN_RUPEE_FMT
     c_prm.alignment = Alignment(horizontal="right", vertical="center")
 
     ws2.freeze_panes = "A6"
-    widths2 = [6, 28, 15, 11, 22, 23]
+    widths2 = [6, 28, 15, 11, 24, 24]
     for idx, w in enumerate(widths2, 1):
         ws2.column_dimensions[get_column_letter(idx)].width = w
 
     out = io.BytesIO()
     wb.save(out)
-    return out.getvalue()
+    return _inject_xlsx_cached_values(
+        out.getvalue(),
+        {
+            "xl/worksheets/sheet1.xml": {f"H{row_num}": total_cover, f"I{row_num}": total_premium},
+            "xl/worksheets/sheet2.xml": {f"D{r2}": s_no, f"E{r2}": total_cover, f"F{r2}": total_premium},
+        },
+    )
