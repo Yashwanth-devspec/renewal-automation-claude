@@ -165,9 +165,18 @@ class TestPortfolioAndMonthlyRenewals(unittest.TestCase):
         ws1 = wb["Policy Breakdown"]
         self.assertEqual(ws1["G6"].value, "9417162204085960")
         self.assertEqual(ws1["G7"].value, "8122112105049411")
+        self.assertEqual(ws1["H5"].value, "Sum Assured (₹)")
+        self.assertEqual(ws1["H6"].number_format, '[$-en-IN]"₹"#,##,##0')
         self.assertEqual(ws1["I8"].value, "=SUM(I6:I7)")
         ws2 = wb["Member Summary"]
         self.assertEqual(ws2["D6"].value, 2)  # Alipasha + Mr.Alipasha grouped into 1 row with 2 policies!
+        self.assertEqual(ws2["E5"].value, "Total Sum Assured (₹)")
+        wb_vals = openpyxl.load_workbook(io.BytesIO(resp_xlsx.body), data_only=True)
+        self.assertEqual(wb_vals["Policy Breakdown"]["H8"].value, 1500000)
+        self.assertEqual(wb_vals["Policy Breakdown"]["I8"].value, 8813)
+        self.assertEqual(wb_vals["Member Summary"]["D7"].value, 2)
+        self.assertEqual(wb_vals["Member Summary"]["E7"].value, 1500000)
+        self.assertEqual(wb_vals["Member Summary"]["F7"].value, 8813)
 
     def test_export_monthly_csv(self):
         ws = self._seed_workspace("export_month_test")

@@ -69,6 +69,9 @@ class TestPortfolioGenerator(unittest.TestCase):
         self.assertIn("+91 9999999999", html)
         self.assertIn("+91 5551234567", html)
         self.assertIn("Personal Accident Cover", html)
+        self.assertIn("Sum Assured", html)
+        self.assertNotIn("18% GST", html)
+        self.assertNotIn("Sum Insured", html)
 
 if __name__ == "__main__":
     unittest.main()
