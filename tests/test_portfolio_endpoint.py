@@ -207,6 +207,90 @@ class TestPortfolioAndMonthlyRenewals(unittest.TestCase):
             main.set_policy_manual_status("9417162204085960", main.ManualStatusRequest(manual_status="bogus"), ws)
         self.assertEqual(ctx.exception.status_code, 400)
 
+    def test_addon_extraction_and_toggle_propagates_to_portfolio_csv_and_send(self):
+        self.assertEqual(customers.extract_addon_premium_from_text("Add-on Premium* 1,860\nTotal Renewal Premium 24,949"), "1860")
+        self.assertEqual(customers.extract_addon_premium_from_text("4,645Add-on Premium*\nTotal Renewal Premium 85,105"), "4645")
+
+        ws = self._seed_workspace("addon_toggle_test")
+        pno = "3023111906245873"
+        conn = customers.connect(ws.book_db)
+        with conn:
+            customers._upsert(
+                conn,
+                pno,
+                {
+                    "proposer_name": "B SIDRAMAPPA MADASIRAWAR",
+                    "product": "FAMILY HEALTH OPTIMA",
+                    "to_date": "2026-12-14",
+                    "premium": "85105",
+                    "addon_premium": "4645",
+                    "sum_insured": "1000000",
+                },
+                "scrape",
+                "9876543210",
+                "portal",
+            )
+        conn.close()
+
+        # Put the policy into renewals.csv as if scraped
+        with open(ws.csv, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=["name", "policy_no", "expiry_date", "mobile", "premium", "product_type", "notice_sent", "reminder_sent", "send_whatsapp"])
+            w.writeheader()
+            w.writerow({
+                "name": "B SIDRAMAPPA MADASIRAWAR",
+                "policy_no": pno,
+                "expiry_date": "14-12-2026",
+                "mobile": "9876543210",
+                "premium": "85,105",
+                "product_type": "FAMILY HEALTH OPTIMA",
+                "notice_sent": "",
+                "reminder_sent": "No",
+                "send_whatsapp": "Yes",
+            })
+
+        # Untick optional add-on -> 80,460 everywhere
+        res = main.set_policy_addon_toggle(pno, main.AddonToggleRequest(exclude_addon=True), ws)
+        self.assertEqual(res["premium"], "80,460")
+        self.assertEqual(res["total_premium"], "85,105")
+        self.assertEqual(res["addon_premium"], "4,645")
+        self.assertTrue(res["exclude_addon"])
+
+        dec = main.get_monthly_renewals("2026-12", ws)
+        row = next(r for r in dec["rows"] if r["policy_no"] == pno)
+        self.assertEqual(row["premium"], "80,460")
+        self.assertTrue(row["exclude_addon"])
+
+        html = main.generate_portfolio_endpoint(
+            main.GeneratePortfolioRequest(policy_nos=[pno], title="Test Family", format="html"),
+            ws,
+        ).body.decode("utf-8")
+        self.assertIn("80,460", html)
+        self.assertNotIn("85,105", html)
+
+        # Simulate a later Reminder scrape overwriting renewals.csv with portal total 85,105
+        with open(ws.csv, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=["name", "policy_no", "expiry_date", "mobile", "premium", "product_type", "notice_sent", "reminder_sent", "send_whatsapp"])
+            w.writeheader()
+            w.writerow({
+                "name": "B SIDRAMAPPA MADASIRAWAR",
+                "policy_no": pno,
+                "expiry_date": "14-12-2026",
+                "mobile": "9876543210",
+                "premium": "85,105",
+                "product_type": "FAMILY HEALTH OPTIMA",
+                "notice_sent": "",
+                "reminder_sent": "No",
+                "send_whatsapp": "Yes",
+            })
+        main.confirm_send(main.ConfirmSendRequest(excluded=[]), ws)
+        csv_rows = main.read_rows(ws)
+        self.assertEqual(csv_rows[0]["premium"], "80,460")
+
+        # Re-tick add-on -> back to 85,105
+        res2 = main.set_policy_addon_toggle(pno, main.AddonToggleRequest(exclude_addon=False), ws)
+        self.assertEqual(res2["premium"], "85,105")
+        self.assertFalse(res2["exclude_addon"])
+
 
 if __name__ == "__main__":
     unittest.main()

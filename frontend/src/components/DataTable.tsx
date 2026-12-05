@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { FileDown, FileSpreadsheet, Search, Printer, Users, X, Eye } from 'lucide-react'
-import { apiFetch, downloadCsv, downloadPdfs, downloadPrintBundle, generatePortfolio, openRenewalPdf, type PortfolioFormat } from '../utils/api'
+import { apiFetch, downloadCsv, downloadPdfs, downloadPrintBundle, generatePortfolio, openRenewalPdf, setPolicyAddonToggle, type PortfolioFormat } from '../utils/api'
 import { useBackend } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 import PortfolioModal from './PortfolioModal'
@@ -26,6 +26,7 @@ export default function DataTable() {
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [savingPno, setSavingPno] = useState('')
   const [showModal, setShowModal] = useState(false)
   const status = useBackend().status
   const csv = status?.csv
@@ -43,6 +44,27 @@ export default function DataTable() {
   const handleOpenPdf = async (policyNo: string) => {
     setError('')
     try { await openRenewalPdf(policyNo) } catch (e: any) { setError(e.message || 'Could not open renewal notice PDF') }
+  }
+
+  const toggleAddon = async (r: Row) => {
+    const nextExclude = !r.exclude_addon
+    setError('')
+    setSavingPno(r.policy_no)
+    const optimisticPrem = nextExclude ? (r.base_premium || r.premium) : (r.total_premium || r.premium)
+    setRows(prev => prev.map(row => row.policy_no === r.policy_no
+      ? { ...row, exclude_addon: nextExclude, premium: optimisticPrem }
+      : row))
+    try {
+      const res = await setPolicyAddonToggle(r.policy_no, nextExclude)
+      setRows(prev => prev.map(row => row.policy_no === r.policy_no
+        ? { ...row, ...res }
+        : row))
+    } catch (e: any) {
+      setRows(prev => prev.map(row => row.policy_no === r.policy_no ? r : row))
+      setError(e.message || 'Could not update add-on option')
+    } finally {
+      setSavingPno('')
+    }
   }
 
   const q = query.trim().toLowerCase()
@@ -206,7 +228,32 @@ export default function DataTable() {
                   <td className="nowrap">{r.expiry_date}</td>
                   {grace && <td className="nowrap">{r.grace_expiry || '—'}</td>}
                   <td className="nowrap">{r.mobile || <span style={{ color: '#f59e0b' }}>missing</span>}</td>
-                  <td className="nowrap">{r.premium ? `₹${r.premium}` : '—'}</td>
+                  <td className="nowrap" onClick={r.addon_premium ? e => e.stopPropagation() : undefined}>
+                    <div style={{ fontWeight: r.exclude_addon ? 700 : 500, color: r.exclude_addon ? '#fbbf24' : undefined }}>
+                      {r.premium ? `₹${r.premium}` : '—'}
+                    </div>
+                    {r.addon_premium && (
+                      <label
+                        title={r.exclude_addon
+                          ? `Add-on (₹${r.addon_premium}) excluded — tick to include (₹${r.total_premium})`
+                          : `Includes ₹${r.addon_premium} Add-on — untick if customer skips add-on (₹${r.base_premium})`}
+                        style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 2,
+                          fontSize: '0.72rem', color: r.exclude_addon ? '#fbbf24' : 'var(--text-muted)',
+                          cursor: 'pointer', userSelect: 'none',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={!r.exclude_addon}
+                          disabled={savingPno === r.policy_no}
+                          onChange={() => toggleAddon(r)}
+                          style={{ cursor: 'pointer', accentColor: '#23a559', width: 13, height: 13 }}
+                        />
+                        {r.exclude_addon ? `No add-on (was ₹${r.total_premium})` : `Add-on ₹${r.addon_premium}`}
+                      </label>
+                    )}
+                  </td>
                   <td style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{r.product_type}</td>
                   {hasDob && <td className="nowrap">{r.dob || '—'}</td>}
                   <td className="nowrap" onClick={e => e.stopPropagation()}>

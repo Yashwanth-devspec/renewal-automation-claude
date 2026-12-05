@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS policies (
     dob                TEXT DEFAULT '',   -- DD/MM/YYYY, policyholder (adult 1)
     pdf_path           TEXT DEFAULT '',
     manual_status      TEXT DEFAULT '',   -- '' | 'pending' | 'renewed' | 'not_renewed'
+    addon_premium      TEXT DEFAULT '',   -- optional add-on portion extracted from renewal notice PDF
+    exclude_addon      TEXT DEFAULT '',   -- '' | '0' (default: include) | '1' (unticked: base premium only)
     sources            TEXT DEFAULT '',   -- scrape, report
     first_seen         TEXT DEFAULT '',
     updated_at         TEXT DEFAULT ''
@@ -81,7 +83,7 @@ CREATE TABLE IF NOT EXISTS endorsements (
 );
 """
 
-FIELDS = ("previous_policy_no", "product", "proposer_name", "category", "premium", "sum_insured", "issue_date",
+FIELDS = ("previous_policy_no", "product", "proposer_name", "category", "premium", "addon_premium", "sum_insured", "issue_date",
           "from_date", "to_date", "grace_expiry", "payment_term", "payment_mode", "claims_paid", "dob", "pdf_path")
 MOBILE_RANK = {"": 0, "renewal": 1, "manual": 2, "portal": 3}   # which source of a mobile number wins
 EMPTY = {"", "nan", "none", "null", "na", "n/a", "-", "nat"}
@@ -94,8 +96,9 @@ def connect(path: str) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(policies)")}
-    if "manual_status" not in cols:
-        conn.execute("ALTER TABLE policies ADD COLUMN manual_status TEXT DEFAULT ''")
+    for col_def in ("manual_status TEXT DEFAULT ''", "addon_premium TEXT DEFAULT ''", "exclude_addon TEXT DEFAULT ''"):
+        if col_def.split()[0] not in cols:
+            conn.execute(f"ALTER TABLE policies ADD COLUMN {col_def}")
     return conn
 
 
@@ -240,6 +243,7 @@ def ingest_scrape(conn, csv_path: str) -> dict:
                 "proposer_name": re.sub(r"[\s\-–,.]+$", "", clean(r.get("name"))),
                 "product": clean(r.get("product_type")),
                 "premium": amount(r.get("premium")),
+                "addon_premium": amount(r.get("addon_premium")),
                 "sum_insured": amount(r.get("sum_insured")),
                 "to_date": iso_date(r.get("expiry_date")),
                 "grace_expiry": iso_date(r.get("grace_expiry")),
@@ -357,6 +361,66 @@ def set_manual_status(conn, policy_no: str, manual_status: str) -> bool:
             (val, datetime.now().isoformat(timespec="seconds"), policy_no),
         )
     return cur.rowcount == 1
+
+
+def effective_premium(total_premium, addon_premium, exclude_addon) -> str:
+    """Return payable premium string (total minus add-on when unticked, else total)."""
+    tot_s = amount(total_premium)
+    add_s = amount(addon_premium)
+    if not tot_s:
+        return ""
+    tot = int(tot_s)
+    add = int(add_s) if add_s else 0
+    excluded = clean(exclude_addon).lower() in ("1", "true", "yes")
+    if excluded and 0 < add < tot:
+        return str(tot - add)
+    return str(tot)
+
+
+def set_exclude_addon(conn, policy_no: str, exclude_addon: bool) -> bool:
+    """Toggle optional add-on exclusion ('1' = without add-on, '0' = with add-on)."""
+    val = "1" if exclude_addon else "0"
+    with conn:
+        cur = conn.execute(
+            "UPDATE policies SET exclude_addon=?, updated_at=? WHERE policy_no=?",
+            (val, datetime.now().isoformat(timespec="seconds"), policy_no),
+        )
+    return cur.rowcount == 1
+
+
+_ADDON_PATTERNS = (
+    re.compile(r"Add-?on\s*Premium\*?\s*[:\-]?\s*([0-9,]+(?:\.[0-9]{1,2})?)", re.IGNORECASE),
+    re.compile(r"([0-9,]+(?:\.[0-9]{1,2})?)\s*Add-?on\s*Premium", re.IGNORECASE),
+)
+
+
+def extract_addon_premium_from_text(text: str) -> str:
+    """Extract optional Add-on Premium (digits string, e.g. '4645') from renewal notice text, or ''."""
+    for rx in _ADDON_PATTERNS:
+        m = rx.search(text or "")
+        if m:
+            raw = m.group(1).replace(",", "").strip()
+            try:
+                f = float(raw)
+                val = int(f + 0.5) if f >= 0 else int(f - 0.5)
+                if val > 0:
+                    return str(val)
+            except ValueError:
+                pass
+    return ""
+
+
+def extract_addon_premium(pdf_path: str) -> str:
+    """Extract optional Add-on Premium from a saved Star Health renewal notice PDF, or ''."""
+    if not pdf_path or not os.path.exists(pdf_path):
+        return ""
+    try:
+        import pypdf
+        reader = pypdf.PdfReader(pdf_path)
+        text = "\n".join([p.extract_text() or "" for p in reader.pages])
+        return extract_addon_premium_from_text(text)
+    except Exception:
+        return ""
 
 
 # ── reading ──────────────────────────────────────────────────────────────────

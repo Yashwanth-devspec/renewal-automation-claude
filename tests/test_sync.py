@@ -212,6 +212,33 @@ class TwoComputers(unittest.TestCase):
         self.mac.sync()
         self.assertEqual(self.mac.policy(PNO)[0]["manual_status"], "pending")
 
+    def test_addon_premium_and_exclude_addon_sync_across_computers(self):
+        self.dad.scrape([{"name": "SIDRAMAPPA", "policy_no": PNO, "mobile": "9876543210", "expiry_date": "14-12-2026",
+                          "premium": "85,105"}])
+        conn = book.connect(self.dad.db)
+        with conn:
+            conn.execute("UPDATE policies SET addon_premium='4645', updated_at='2099-01-01T00:00:01' WHERE policy_no=?", (PNO,))
+        self.assertTrue(book.set_exclude_addon(conn, PNO, True))
+        with conn:
+            conn.execute("UPDATE policies SET updated_at='2099-01-01T00:00:02' WHERE policy_no=?", (PNO,))
+        conn.close()
+        self.dad.sync()
+        self.mac.sync()
+        row = self.mac.policy(PNO)[0]
+        self.assertEqual(row["addon_premium"], "4645")
+        self.assertEqual(row["exclude_addon"], "1")
+        self.assertEqual(book.effective_premium(row["premium"], row["addon_premium"], row["exclude_addon"]), "80460")
+
+        # Re-tick on Mac -> syncs back to Dad
+        conn = book.connect(self.mac.db)
+        self.assertTrue(book.set_exclude_addon(conn, PNO, False))
+        with conn:
+            conn.execute("UPDATE policies SET updated_at='2099-01-01T00:00:03' WHERE policy_no=?", (PNO,))
+        conn.close()
+        self.mac.sync()
+        self.dad.sync()
+        self.assertEqual(self.dad.policy(PNO)[0]["exclude_addon"], "0")
+
 
 if __name__ == "__main__":
     unittest.main()

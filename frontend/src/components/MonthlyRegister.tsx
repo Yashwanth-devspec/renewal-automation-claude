@@ -3,7 +3,7 @@ import { motion } from 'framer-motion'
 import { FileDown, FileSpreadsheet, Search, Printer, Users, X, Calendar, Eye, Check, XCircle } from 'lucide-react'
 import {
   apiFetch, downloadCsv, downloadPdfs, downloadPrintBundle,
-  generatePortfolio, openRenewalPdf, setPolicyManualStatus,
+  generatePortfolio, openRenewalPdf, setPolicyManualStatus, setPolicyAddonToggle,
   type PortfolioFormat, type ManualStatus,
 } from '../utils/api'
 import { useBackend } from '../utils/backendState'
@@ -123,6 +123,27 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
     } catch (e: any) {
       setRows(prev => prev.map(row => row.policy_no === r.policy_no ? { ...row, manual_status: r.manual_status } : row))
       setError(e.message || 'Could not save status')
+    } finally {
+      setSavingPno('')
+    }
+  }
+
+  const toggleAddon = async (r: Row) => {
+    const nextExclude = !r.exclude_addon
+    setError('')
+    setSavingPno(r.policy_no)
+    const optimisticPrem = nextExclude ? (r.base_premium || r.premium) : (r.total_premium || r.premium)
+    setRows(prev => prev.map(row => row.policy_no === r.policy_no
+      ? { ...row, exclude_addon: nextExclude, premium: optimisticPrem }
+      : row))
+    try {
+      const res = await setPolicyAddonToggle(r.policy_no, nextExclude)
+      setRows(prev => prev.map(row => row.policy_no === r.policy_no
+        ? { ...row, ...res }
+        : row))
+    } catch (e: any) {
+      setRows(prev => prev.map(row => row.policy_no === r.policy_no ? r : row))
+      setError(e.message || 'Could not update add-on option')
     } finally {
       setSavingPno('')
     }
@@ -353,7 +374,32 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
                   <td className="nowrap">{r.expiry_date}</td>
                   {grace && <td className="nowrap">{r.grace_expiry || '—'}</td>}
                   <td className="nowrap">{r.mobile || <span style={{ color: '#f59e0b' }}>missing</span>}</td>
-                  <td className="nowrap">{r.premium ? `₹${r.premium}` : '—'}</td>
+                  <td className="nowrap" onClick={r.addon_premium ? e => e.stopPropagation() : undefined}>
+                    <div style={{ fontWeight: r.exclude_addon ? 700 : 500, color: r.exclude_addon ? '#fbbf24' : undefined }}>
+                      {r.premium ? `₹${r.premium}` : '—'}
+                    </div>
+                    {r.addon_premium && (
+                      <label
+                        title={r.exclude_addon
+                          ? `Add-on (₹${r.addon_premium}) excluded — tick to include (₹${r.total_premium})`
+                          : `Includes ₹${r.addon_premium} Add-on — untick if customer skips add-on (₹${r.base_premium})`}
+                        style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 2,
+                          fontSize: '0.72rem', color: r.exclude_addon ? '#fbbf24' : 'var(--text-muted)',
+                          cursor: 'pointer', userSelect: 'none',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={!r.exclude_addon}
+                          disabled={savingPno === r.policy_no}
+                          onChange={() => toggleAddon(r)}
+                          style={{ cursor: 'pointer', accentColor: '#23a559', width: 13, height: 13 }}
+                        />
+                        {r.exclude_addon ? `No add-on (was ₹${r.total_premium})` : `Add-on ₹${r.addon_premium}`}
+                      </label>
+                    )}
+                  </td>
                   <td style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{r.product_type}</td>
                   {hasDob && <td className="nowrap">{r.dob || '—'}</td>}
                   <td className="nowrap" onClick={e => e.stopPropagation()}>

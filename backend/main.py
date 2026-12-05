@@ -998,8 +998,11 @@ def get_stats(ws: Workspace = Depends(workspace_for)):
 @app.get("/api/csv")
 def get_csv(ws: Workspace = Depends(workspace_for)):
     rows = read_rows(ws)
+    addon_map = _policy_addon_lookup(ws, [r.get("policy_no", "") for r in rows])
     for r in rows:
-        r["has_pdf"] = bool(_resolve_policy_pdf(ws, r.get("policy_no", ""), r.get("pdf_path", "")))
+        pno = _clean_str(r.get("policy_no", ""))
+        r["has_pdf"] = bool(_resolve_policy_pdf(ws, pno, r.get("pdf_path", "")))
+        _apply_effective_addon(r, addon_map.get(pno))
     return {"rows": rows}
 
 
@@ -1081,14 +1084,17 @@ def get_pending_renewals(ws: Workspace = Depends(workspace_for)):
     if LAPTOP_MODE and not ws.running:
         run_sync(ws)            # show what the other computer sent a moment ago, too
     rows = read_rows(ws)
+    addon_map = _policy_addon_lookup(ws, [r.get("policy_no", "") for r in rows])
     mode = "reminder" if any((r.get("reminder_sent") or "").strip().lower() == "no" for r in rows) else "notice"
     flag = "reminder_sent" if mode == "reminder" else "notice_sent"
     customers = []
     for r in rows:
         if (r.get(flag) or "").strip().lower() != "no":
             continue
-        note, ticked = pending_note(ws, r, mode)
-        customers.append({**r, "note": note, "preselected": ticked})
+        item = dict(r)
+        _apply_effective_addon(item, addon_map.get(_clean_str(r.get("policy_no", ""))))
+        note, ticked = pending_note(ws, item, mode)
+        customers.append({**item, "note": note, "preselected": ticked})
     for c, extra in zip(customers, missing_family_policies(ws, customers, rows, mode)):
         if extra:
             c["note"] = " · ".join(x for x in (c["note"], extra) if x)
@@ -1201,9 +1207,74 @@ def _resolve_policy_pdf(ws: Workspace, policy_no: str, stored_path: str = "") ->
     return ""
 
 
+def _policy_addon_lookup(ws: Workspace, policy_nos: list) -> dict:
+    """Return {policy_no: {premium, addon_premium, exclude_addon}} from customers.db,
+    backfilling addon_premium from any saved renewal PDF on disk when missing."""
+    clean_nos = list(dict.fromkeys(_clean_str(p) for p in policy_nos if _clean_str(p)))
+    if not clean_nos or not os.path.exists(ws.book_db):
+        return {}
+    out = {}
+    conn = book_conn(ws)
+    try:
+        placeholders = ",".join("?" for _ in clean_nos)
+        rows = conn.execute(
+            f"""SELECT policy_no, premium, addon_premium, exclude_addon, pdf_path
+                FROM policies WHERE policy_no IN ({placeholders})""",
+            clean_nos,
+        ).fetchall()
+        updates = []
+        for r in rows:
+            pno = _clean_str(r["policy_no"])
+            addon = r["addon_premium"] or ""
+            if not addon:
+                resolved = _resolve_policy_pdf(ws, pno, r["pdf_path"])
+                if resolved:
+                    addon = customers.extract_addon_premium(resolved)
+                    if addon:
+                        updates.append((addon, datetime.now().isoformat(timespec="seconds"), pno))
+            out[pno] = {
+                "premium": r["premium"] or "",
+                "addon_premium": addon,
+                "exclude_addon": r["exclude_addon"] or "",
+            }
+        if updates:
+            with conn:
+                conn.executemany("UPDATE policies SET addon_premium=?, updated_at=? WHERE policy_no=?", updates)
+    finally:
+        conn.close()
+    return out
+
+
+def _apply_effective_addon(item: dict, db_info: dict = None) -> None:
+    """Populate addon_premium, base_premium, total_premium, exclude_addon and effective premium on item."""
+    info = db_info or {}
+    total_raw = info.get("premium") or item.get("total_premium") or item.get("premium") or ""
+    addon_raw = info.get("addon_premium") or item.get("addon_premium") or ""
+    excl_raw = info.get("exclude_addon") if "exclude_addon" in info else item.get("exclude_addon", "")
+    tot_s = customers.amount(total_raw)
+    add_s = customers.amount(addon_raw)
+    tot = int(tot_s) if tot_s else 0
+    add = int(add_s) if add_s else 0
+    excluded = str(excl_raw or "").strip().lower() in ("1", "true", "yes")
+    eff_s = customers.effective_premium(tot, add, "1" if excluded else "0")
+
+    item["total_premium"] = _indian(tot) if tot > 0 else (item.get("premium") or "")
+    if 0 < add < tot:
+        item["addon_premium"] = _indian(add)
+        item["base_premium"] = _indian(tot - add)
+        item["exclude_addon"] = excluded
+        item["premium"] = _indian(eff_s) if eff_s else item["total_premium"]
+    else:
+        item["addon_premium"] = ""
+        item["base_premium"] = item["total_premium"]
+        item["exclude_addon"] = False
+        if eff_s:
+            item["premium"] = _indian(eff_s)
+
+
 def _monthly_rows(ws: Workspace, month: str, include_paths: bool = False) -> list:
     """Return all saved policies in customers.db expiring in `month` (YYYY-MM),
-    enriched with sent_history status and PDF availability."""
+    enriched with sent_history status, add-on metadata, and PDF availability."""
     if not re.fullmatch(r"\d{4}-\d{2}", month or ""):
         raise HTTPException(status_code=400, detail="Month must be YYYY-MM")
     if not os.path.exists(ws.book_db):
@@ -1212,12 +1283,29 @@ def _monthly_rows(ws: Workspace, month: str, include_paths: bool = False) -> lis
     try:
         db_rows = conn.execute(
             """SELECT policy_no, proposer_name, product, to_date, grace_expiry, mobile,
-                      premium, sum_insured, dob, pdf_path, renewed_by, manual_status, first_seen, updated_at
+                      premium, addon_premium, exclude_addon, sum_insured, dob, pdf_path,
+                      renewed_by, manual_status, first_seen, updated_at
                FROM policies
                WHERE substr(to_date, 1, 7) = ?
                ORDER BY to_date ASC, proposer_name ASC, policy_no ASC""",
             (month,),
         ).fetchall()
+        updates = []
+        resolved_by_pno = {}
+        for r in db_rows:
+            pno = _clean_str(r["policy_no"])
+            resolved = _resolve_policy_pdf(ws, pno, r["pdf_path"])
+            resolved_by_pno[pno] = resolved
+            if not (r["addon_premium"] or "") and resolved:
+                found = customers.extract_addon_premium(resolved)
+                if found:
+                    updates.append((found, datetime.now().isoformat(timespec="seconds"), pno))
+        if updates:
+            with conn:
+                conn.executemany("UPDATE policies SET addon_premium=?, updated_at=? WHERE policy_no=?", updates)
+            updated_map = {pno: found for found, _, pno in updates}
+        else:
+            updated_map = {}
     finally:
         conn.close()
 
@@ -1230,7 +1318,9 @@ def _monthly_rows(ws: Workspace, month: str, include_paths: bool = False) -> lis
         grace = _iso_to_ddmmyyyy(r["grace_expiry"])
         n_sent = hist.get(("notice", pno, exp), "")
         r_sent = hist.get(("reminder", pno, exp), "")
-        resolved_pdf = _resolve_policy_pdf(ws, pno, r["pdf_path"])
+        resolved_pdf = resolved_by_pno.get(pno, "")
+        addon_val = updated_map.get(pno) or (r["addon_premium"] or "")
+        excl_val = (r["exclude_addon"] or "") if "exclude_addon" in r.keys() else ""
         live = csv_by_pno.get(pno, {})
         if r["renewed_by"]:
             status_text = "Renewed"
@@ -1265,6 +1355,11 @@ def _monthly_rows(ws: Workspace, month: str, include_paths: bool = False) -> lis
             "sent_at": r_sent or n_sent or live.get("sent_at", ""),
             "has_pdf": bool(resolved_pdf),
         }
+        _apply_effective_addon(item, {
+            "premium": r["premium"] or live.get("premium", ""),
+            "addon_premium": addon_val or live.get("addon_premium", ""),
+            "exclude_addon": excl_val,
+        })
         if include_paths:
             item["pdf_path"] = resolved_pdf
         out.append(item)
@@ -1352,6 +1447,69 @@ def set_policy_manual_status(policy_no: str, req: ManualStatusRequest, ws: Works
     if LAPTOP_MODE and not (ws.running or ws.checking):
         threading.Thread(target=run_sync, args=(ws,), daemon=True).start()
     return {"status": "ok", "policy_no": pno, "manual_status": req.manual_status or "pending"}
+
+
+class AddonToggleRequest(BaseModel):
+    exclude_addon: bool
+
+
+@app.patch("/api/renewals/policy/{policy_no:path}/addon")
+def set_policy_addon_toggle(policy_no: str, req: AddonToggleRequest, ws: Workspace = Depends(workspace_for)):
+    """Toggle whether the optional Add-on Premium is excluded ('True' = base premium only)."""
+    if not os.path.exists(ws.book_db):
+        raise HTTPException(status_code=404, detail="Customer book not found")
+    pno = _clean_str(policy_no)
+    conn = book_conn(ws)
+    try:
+        if not customers.set_exclude_addon(conn, pno, req.exclude_addon):
+            raise HTTPException(status_code=404, detail="Policy not found")
+    finally:
+        conn.close()
+
+    addon_map = _policy_addon_lookup(ws, [pno])
+    item = {"policy_no": pno}
+    _apply_effective_addon(item, addon_map.get(pno))
+
+    # Keep renewals.csv in sync so Phase 2 WhatsApp reminders send the chosen premium
+    if os.path.exists(ws.csv) and item.get("premium"):
+        try:
+            with open(ws.csv, newline="", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                fieldnames = list(reader.fieldnames or [])
+                csv_rows = list(reader)
+            changed = False
+            for row in csv_rows:
+                if _clean_str(row.get("policy_no", "")) == pno:
+                    if row.get("premium") != item["premium"]:
+                        row["premium"] = item["premium"]
+                        changed = True
+                    if item.get("addon_premium"):
+                        if "addon_premium" not in fieldnames:
+                            fieldnames.append("addon_premium")
+                        if row.get("addon_premium") != item["addon_premium"]:
+                            row["addon_premium"] = item["addon_premium"]
+                            changed = True
+            if changed:
+                tmp = ws.csv + ".tmp"
+                with open(tmp, "w", newline="", encoding="utf-8") as f:
+                    w = csv.DictWriter(f, fieldnames=fieldnames)
+                    w.writeheader()
+                    w.writerows(csv_rows)
+                safe_replace(tmp, ws.csv)
+        except Exception:
+            pass
+
+    if LAPTOP_MODE and not (ws.running or ws.checking):
+        threading.Thread(target=run_sync, args=(ws,), daemon=True).start()
+    return {
+        "status": "ok",
+        "policy_no": pno,
+        "exclude_addon": bool(item.get("exclude_addon")),
+        "premium": item.get("premium", ""),
+        "total_premium": item.get("total_premium", ""),
+        "addon_premium": item.get("addon_premium", ""),
+        "base_premium": item.get("base_premium", ""),
+    }
 
 
 @app.get("/api/renewals/pdf/{policy_no:path}")
@@ -1497,9 +1655,13 @@ def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = D
         finally:
             conn.close()
 
-    matched_rows = [by_pno[p] for p in selected_order if p in by_pno]
+    matched_rows = [dict(by_pno[p]) for p in selected_order if p in by_pno]
     if not matched_rows:
         raise HTTPException(status_code=400, detail="No matching policies found for the selected IDs")
+
+    addon_map = _policy_addon_lookup(ws, [r.get("policy_no", "") for r in matched_rows])
+    for r in matched_rows:
+        _apply_effective_addon(r, addon_map.get(_clean_str(r.get("policy_no", ""))))
 
     cfg = settings(ws)
     advisor_phone = (cfg.get("ADVISOR_PHONE") or "").strip()
@@ -1830,9 +1992,15 @@ def confirm_send(req: ConfirmSendRequest, ws: Workspace = Depends(workspace_for)
         if "send_whatsapp" not in fieldnames:
             fieldnames.append("send_whatsapp")
         excluded = {_clean_str(p) for p in req.excluded}
+        addon_map = _policy_addon_lookup(ws, [r.get("policy_no", "") for r in rows])
         for row in rows:
             pno = _clean_str(row.get("policy_no", ""))
             row["send_whatsapp"] = "No" if (pno in excluded or row.get("policy_no", "") in excluded) else "Yes"
+            if pno in addon_map:
+                tmp_item = dict(row)
+                _apply_effective_addon(tmp_item, addon_map[pno])
+                if tmp_item.get("premium"):
+                    row["premium"] = tmp_item["premium"]
         tmp = ws.csv + ".tmp"
         with open(tmp, "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)

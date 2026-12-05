@@ -134,6 +134,27 @@ export async function setPolicyManualStatus(policyNo: string, manualStatus: Manu
   }
 }
 
+export interface AddonToggleResponse {
+  status: string
+  policy_no: string
+  exclude_addon: boolean
+  premium: string
+  total_premium: string
+  addon_premium: string
+  base_premium: string
+}
+
+/** Toggle optional Add-on Premium for a policy (unticked = exclude add-on, base premium only). */
+export async function setPolicyAddonToggle(policyNo: string, excludeAddon: boolean): Promise<AddonToggleResponse> {
+  const res = await apiFetch(`/api/renewals/policy/${encodeURIComponent(policyNo)}/addon`, {
+    method: 'PATCH',
+    body: JSON.stringify({ exclude_addon: excludeAddon }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || 'Could not update add-on option')
+  return data
+}
+
 /** A failure snapshot (screenshot + page) as a zip — what to send when a website changed. */
 export const downloadSnapshot = (name: string, advisor?: string) =>
   downloadFrom(`/api/snapshots/${encodeURIComponent(name)}`, `snapshot_${name}.zip`, 'That snapshot is no longer available', advisor)

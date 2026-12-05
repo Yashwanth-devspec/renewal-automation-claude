@@ -252,6 +252,7 @@ COLUMNS = [
     "expiry_date",
     "grace_expiry",   # DD-MM-YYYY — grace tab only; empty in notice/reminder
     "premium",
+    "addon_premium",
     "mobile",
     "product_type",
     "sum_insured",    # e.g. 1000000
@@ -689,6 +690,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame, seen_ids: Optional[set] = No
             card_data["sent_at"] = ""
             card_data["pdf_path"] = ""
             card_data["dob"] = ""
+            card_data["addon_premium"] = ""
             if SKIP_DOWNLOAD:
                 log(f"  ⏭  Skipping PDF download ({RENEWAL_MODE} mode)")
             else:
@@ -1595,18 +1597,34 @@ def _extract_dob_from_pdf(pdf_path: str) -> str:
     return ""
 
 
+def extract_addon_premium_from_text(text: str) -> str:
+    """Extract optional Add-on Premium (Indian comma string) from renewal notice text, or ''."""
+    import customers as _customers
+    val = _customers.extract_addon_premium_from_text(text)
+    return _indian_number(int(val)) if val else ""
+
+
+def extract_addon_premium(pdf_path: str) -> str:
+    """Extract optional Add-on Premium directly from a saved Star Health renewal notice PDF."""
+    import customers as _customers
+    val = _customers.extract_addon_premium(pdf_path)
+    return _indian_number(int(val)) if val else ""
+
+
 # ─────────────────────────────────────────────────────────────
 def _extract_pdf_ground_truth(pdf_path: str) -> dict:
     """
     Extracts authoritative ground truth from the official downloaded renewal notice PDF:
       - policy_no: official policy number (12-20 digits)
       - premium: exact renewal premium including taxes (with Indian comma formatting, e.g. '21,536')
+      - addon_premium: optional add-on portion (e.g. '4,645') when present, else ''
       - product_type: exact policy plan name as printed by Star Health
       - dob: Adult 1 DOB (DD/MM/YYYY)
     """
     out = {
         "policy_no": "",
         "premium": "",
+        "addon_premium": "",
         "product_type": "",
         "dob": ""
     }
@@ -1657,7 +1675,10 @@ def _extract_pdf_ground_truth(pdf_path: str) -> dict:
                 except ValueError:
                     pass
 
-        # 4. Adult 1 DOB
+        # 4. Optional Add-on Premium
+        out["addon_premium"] = extract_addon_premium_from_text(text)
+
+        # 5. Adult 1 DOB
         out["dob"] = _extract_dob_from_pdf(pdf_path)
 
     except Exception as e:
@@ -1694,6 +1715,8 @@ def _apply_verified_pdf_ground_truth(customer: dict, gt: dict, expected_policy_n
         if log_premium and card_prem and card_prem != gt["premium"]:
             log(f"  📄 Verified Premium from official PDF: ₹{gt['premium']} (card was ₹{card_prem})")
         customer["premium"] = gt["premium"]
+    if gt.get("addon_premium"):
+        customer["addon_premium"] = gt["addon_premium"]
     if gt.get("product_type"):
         if not customer.get("product_type") or len(gt["product_type"]) > len(customer.get("product_type", "")):
             customer["product_type"] = gt["product_type"]
@@ -1810,7 +1833,9 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
         # Extract authoritative ground truth from the valid PDF and verify policy identity
         gt = _extract_pdf_ground_truth(target_path)
         _apply_verified_pdf_ground_truth(customer, gt, policy_no, log_premium=True)
-        if gt.get("product_type"):
+        if gt.get("addon_premium"):
+        customer["addon_premium"] = gt["addon_premium"]
+    if gt.get("product_type"):
             better_name = generate_pdf_filename(name, customer["product_type"], customer["policy_no"])
             if better_name != target_name:
                 target_name = better_name
