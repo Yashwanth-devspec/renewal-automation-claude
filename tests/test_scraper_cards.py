@@ -192,6 +192,9 @@ class CardReading(unittest.TestCase):
         self.assertNotIn("_split", msg_combined)
         self.assertNotIn("split", msg_combined.lower())
 
+        import customers
+        self.assertEqual(customers.policy_number("3930112006000336_split"), "3930112006000336_split")
+
 
     def test_insured_members_panel_is_read_and_self_is_found_anywhere(self):
         page = self.browser.new_page()

@@ -144,7 +144,7 @@ def policy_number(value) -> str:
     s = clean(value)
     if re.fullmatch(r"\d+\.0", s):
         s = s[:-2]
-    return s if re.fullmatch(r"[0-9A-Za-z/\-]{6,30}", s) else ""
+    return s if re.fullmatch(r"[0-9A-Za-z_/\-]{6,35}", s) else ""
 
 
 def name_key(name: str) -> str:
