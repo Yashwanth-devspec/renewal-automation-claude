@@ -775,16 +775,35 @@ def _process_all_cards(page, ctx, df: pd.DataFrame, seen_ids: Optional[set] = No
     return df
 
 
+def _display_policy_no(policy_no: str) -> str:
+    """Strip internal _split suffix so customer-facing displays show the real policy number."""
+    return re.sub(r"_split\d*$", "", _clean_str(policy_no), flags=re.IGNORECASE)
+
+
+def _split_policy_parts(policy_no: str):
+    """Return (raw_policy_no, is_split, occurrence_index) from a policy key."""
+    cleaned = _clean_str(policy_no)
+    m = re.match(r"^(.*?)_split(\d*)$", cleaned, flags=re.IGNORECASE)
+    if not m:
+        return cleaned, False, 0
+    idx = int(m.group(2)) - 1 if m.group(2) else 0
+    return m.group(1), True, max(0, idx)
+
+
 def _get_visible_policy_numbers(page) -> List[str]:
     """
-    Return a list of all policy numbers currently visible on the page.
+    Return a list of all policy keys currently visible on the page.
     Uses the 'Policy Number' label text node as anchor and stops before
     entering multi-card parent containers so adjacent cards never collide.
+    Cards with a 'Split Renewal' badge get a '_split' suffix (e.g. '<pno>_split')
+    so both the parent policy and separated child policy are scraped cleanly.
     """
     return page.evaluate("""
     (label) => {
         const results = [];
-        const seen = new Set();
+        const seenCards = new Set();
+        const splitCounts = {};
+        const seenNormal = new Set();
         const isVisible = el => el && el.getClientRects().length > 0;
         const labelLower = label.trim().toLowerCase();
         const escaped = labelLower.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
@@ -798,27 +817,39 @@ def _get_visible_policy_numbers(page) -> List[str]:
             const normLabel = rawText.replace(/[:\\s]+$/g, '').toLowerCase();
             if (normLabel !== labelLower && normLabel !== 'policy number' && normLabel !== 'policy no') continue;
 
-            // Walk up up to 5 levels, stopping BEFORE a multi-card container
+            // Walk up up to 8 levels, stopping BEFORE a multi-card container
             let parent = el.parentElement;
-            for (let i = 0; i < 5; i++) {
+            let pno = '';
+            let cardEl = null;
+            for (let i = 0; i < 8; i++) {
                 if (!parent) break;
                 const pText = (parent.innerText || '').replace(/\\u00a0/g, ' ');
                 const labelMatches = pText.match(multiLabelRx) || [];
                 if (labelMatches.length > 1) break;
 
-                const mAnchor = pText.match(/Policy\\s*(?:Number|No)\\s*[:\\n\\r\\t]*\\s*(\\d{10,20}|[A-Z0-9]{1,4}\\/\\d[\\d\\/-]{6,25})/i);
-                if (mAnchor) {
-                    const pno = mAnchor[1].trim();
-                    if (!seen.has(pno)) { seen.add(pno); results.push(pno); }
-                    break;
+                if (!pno) {
+                    const mAnchor = pText.match(/Policy\\s*(?:Number|No)\\s*[:\\n\\r\\t]*\\s*(\\d{10,20}|[A-Z0-9]{1,4}\\/\\d[\\d\\/-]{6,25})/i);
+                    if (mAnchor) pno = mAnchor[1].trim();
+                    else {
+                        const m = pText.match(/\\b(\\d{10,20})\\b/);
+                        if (m) pno = m[1].trim();
+                    }
                 }
-                const m = pText.match(/\\b(\\d{10,20})\\b/);
-                if (m) {
-                    const pno = m[1].trim();
-                    if (!seen.has(pno)) { seen.add(pno); results.push(pno); }
-                    break;
-                }
+                if (pno) cardEl = parent;
                 parent = parent.parentElement;
+            }
+            if (!pno || !cardEl || seenCards.has(cardEl)) continue;
+            seenCards.add(cardEl);
+
+            const cardText = (cardEl.innerText || '').replace(/\\u00a0/g, ' ');
+            const isSplit = /split\s*renewal/i.test(cardText);
+            if (isSplit) {
+                const n = (splitCounts[pno] || 0) + 1;
+                splitCounts[pno] = n;
+                results.push(n === 1 ? `${pno}_split` : `${pno}_split${n}`);
+            } else if (!seenNormal.has(pno)) {
+                seenNormal.add(pno);
+                results.push(pno);
             }
         }
         return results;
@@ -830,41 +861,46 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
     """
     Extract all data from the card containing policy_no.
     Walks up from the policy number text to find the card container, stopping
-    before any multi-card ancestor so duplicate-name cards stay isolated.
+    before any multi-card ancestor so duplicate-name and split-renewal cards stay isolated.
     Returns a dict with name, policy_no, expiry_date, premium.
     """
+    raw_pno, want_split, occ = _split_policy_parts(policy_no)
     result = page.evaluate("""
-    ([policyNo, labelPolicy, labelExpiry, labelGrace, labelPremium, labelSumInsured]) => {
-        // Find the element whose text IS the policy number (prefer visible leaf node)
-        let policyEl = null;
-        for (const el of document.querySelectorAll('*')) {
-            if (el.children.length === 0) {
-                const t = (el.textContent || '').trim();
-                const norm = t.replace(/\\D/g, '');
-                if (t === policyNo || (norm && norm === policyNo)) {
-                    policyEl = el;
-                    if (el.getClientRects().length > 0) break;
-                }
-            }
-        }
-        if (!policyEl) return null;
-
-        // Walk up to find a single-card container (stop before wrapping >1 card)
+    ([fullPolicyKey, rawPolicyNo, wantSplit, occ, labelPolicy, labelExpiry, labelGrace, labelPremium, labelSumInsured]) => {
         const escaped = labelPolicy.trim().replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
         const multiLabelRx = new RegExp(`(?:${escaped}|Policy\\\\s*(?:Number|No))\\\\b`, 'gi');
-        let card = null;
-        let cur = policyEl.parentElement;
-        for (let i = 0; i < 10; i++) {
-            if (!cur) break;
-            const t = (cur.innerText || '').replace(/\\u00a0/g, ' ');
-            const labelCount = (t.match(multiLabelRx) || []).length;
-            if (labelCount > 1) break;
-            if ((t.includes(labelExpiry) || t.includes(labelGrace)) &&
-                (t.includes(labelPremium) || t.includes('Renewal Premium'))) {
-                card = cur;
+        const matchedCards = [];
+        const seenCards = new Set();
+
+        for (const el of document.querySelectorAll('*')) {
+            if (el.children.length > 0) continue;
+            const t = (el.textContent || '').trim();
+            const norm = t.replace(/\\D/g, '');
+            if (t !== rawPolicyNo && (!norm || norm !== rawPolicyNo)) continue;
+            if (el.getClientRects().length === 0) continue;
+
+            // Walk up to find a single-card container (stop before wrapping >1 card)
+            let candidate = null;
+            let cur = el.parentElement;
+            for (let i = 0; i < 10; i++) {
+                if (!cur) break;
+                const ct = (cur.innerText || '').replace(/\\u00a0/g, ' ');
+                const labelCount = (ct.match(multiLabelRx) || []).length;
+                if (labelCount > 1) break;
+                if ((ct.includes(labelExpiry) || ct.includes(labelGrace)) &&
+                    (ct.includes(labelPremium) || ct.includes('Renewal Premium'))) {
+                    candidate = cur;
+                }
+                cur = cur.parentElement;
             }
-            cur = cur.parentElement;
+            if (!candidate || seenCards.has(candidate)) continue;
+            seenCards.add(candidate);
+            const hasSplit = /split\s*renewal/i.test((candidate.innerText || '').replace(/\\u00a0/g, ' '));
+            if (hasSplit === Boolean(wantSplit)) {
+                matchedCards.push(candidate);
+            }
         }
+        const card = matchedCards[occ] || matchedCards[0] || null;
         if (!card) return null;
 
         const cardText = card.innerText;
@@ -959,9 +995,9 @@ def _extract_single_card(page, policy_no: str) -> Optional[dict]:
             }
         }
 
-        return { name, policy_no: policyNo, expiry_date: expiry, grace_expiry: graceExpiry, premium, product_type: productType, sum_insured_raw: sumInsuredRaw };
+        return { name, policy_no: fullPolicyKey, expiry_date: expiry, grace_expiry: graceExpiry, premium, product_type: productType, sum_insured_raw: sumInsuredRaw };
     }
-    """, [policy_no, CARD_POLICY_LABEL, CARD_EXPIRY_LABEL, CARD_GRACE_LABEL, CARD_PREMIUM_LABEL, CARD_SUM_INSURED_LABEL])
+    """, [policy_no, raw_pno, want_split, occ, CARD_POLICY_LABEL, CARD_EXPIRY_LABEL, CARD_GRACE_LABEL, CARD_PREMIUM_LABEL, CARD_SUM_INSURED_LABEL])
 
     if result and result.get('name'):
         # Portal sometimes shows "NAME -" or "NAME ." — drop trailing dashes/commas/dots (it lands in the greeting)
@@ -1345,25 +1381,30 @@ def _apply_date_filter(page, start_date: str, end_date: str) -> bool:
 
 def _click_three_dot_menu(page, policy_no: str) -> bool:
     """
-    Find the card for policy_no and click its ••• button.
+    Find the card for policy_no (distinguishing Split Renewal vs parent card)
+    and click its ••• button.
     Dismisses any previously open menu first so clicks never hit another card's menu.
     """
     try:
         _dismiss_open_menus(page)
+        raw_pno, want_split, occ = _split_policy_parts(policy_no)
 
-        # Scroll the policy number into view
-        policy_text = page.locator(f"text={policy_no}").first
-        policy_text.scroll_into_view_if_needed(timeout=5_000)
-        time.sleep(0.2)  # brief settle after scroll
-
-        # Find the single card container for this policy_no (supporting Total Premium / Renewal Premium
-        # and Expiry Date / Grace Expiry while excluding outer wrappers enclosing >1 card)
-        card = page.locator(
-            f"xpath=//*[text()='{policy_no}' or contains(text(), '{policy_no}')]"
+        split_filter = (
+            "contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'split renewal')"
+            if want_split else
+            "not(contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'split renewal'))"
+        )
+        # Find the single card container for this policy_no + split status
+        cards = page.locator(
+            f"xpath=//*[text()='{raw_pno}' or contains(text(), '{raw_pno}')]"
             f"/ancestor::div[(contains(., '{CARD_PREMIUM_LABEL}') or contains(., 'Renewal Premium'))"
             f" and (contains(., '{CARD_EXPIRY_LABEL}') or contains(., '{CARD_GRACE_LABEL}'))"
-            f" and count(.//*[contains(text(), '{CARD_POLICY_LABEL}') or contains(text(), 'Policy No')]) <= 1]"
-        ).last
+            f" and count(.//*[contains(text(), '{CARD_POLICY_LABEL}') or contains(text(), 'Policy No')]) <= 1"
+            f" and {split_filter}]"
+        )
+        card = cards.nth(occ)
+        card.scroll_into_view_if_needed(timeout=5_000)
+        time.sleep(0.2)  # brief settle after scroll
 
         # Click the ••• SVG
         three_dots = card.locator("svg.iconify, svg").first
@@ -1732,6 +1773,7 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     so a customer's second policy never receives/overwrites the first policy.
     """
     policy_no    = _clean_str(customer["policy_no"])
+    raw_pno      = _display_policy_no(policy_no)
     name         = sanitize_filename(_display_name(customer.get("name", "Unknown")))
     product_type = customer.get("product_type", "").strip()
     target_name  = generate_pdf_filename(name, product_type, policy_no)
@@ -1743,7 +1785,7 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     if os.path.exists(final_path) and datetime.fromtimestamp(os.path.getmtime(final_path)).date() == datetime.now().date():
         gt = _extract_pdf_ground_truth(final_path)
         try:
-            _apply_verified_pdf_ground_truth(customer, gt, policy_no)
+            _apply_verified_pdf_ground_truth(customer, gt, raw_pno)
             log("  ⏭  PDF already downloaded today, verifying and reusing it.")
             return final_path
         except ValueError as mismatch_err:
@@ -1752,10 +1794,12 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
     # Check if a PDF for this policy was already downloaded today under an older naming format
     import glob
     for existing_file in glob.glob(os.path.join(month_dir, f"*{policy_no}*.pdf")):
+        if "_split" in os.path.basename(existing_file).lower() and "_split" not in policy_no.lower():
+            continue
         if datetime.fromtimestamp(os.path.getmtime(existing_file)).date() == datetime.now().date():
             gt = _extract_pdf_ground_truth(existing_file)
             try:
-                _apply_verified_pdf_ground_truth(customer, gt, policy_no)
+                _apply_verified_pdf_ground_truth(customer, gt, raw_pno)
             except ValueError as mismatch_err:
                 log(f"  ⚠️  Skipping mismatched existing PDF {os.path.basename(existing_file)}: {mismatch_err}")
                 continue
@@ -1832,10 +1876,8 @@ def _download_renewal_pdf(page, ctx, customer: dict) -> str:
 
         # Extract authoritative ground truth from the valid PDF and verify policy identity
         gt = _extract_pdf_ground_truth(target_path)
-        _apply_verified_pdf_ground_truth(customer, gt, policy_no, log_premium=True)
-        if gt.get("addon_premium"):
-        customer["addon_premium"] = gt["addon_premium"]
-    if gt.get("product_type"):
+        _apply_verified_pdf_ground_truth(customer, gt, raw_pno, log_premium=True)
+        if gt.get("product_type"):
             better_name = generate_pdf_filename(name, customer["product_type"], customer["policy_no"])
             if better_name != target_name:
                 target_name = better_name

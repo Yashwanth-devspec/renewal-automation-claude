@@ -166,6 +166,76 @@ def generate_print_bundle(
         )
     )
 
+    def _extract_mobile_digits(raw: str) -> str:
+        import re as _re
+        digits = _re.sub(r"\D", "", clean_str(raw))
+        return digits[-10:] if len(digits) >= 10 else ""
+
+    def _make_stamp_overlay(w: float, h: float, ops: str):
+        page = pypdf.PageObject.create_blank_page(width=w, height=h)
+        font_dict = pypdf.generic.DictionaryObject({
+            pypdf.generic.NameObject("/Type"): pypdf.generic.NameObject("/Font"),
+            pypdf.generic.NameObject("/Subtype"): pypdf.generic.NameObject("/Type1"),
+            pypdf.generic.NameObject("/BaseFont"): pypdf.generic.NameObject("/Helvetica-Bold"),
+        })
+        resources = pypdf.generic.DictionaryObject({
+            pypdf.generic.NameObject("/Font"): pypdf.generic.DictionaryObject({
+                pypdf.generic.NameObject("/F1"): font_dict,
+            })
+        })
+        page[pypdf.generic.NameObject("/Resources")] = resources
+        stream = pypdf.generic.StreamObject()
+        stream.set_data(ops.encode("latin-1", errors="replace"))
+        page[pypdf.generic.NameObject("/Contents")] = stream
+        return page
+
+    def _stamp_mobile_on_page(page, mobile: str) -> None:
+        import re as _re
+        w = float(page.mediabox.width)
+        h = float(page.mediabox.height)
+        masked_matches = []
+        email_matches = []
+
+        def visitor(text, cm, tm, font_dict, font_size):
+            if not text or not text.strip():
+                return
+            x = float(tm[4])
+            y = float(tm[5])
+            fs = abs(float(font_size or 6.0))
+            if fs < 1.0:
+                fs = 6.0
+            if x <= w * 0.5 and y >= h * 0.5:
+                m = _re.search(r"\d{2}[Xx*]{4,}\d{2}", text)
+                if m:
+                    masked_matches.append((x, y, fs, m.start(), len(m.group(0)), text))
+                elif "@" in text:
+                    email_matches.append((x, y, fs, text.strip()))
+
+        page.extract_text(visitor_text=visitor)
+
+        if masked_matches:
+            x, y, fs, start_idx, n_chars, _ = masked_matches[0]
+            tx = x + start_idx * (fs * 0.55)
+            box_w = max(36.0, n_chars * (fs * 0.62) + 2.0)
+            box_h = fs * 1.45
+            stamp_fs = fs + 0.8
+            ops = (
+                f"q 1 1 1 rg {tx - 0.5:.2f} {y - 1.5:.2f} {box_w:.2f} {box_h:.2f} re f Q\n"
+                f"BT /F1 {stamp_fs:.2f} Tf 0 0 0 rg 1 0 0 1 {tx:.2f} {y:.2f} Tm ({mobile}) Tj ET\n"
+            )
+        elif email_matches:
+            x, y, fs, email_text = email_matches[0]
+            stamp_fs = fs + 0.8
+            tx = min(260.0, x + len(email_text) * (fs * 0.66) + 10.0)
+            ops = f"BT /F1 {stamp_fs:.2f} Tf 0 0 0 rg 1 0 0 1 {tx:.2f} {y:.2f} Tm (Mob: {mobile}) Tj ET\n"
+        else:
+            tx = w - 135.0
+            ty = h - 28.0
+            ops = f"BT /F1 8.00 Tf 0 0 0 rg 1 0 0 1 {tx:.2f} {ty:.2f} Tm (Mob: {mobile}) Tj ET\n"
+
+        overlay = _make_stamp_overlay(w, h, ops)
+        page.merge_page(overlay)
+
     writer = pypdf.PdfWriter()
     included_rows = []
 
@@ -175,6 +245,12 @@ def generate_print_bundle(
             if len(reader.pages) > 0:
                 # Add ONLY Page 1 (index 0) of the customer notice
                 writer.add_page(reader.pages[0])
+                mobile = _extract_mobile_digits(row.get("mobile", ""))
+                if mobile:
+                    try:
+                        _stamp_mobile_on_page(writer.pages[-1], mobile)
+                    except Exception:
+                        pass
                 included_rows.append(row)
         except Exception as e:
             # Skip corrupt PDF and proceed with remaining notices

@@ -621,7 +621,7 @@ def _fill(template: str, row) -> str:
     product_type = _clean_str(row.get("product_type", ""))
     premium_raw = _clean_str(row.get("premium", ""))
     premium = _indian_number(premium_raw) or premium_raw.replace("₹", "").strip()
-    policy_no = _clean_str(row.get("policy_no", ""))
+    policy_no = re.sub(r"_split\d*$", "", _clean_str(row.get("policy_no", "")), flags=re.IGNORECASE)
     # Unknown cover amount / plan / premium — leave out that line instead of showing empty placeholders
     template_lines = template.replace("\r\n", "\n").split("\n")
     for field, value in (("sum_insured", sum_insured), ("product_type", product_type), ("premium", premium)):
@@ -699,16 +699,17 @@ def _family_text(rows: list, style: str, part: int, parts: int, total: int) -> s
     for n, r in enumerate(rows, 1):
         premium = r.get("premium", "").strip()
         title = _policy_title(r, one_person)
+        disp_pno = re.sub(r"_split\d*$", "", _clean_str(r['policy_no']), flags=re.IGNORECASE)
         if style == "full":
             block = [f"*{_number_emoji(n)} {title}*",
                      f"> 📅 Due: *{_due_date(r['expiry_date'])}* ({_due_in(r['expiry_date'])})"]
             if premium:
                 block.append(f"> 💰 Premium: *₹{premium}*")
-            block.append(f"> 📄 Policy No: {r['policy_no']}")
+            block.append(f"> 📄 Policy No: {disp_pno}")
         elif style == "short":
             block = [f"*{_number_emoji(n)} {title}*",
                      f"> 📅 *{_due_date(r['expiry_date'])}*" + (f" · ₹{premium}" if premium else "")
-                     + f" · No. {r['policy_no']}"]
+                     + f" · No. {disp_pno}"]
         else:   # very long names: name only, the PDFs carry the rest
             block = [f"*{_number_emoji(n)} {_display_name(r['name'])[:40]}* · {_due_date(r['expiry_date'])}"]
         blocks.append("\n".join(block))
@@ -753,15 +754,17 @@ def _policy_title(row, one_person: bool) -> str:
     them apart — 'Family Health Optima', 'Super Surplus (top-up)'."""
     plan = _plan_name(row)
     if one_person:
-        return plan or f"Policy {row['policy_no']}"
+        disp_pno = re.sub(r"_split\d*$", "", _clean_str(row["policy_no"]), flags=re.IGNORECASE)
+        return plan or f"Policy {disp_pno}"
     return _display_name(row["name"]) + (f" — {plan}" if plan else "")
 
 
 def _notice_label(n: int, total: int, row, one_person: bool) -> str:
     """Caption of PDF 2, 3… so each file clearly says which policy it is."""
+    disp_pno = re.sub(r"_split\d*$", "", _clean_str(row["policy_no"]), flags=re.IGNORECASE)
     return (f"📄 *Renewal notice {n} of {total}*\n"
             f"*{_number_emoji(n)} {_policy_title(row, one_person)}*\n"
-            f"Policy No: {row['policy_no']} · Due {_due_date(row['expiry_date'])}")
+            f"Policy No: {disp_pno} · Due {_due_date(row['expiry_date'])}")
 
 
 def _process_family(page, rows: list, part: int = 1, parts: int = 1, total: int = 0) -> list:

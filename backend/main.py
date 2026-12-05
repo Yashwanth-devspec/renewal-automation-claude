@@ -1662,6 +1662,7 @@ def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = D
     addon_map = _policy_addon_lookup(ws, [r.get("policy_no", "") for r in matched_rows])
     for r in matched_rows:
         _apply_effective_addon(r, addon_map.get(_clean_str(r.get("policy_no", ""))))
+        r["policy_no"] = re.sub(r"_split\d*$", "", _clean_str(r.get("policy_no", "")), flags=re.IGNORECASE)
 
     cfg = settings(ws)
     advisor_phone = (cfg.get("ADVISOR_PHONE") or "").strip()

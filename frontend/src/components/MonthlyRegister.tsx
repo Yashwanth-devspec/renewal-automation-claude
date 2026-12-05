@@ -370,7 +370,14 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
                   </td>
                   <td style={{ color: '#6b7280' }}>{i + 1}</td>
                   <td className="nowrap" style={{ fontWeight: 500 }}>{r.name}</td>
-                  <td className="nowrap" style={{ fontFamily: 'JetBrains Mono, Menlo, monospace', fontSize: '0.82rem', color: '#c9cdfb' }}>{r.policy_no}</td>
+                  <td className="nowrap" style={{ fontFamily: 'JetBrains Mono, Menlo, monospace', fontSize: '0.82rem', color: '#c9cdfb' }}>
+                    {String(r.policy_no || '').replace(/_split\d*$/i, '')}
+                    {/_split\d*$/i.test(String(r.policy_no || '')) && (
+                      <span style={{ marginLeft: '6px', padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 600, background: 'rgba(129, 140, 248, 0.16)', color: '#a5b4fc', border: '1px solid rgba(129, 140, 248, 0.35)' }}>
+                        Split
+                      </span>
+                    )}
+                  </td>
                   <td className="nowrap">{r.expiry_date}</td>
                   {grace && <td className="nowrap">{r.grace_expiry || '—'}</td>}
                   <td className="nowrap">{r.mobile || <span style={{ color: '#f59e0b' }}>missing</span>}</td>

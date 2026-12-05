@@ -136,6 +136,62 @@ class CardReading(unittest.TestCase):
             scraper._apply_verified_pdf_ground_truth(customer, wrong_gt, "1126112500001002")
         self.assertEqual(customer["policy_no"], "1126112500001002")
 
+    def test_split_renewal_same_policy_no_both_cards_extracted_and_formatted(self):
+        dom = """
+        <div>
+          <div class="card">
+            <div>BALEGAR SANNAMARESHAPPA</div><div>FAMILY HEALTH OPTIMA</div>
+            <div><span>Full Payment</span><span>Split Renewal</span><span>Payment Pending</span></div>
+            <div><p>Policy Number</p><p>3930112006000336</p></div>
+            <div><p>Expiry Date</p><p>14-12-2026</p></div>
+            <div><p>Sum Insured</p><p>10 Lakh</p></div>
+            <div><p>Total Premium</p><p>&#8377;8,843</p></div>
+          </div>
+          <div class="card">
+            <div>BALEGAR SANNAMARESHAPPA</div><div>FAMILY HEALTH OPTIMA</div>
+            <div><span>Full Payment</span><span>Payment Pending</span></div>
+            <div><p>Policy Number</p><p>3930112006000336</p></div>
+            <div><p>Expiry Date</p><p>14-12-2026</p></div>
+            <div><p>Sum Insured</p><p>10 Lakh</p></div>
+            <div><p>Total Premium</p><p>&#8377;48,921</p></div>
+          </div>
+        </div>
+        """
+        page = self.browser.new_page()
+        page.set_content(dom)
+        try:
+            keys = scraper._get_visible_policy_numbers(page)
+            self.assertEqual(keys, ["3930112006000336_split", "3930112006000336"])
+            c_split = scraper._extract_single_card(page, "3930112006000336_split")
+            c_parent = scraper._extract_single_card(page, "3930112006000336")
+            self.assertEqual(c_split["premium"], "8,843")
+            self.assertEqual(c_parent["premium"], "48,921")
+            self.assertEqual(c_split["policy_no"], "3930112006000336_split")
+            self.assertEqual(c_parent["policy_no"], "3930112006000336")
+        finally:
+            page.close()
+
+        import phase2_whatsapp as wa
+        msg_single = wa._fill("Dear {name}, Policy {policy_no} due {expiry_date}, Premium Rs {premium}.", {
+            "name": "BALEGAR SANNAMARESHAPPA",
+            "policy_no": "3930112006000336_split",
+            "expiry_date": "14-12-2026",
+            "premium": "8,843",
+            "product_type": "FAMILY HEALTH OPTIMA",
+            "sum_insured": "10,00,000",
+        })
+        self.assertIn("3930112006000336", msg_single)
+        self.assertNotIn("_split", msg_single)
+        self.assertNotIn("split", msg_single.lower())
+
+        msg_combined = wa._family_message([
+            {"name": "BALEGAR SANNAMARESHAPPA", "policy_no": "3930112006000336_split", "expiry_date": "14-12-2026", "premium": "8,843", "product_type": "FAMILY HEALTH OPTIMA"},
+            {"name": "BALEGAR SANNAMARESHAPPA", "policy_no": "3930112006000336", "expiry_date": "14-12-2026", "premium": "48,921", "product_type": "FAMILY HEALTH OPTIMA"},
+        ])
+        self.assertIn("3930112006000336", msg_combined)
+        self.assertNotIn("_split", msg_combined)
+        self.assertNotIn("split", msg_combined.lower())
+
 
     def test_insured_members_panel_is_read_and_self_is_found_anywhere(self):
         page = self.browser.new_page()
