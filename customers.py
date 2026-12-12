@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS policies (
     manual_status      TEXT DEFAULT '',   -- '' | 'pending' | 'renewed' | 'not_renewed'
     addon_premium      TEXT DEFAULT '',   -- optional add-on portion extracted from renewal notice PDF
     exclude_addon      TEXT DEFAULT '',   -- '' | '0' (default: include) | '1' (unticked: base premium only)
+    cumulative_bonus   TEXT DEFAULT '',   -- earned Cumulative / No-Claim Bonus extracted from renewal notice PDF
     sources            TEXT DEFAULT '',   -- scrape, report
     first_seen         TEXT DEFAULT '',
     updated_at         TEXT DEFAULT ''
@@ -83,7 +84,8 @@ CREATE TABLE IF NOT EXISTS endorsements (
 );
 """
 
-FIELDS = ("previous_policy_no", "product", "proposer_name", "category", "premium", "addon_premium", "sum_insured", "issue_date",
+FIELDS = ("previous_policy_no", "product", "proposer_name", "category", "premium", "addon_premium",
+          "cumulative_bonus", "sum_insured", "issue_date",
           "from_date", "to_date", "grace_expiry", "payment_term", "payment_mode", "claims_paid", "dob", "pdf_path")
 MOBILE_RANK = {"": 0, "renewal": 1, "manual": 2, "portal": 3}   # which source of a mobile number wins
 EMPTY = {"", "nan", "none", "null", "na", "n/a", "-", "nat"}
@@ -96,7 +98,7 @@ def connect(path: str) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(policies)")}
-    for col_def in ("manual_status TEXT DEFAULT ''", "addon_premium TEXT DEFAULT ''", "exclude_addon TEXT DEFAULT ''"):
+    for col_def in ("manual_status TEXT DEFAULT ''", "addon_premium TEXT DEFAULT ''", "exclude_addon TEXT DEFAULT ''", "cumulative_bonus TEXT DEFAULT ''"):
         if col_def.split()[0] not in cols:
             conn.execute(f"ALTER TABLE policies ADD COLUMN {col_def}")
     return conn
@@ -244,6 +246,7 @@ def ingest_scrape(conn, csv_path: str) -> dict:
                 "product": clean(r.get("product_type")),
                 "premium": amount(r.get("premium")),
                 "addon_premium": amount(r.get("addon_premium")),
+                "cumulative_bonus": amount(r.get("cumulative_bonus")),
                 "sum_insured": amount(r.get("sum_insured")),
                 "to_date": iso_date(r.get("expiry_date")),
                 "grace_expiry": iso_date(r.get("grace_expiry")),
@@ -419,6 +422,94 @@ def extract_addon_premium(pdf_path: str) -> str:
         reader = pypdf.PdfReader(pdf_path)
         text = "\n".join([p.extract_text() or "" for p in reader.pages])
         return extract_addon_premium_from_text(text)
+    except Exception:
+        return ""
+
+
+def extract_cumulative_bonus(pdf_path: str) -> str:
+    """Extract earned Cumulative / No-Claim / Loyalty Bonus (digits string, e.g. '1000000')
+    from Page 1 of a Star Health renewal notice PDF using table coordinates, or '' if 0 / absent."""
+    if not pdf_path or not os.path.exists(pdf_path):
+        return ""
+    try:
+        import pypdf
+        reader = pypdf.PdfReader(pdf_path)
+        if not reader.pages:
+            return ""
+        tokens = []
+
+        def _vis(text, _cm, tm, _fd, _fs):
+            t = (text or "").strip()
+            if t:
+                tokens.append((float(tm[4]), float(tm[5]), t))
+
+        reader.pages[0].extract_text(visitor_text=_vis)
+        if not tokens:
+            return ""
+
+        # 1. Check for horizontal "Additional Details" bonus table (e.g. Super Star plans)
+        add_det = [t for t in tokens if "additional details" in t[2].lower() and t[1] > 450]
+        if add_det:
+            ay = add_det[0][1]
+            sub_bonus = [t for t in tokens if (ay - 28) <= t[1] < ay and "bonus" in t[2].lower()]
+            if sub_bonus:
+                hy0 = max(t[1] for t in sub_bonus)
+                hdr_row = sorted([t for t in tokens if abs(t[1] - hy0) <= 5.0], key=lambda t: t[0])
+                total = 0
+                for idx, (hx, hy, htxt) in enumerate(hdr_row):
+                    if "bonus" in htxt.lower():
+                        left = (hdr_row[idx - 1][0] + hx) / 2.0 if idx > 0 else hx - 30.0
+                        right = (hx + hdr_row[idx + 1][0]) / 2.0 if idx + 1 < len(hdr_row) else hx + 90.0
+                        for x, y, txt in tokens:
+                            if (hy - 30.0) <= y < (hy - 2.0) and left <= x <= right and re.fullmatch(r"[\d,]+", txt):
+                                total += int(txt.replace(",", ""))
+                if total > 0:
+                    return str(total)
+
+        # 2. Standard renewal notice table column (FHO, Comprehensive, Assure, Women Care, PA, etc.)
+        bonus_hdrs = [
+            t for t in tokens
+            if t[1] > 480 and not t[2].startswith("#")
+            and re.search(r"bonus|loyalty|cumulative", t[2], re.I)
+        ]
+        if not bonus_hdrs:
+            return ""
+
+        hy_top = max(t[1] for t in bonus_hdrs)
+        hy_bot = min(t[1] for t in bonus_hdrs)
+        bx_min = min(t[0] for t in bonus_hdrs)
+        bx_max = max(t[0] for t in bonus_hdrs)
+        bx_center = (bx_min + bx_max) / 2.0
+
+        hdr_band = [t for t in tokens if (hy_bot - 10.0) <= t[1] <= (hy_top + 10.0)]
+        left_hdrs = [
+            t[0] for t in hdr_band
+            if t[0] < bx_min - 12.0 and re.search(r"sum|insured|relation|with\s+proposer", t[2], re.I)
+        ]
+        right_hdrs = [
+            t[0] for t in hdr_band
+            if t[0] > bx_max + 8.0 and re.search(r"premium|policy|term", t[2], re.I)
+        ]
+
+        sx = max(left_hdrs) if left_hdrs else bx_center - 55.0
+        rx = min(right_hdrs) if right_hdrs else bx_center + 55.0
+        col_left = (sx + bx_center) / 2.0
+        col_right = (bx_center + rx) / 2.0
+
+        stoppers = [
+            t[1] for t in tokens
+            if t[1] < hy_bot and re.search(
+                r"total\s+renewal|add-on|sub\s+total|wellness|gst\s*@|\*\*excess|#the\s+cumulative",
+                t[2], re.I,
+            )
+        ]
+        y_min = max(stoppers) + 2.0 if stoppers else hy_bot - 140.0
+
+        total = 0
+        for x, y, txt in tokens:
+            if y_min <= y < (hy_bot - 2.0) and col_left <= x <= col_right and re.fullmatch(r"[\d,]+", txt):
+                total += int(txt.replace(",", ""))
+        return str(total) if total > 0 else ""
     except Exception:
         return ""
 

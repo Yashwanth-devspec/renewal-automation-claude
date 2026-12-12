@@ -116,6 +116,30 @@ def _parse_sum(val) -> int:
     except Exception:
         return 0
 
+
+def _fmt_human_cover(amount: int) -> str:
+    """Format rupee coverage naturally for VIP customers: e.g. '₹20 Lakhs', '₹8.5 Lakhs', '₹1.5 Cr'."""
+    if amount <= 0:
+        return "₹0"
+    if amount >= 10000000:
+        num = f"{amount / 10000000:.2f}".rstrip("0").rstrip(".")
+        unit = "Crore" if num == "1" else "Cr"
+        return f"₹{num} {unit}"
+    if amount >= 100000:
+        num = f"{amount / 100000:.2f}".rstrip("0").rstrip(".")
+        unit = "Lakh" if num == "1" else "Lakhs"
+        return f"₹{num} {unit}"
+    return f"₹{_fmt_currency(amount)}"
+
+
+def _fmt_short_cover(amount: int) -> str:
+    """Compact hero KPI formatting: e.g. '₹20 L', '₹1.5 Cr'."""
+    if amount >= 10000000:
+        return f"₹{amount / 10000000:.2f}".rstrip("0").rstrip(".") + " Cr"
+    if amount >= 100000:
+        return f"₹{amount / 100000:.2f}".rstrip("0").rstrip(".") + " L"
+    return f"₹{_fmt_currency(amount)}"
+
 def _norm_phone(mobile: str) -> str:
     """Normalize Indian mobile to 10 digits for member grouping; empty if missing."""
     digits = re.sub(r"\D", "", str(mobile or ""))
@@ -255,6 +279,12 @@ def generate_portfolio_html(
 
     total_premium = sum(_parse_premium(r.get("premium", 0)) for r in rows)
     total_cover = sum(_parse_sum(r.get("sum_insured", 0)) for r in rows)
+    total_bonus = sum(_parse_sum(r.get("cumulative_bonus", 0)) for r in rows)
+    total_effective = total_cover + total_bonus
+    has_bonus = total_bonus > 0
+    total_bonus = sum(_parse_sum(r.get("cumulative_bonus", 0)) for r in rows)
+    total_effective_cover = total_cover + total_bonus
+    has_bonus = total_bonus > 0
     num_members = len(grouped_members)
     num_policies = len(rows)
 
@@ -280,12 +310,11 @@ def generate_portfolio_html(
         due_range_note = "Check individual policy dates"
 
     # Humanized cover display (Cr / Lakhs)
-    if total_cover >= 10000000:
-        cover_display = f"₹{total_cover/10000000:.2f} Cr".rstrip("0").rstrip(".")
-    elif total_cover >= 100000:
-        cover_display = f"₹{total_cover/100000:.1f} L".rstrip("0").rstrip(".")
-    else:
-        cover_display = f"₹{_fmt_currency(total_cover)}"
+    cover_display = _fmt_short_cover(total_cover)
+    bonus_display = _fmt_short_cover(total_bonus)
+    effective_cover_display = _fmt_short_cover(total_effective_cover)
+    effective_cover_human = _fmt_human_cover(total_effective_cover)
+    bonus_human = _fmt_human_cover(total_bonus)
 
     formatted_title = _format_title(title)
     title_escaped = html.escape(formatted_title)
@@ -328,7 +357,10 @@ def generate_portfolio_html(
         inits = _initials(member_name)
         member_premium = sum(_parse_premium(r.get("premium", 0)) for r in member_rows)
         member_cover = sum(_parse_sum(r.get("sum_insured", 0)) for r in member_rows)
+        member_bonus = sum(_parse_sum(r.get("cumulative_bonus", 0)) for r in member_rows)
+        member_effective = member_cover + member_bonus
         member_cover_disp = f"₹{_fmt_currency(member_cover)}"
+        member_effective_disp = f"₹{_fmt_currency(member_effective)}"
         member_dob = next((str(r.get("dob", "")).strip() for r in member_rows if str(r.get("dob", "")).strip()), "")
         member_mobile = next((_norm_phone(r.get("mobile", "")) or str(r.get("mobile", "")).strip() for r in member_rows if str(r.get("mobile", "")).strip()), "")
         num_m_policies = len(member_rows)
@@ -340,6 +372,8 @@ def generate_portfolio_html(
             is_topup = meta["color"] == "purple"
             prem = _parse_premium(row.get("premium", 0))
             sum_ins = _parse_sum(row.get("sum_insured", 0))
+            cum_bonus = _parse_sum(row.get("cumulative_bonus", 0))
+            pol_total_cover = sum_ins + cum_bonus
             policy_no = html.escape(str(row.get("policy_no", "")).strip())
             due = html.escape(str(row.get("expiry_date", "")).strip())
 
@@ -347,6 +381,20 @@ def generate_portfolio_html(
             hover_color = "hover:border-purple-400" if is_topup else "hover:border-blue-400"
             pay_color = "text-purple-700 hover:text-purple-900" if is_topup else "text-blue-700 hover:text-blue-900"
             sum_color = "text-purple-950 font-black" if is_topup else "text-blue-950 font-black"
+
+            bonus_block_html = ""
+            if cum_bonus > 0:
+                bonus_block_html = f"""
+                <div class="flex items-center justify-between">
+                  <span class="text-emerald-700 font-medium">Cumulative Bonus (No-Claim):</span>
+                  <span class="font-bold text-emerald-700">+ ₹{_fmt_currency(cum_bonus)}</span>
+                </div>
+                <div class="flex items-center justify-between pt-1.5 mt-1 border-t border-emerald-200/70">
+                  <span class="text-slate-700 font-semibold">Total Effective Coverage:</span>
+                  <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100/90 text-emerald-900 font-black text-xs border border-emerald-200">
+                    ₹{_fmt_currency(pol_total_cover)} ({_fmt_human_cover(pol_total_cover)})
+                  </span>
+                </div>"""
 
             policy_cards_html += f"""
           <div class="rounded-xl border {border_color} bg-gradient-to-b to-white p-4 flex flex-col justify-between {hover_color} transition shadow-sm">
@@ -371,7 +419,7 @@ def generate_portfolio_html(
                 <div class="flex items-center justify-between">
                   <span class="text-slate-500">Sum Assured:</span>
                   <span class="{sum_color}">₹{_fmt_currency(sum_ins)}</span>
-                </div>
+                </div>{bonus_block_html}
                 <div class="flex items-center justify-between">
                   <span class="text-slate-500">Renewal Due Date:</span>
                   <span class="font-semibold text-rose-700">{due}</span>
@@ -390,13 +438,24 @@ def generate_portfolio_html(
             # Compact table row
             row_counter += 1
             bg = " bg-slate-50/60" if idx % 2 == 1 else ""
+            bonus_td_html = ""
+            if has_bonus:
+                b_cell = (
+                    f'<span class="font-bold text-emerald-700">+ ₹{_fmt_currency(cum_bonus)}</span>'
+                    if cum_bonus > 0 else '<span class="text-slate-400">—</span>'
+                )
+                bonus_td_html = (
+                    f'<td class="text-right px-4">{b_cell}</td>'
+                    f'<td class="text-right font-black text-emerald-900 px-4">₹{_fmt_currency(pol_total_cover)}</td>'
+                )
             compact_rows_html += f"""
             <tr class="hover:bg-slate-50/80{bg}">
               <td class="py-3 px-4 text-center font-medium text-slate-400">{row_counter}</td>
               <td class="font-bold text-slate-900 px-4">{html.escape(member_name.title())}</td>
               <td class="px-4 font-medium text-slate-800">{meta['full_name']}</td>
               <td class="font-mono text-slate-700 px-4 font-semibold">{policy_no}</td>
-              <td class="text-right font-black text-slate-900 px-4">₹{_fmt_currency(sum_ins)}</td>
+              <td class="text-right font-bold text-slate-900 px-4">₹{_fmt_currency(sum_ins)}</td>
+              {bonus_td_html}
               <td class="text-center font-semibold text-rose-700 px-4">{due}</td>
               <td class="text-right font-bold text-slate-900 px-4">₹{_fmt_currency(prem)}</td>
               <td class="text-center px-4">
@@ -406,6 +465,14 @@ def generate_portfolio_html(
               </td>
             </tr>"""
 
+        member_cov_header_html = (
+            f'<div class="text-xs text-slate-600 font-medium">'
+            f'Total Coverage: <strong class="text-emerald-700 font-black">{member_effective_disp}</strong> '
+            f'<span class="text-[11px] text-slate-500">(Base {member_cover_disp} + ₹{_fmt_currency(member_bonus)} Bonus)</span>'
+            f'</div>'
+            if member_bonus > 0
+            else f'<div class="text-xs text-slate-500 font-medium">Member Sum Assured: <strong class="text-slate-900 font-bold">{member_cover_disp}</strong></div>'
+        )
         member_sections_html += f"""
       <section class="member-card bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden hover:border-slate-300 transition-all">
         <div class="px-6 py-4 bg-slate-50/90 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -423,7 +490,7 @@ def generate_portfolio_html(
             </div>
           </div>
           <div class="text-left sm:text-right">
-            <div class="text-xs text-slate-500 font-medium">Member Sum Assured: <strong class="text-slate-900 font-bold">{member_cover_disp}</strong></div>
+            {member_cov_header_html}
             <div class="text-lg font-black text-slate-900">₹{_fmt_currency(member_premium)} <span class="text-xs font-normal text-slate-500">per year</span></div>
           </div>
         </div>
@@ -457,6 +524,61 @@ def generate_portfolio_html(
         <div class="w-20 h-24 rounded-xl bg-gradient-to-tr from-amber-500 to-amber-300 font-black flex items-center justify-center text-slate-950 text-2xl shadow-md border-2 border-white/20 shrink-0">
           NS
         </div>"""
+
+    if has_bonus:
+        hero_cover_card_html = f"""
+        <div class="glass-card rounded-2xl p-5 border-emerald-400/35 bg-emerald-500/[0.06]">
+          <div class="flex items-center justify-between gap-2">
+            <div class="text-xs font-medium text-emerald-300">Total Coverage Value</div>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/30">+ Bonus</span>
+          </div>
+          <div class="text-2xl sm:text-3xl font-black text-white mt-1">{effective_cover_display}</div>
+          <div class="text-[11px] text-emerald-300 mt-1.5 font-medium">
+            Base {cover_display} + {bonus_display} Cumulative Bonus
+          </div>
+        </div>"""
+        bonus_banner_html = f"""
+    <!-- Cumulative Bonus Value Highlight Strip -->
+    <div class="bg-gradient-to-r from-emerald-900 via-teal-900 to-emerald-950 rounded-2xl p-4 sm:p-5 text-white shadow-md border border-emerald-700/60">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div class="flex items-start gap-3">
+          <div class="w-9 h-9 rounded-xl bg-emerald-400/20 border border-emerald-300/30 flex items-center justify-center text-emerald-200 font-black text-base shrink-0 mt-0.5">★</div>
+          <div>
+            <div class="text-[10px] font-bold uppercase tracking-widest text-emerald-300">Earned No-Claim Cumulative Bonus</div>
+            <h4 class="font-extrabold text-sm sm:text-base text-white mt-0.5">
+              Total Protection Coverage: {effective_cover_human} (₹{_fmt_currency(total_effective_cover)})
+            </h4>
+            <p class="text-xs text-emerald-100/90 mt-0.5 leading-relaxed">
+              Your claim-free years have earned <strong>{bonus_human} (₹{_fmt_currency(total_bonus)})</strong> in free extra coverage on top of your <strong>₹{_fmt_currency(total_cover)}</strong> base Sum Assured — renew on time to keep 100% of this bonus protected.
+            </p>
+          </div>
+        </div>
+        <div class="shrink-0 flex items-center gap-2 text-xs font-bold">
+          <span class="px-3 py-1.5 rounded-xl bg-white/10 text-emerald-200 border border-emerald-300/30 whitespace-nowrap">
+            Base ₹{_fmt_currency(total_cover)} + Bonus ₹{_fmt_currency(total_bonus)}
+          </span>
+        </div>
+      </div>
+    </div>"""
+        compact_bonus_ths = """
+              <th class="py-3.5 px-4 text-right text-emerald-300">Cumulative Bonus</th>
+              <th class="py-3.5 px-4 text-right text-emerald-200">Total Coverage</th>"""
+        compact_bonus_totals_tds = f"""
+              <td class="py-4 px-4 text-right font-black text-emerald-300 text-sm">+ ₹{_fmt_currency(total_bonus)}</td>
+              <td class="py-4 px-4 text-right font-black text-emerald-200 text-sm">₹{_fmt_currency(total_effective_cover)}</td>"""
+    else:
+        hero_cover_card_html = f"""
+        <div class="glass-card rounded-2xl p-5 border-cyan-400/20 bg-cyan-500/[0.03]">
+          <div class="text-xs font-medium text-slate-400">Total Sum Assured</div>
+          <div class="text-2xl sm:text-3xl font-black text-white mt-1">{cover_display}</div>
+          <div class="text-[11px] text-cyan-400 mt-1.5 flex items-center gap-1 font-medium">
+            <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+            14,000+ Cashless Network Hospitals
+          </div>
+        </div>"""
+        bonus_banner_html = ""
+        compact_bonus_ths = ""
+        compact_bonus_totals_tds = ""
 
     html_out = f"""<!DOCTYPE html>
 <html lang="en" class="h-full">
@@ -558,14 +680,7 @@ def generate_portfolio_html(
 
       <!-- 4 Key Metrics Cards -->
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4 mt-8">
-        <div class="glass-card rounded-2xl p-5 border-cyan-400/20 bg-cyan-500/[0.03]">
-          <div class="text-xs font-medium text-slate-400">Total Sum Assured</div>
-          <div class="text-2xl sm:text-3xl font-black text-white mt-1">{cover_display}</div>
-          <div class="text-[11px] text-cyan-400 mt-1.5 flex items-center gap-1 font-medium">
-            <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-            14,000+ Cashless Network Hospitals
-          </div>
-        </div>
+        {hero_cover_card_html}
 
         <div class="glass-card rounded-2xl p-5 border-amber-400/25 bg-amber-500/[0.05]">
           <div class="text-xs font-medium text-amber-300/90">Total Premium Due</div>
@@ -590,6 +705,7 @@ def generate_portfolio_html(
 
   <!-- Main Body Content -->
   <main class="max-w-6xl mx-auto px-4 sm:px-6 -mt-8 relative z-20 flex-1 pb-16 space-y-6">
+    {bonus_banner_html}
 
     <!-- Explainer Callout Strip for First-Time Users -->
     <div class="bg-gradient-to-r from-blue-900 to-indigo-950 rounded-2xl p-4 sm:p-5 text-white shadow-md border border-blue-800/60">
@@ -645,7 +761,7 @@ def generate_portfolio_html(
               <th class="py-3.5 px-4">Insured Member</th>
               <th class="py-3.5 px-4">Plan Name</th>
               <th class="py-3.5 px-4">Policy Number</th>
-              <th class="py-3.5 px-4 text-right">Sum Assured</th>
+              <th class="py-3.5 px-4 text-right">Sum Assured</th>{compact_bonus_ths}
               <th class="py-3.5 px-4 text-center">Due Date</th>
               <th class="py-3.5 px-4 text-right text-amber-300">Annual Premium</th>
               <th class="py-3.5 px-4 text-center">Status</th>
@@ -657,7 +773,7 @@ def generate_portfolio_html(
               <td colspan="4" class="py-4 px-4 uppercase tracking-wider text-slate-300">
                 Consolidated Total — {num_policies} {'Policy' if num_policies == 1 else 'Policies'}, {num_members} Family {'Member' if num_members == 1 else 'Members'}
               </td>
-              <td class="py-4 px-4 text-right font-black text-white text-sm">₹{_fmt_currency(total_cover)}</td>
+              <td class="py-4 px-4 text-right font-black text-white text-sm">₹{_fmt_currency(total_cover)}</td>{compact_bonus_totals_tds}
               <td class="py-4 px-4 text-center text-slate-400">{due_date_str}</td>
               <td class="py-4 px-4 text-right font-black text-amber-300 text-base">₹{_fmt_currency(total_premium)}</td>
               <td class="text-center px-4">
@@ -960,6 +1076,9 @@ def generate_portfolio_excel(
     grouped_members = _group_member_rows(rows)
     total_premium = sum(_parse_premium(r.get("premium", 0)) for r in rows)
     total_cover = sum(_parse_sum(r.get("sum_insured", 0)) for r in rows)
+    total_bonus = sum(_parse_sum(r.get("cumulative_bonus", 0)) for r in rows)
+    total_effective = total_cover + total_bonus
+    has_bonus = total_bonus > 0
 
     wb = openpyxl.Workbook()
     navy_fill = PatternFill("solid", fgColor="0F172A")
@@ -991,9 +1110,16 @@ def generate_portfolio_excel(
         ws["A2"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
         ws.row_dimensions[2].height = 20
 
+        cover_summary = (
+            f"Base Sum Assured: ₹{_fmt_currency(total_cover)}   |   "
+            f"Cumulative Bonus: ₹{_fmt_currency(total_bonus)}   |   "
+            f"Total Effective Coverage: ₹{_fmt_currency(total_effective)}"
+            if has_bonus
+            else f"Total Sum Assured: ₹{_fmt_currency(total_cover)}"
+        )
         ws["A3"] = (
             f"Policies: {len(rows)}   |   Members: {len(grouped_members)}   |   "
-            f"Total Sum Assured: ₹{_fmt_currency(total_cover)}   |   Total Annual Premium: ₹{_fmt_currency(total_premium)}"
+            f"{cover_summary}   |   Total Annual Premium: ₹{_fmt_currency(total_premium)}"
         )
         ws["A3"].font = Font(name="Calibri", size=10, bold=True, color="1E3A8A")
         ws["A3"].fill = summary_fill
@@ -1005,18 +1131,26 @@ def generate_portfolio_excel(
     ws1 = wb.active
     ws1.title = "Policy Breakdown"
     ws1.views.sheetView[0].showGridLines = True
-    _style_banner(ws1, 10, "Detailed Policy-by-Policy Breakdown")
+    max_col1 = 12 if has_bonus else 10
+    _style_banner(ws1, max_col1, "Detailed Policy-by-Policy Breakdown")
 
     headers1 = [
         "S.No", "Insured Member", "Mobile", "DOB", "Plan / Product",
-        "Cover Category", "Policy Number", "Sum Assured (₹)", "Annual Premium (₹)", "Renewal Due Date",
+        "Cover Category", "Policy Number", "Sum Assured (₹)",
     ]
+    if has_bonus:
+        headers1.extend(["Cumulative Bonus (₹)", "Total Coverage (₹)"])
+    headers1.extend(["Annual Premium (₹)", "Renewal Due Date"])
+
+    currency_cols1 = (8, 9, 10, 11) if has_bonus else (8, 9)
+    prem_col1 = 11 if has_bonus else 9
+    due_col1 = 12 if has_bonus else 10
     ws1.row_dimensions[5].height = 24
     for col_idx, h in enumerate(headers1, 1):
         c = ws1.cell(row=5, column=col_idx, value=h)
         c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
         c.fill = hdr_fill
-        c.alignment = Alignment(horizontal="center" if col_idx in (1, 3, 4, 7, 10) else ("right" if col_idx in (8, 9) else "left"), vertical="center")
+        c.alignment = Alignment(horizontal="center" if col_idx in (1, 3, 4, 7, due_col1) else ("right" if col_idx in currency_cols1 else "left"), vertical="center")
         c.border = cell_border
 
     row_num = 6
@@ -1031,10 +1165,15 @@ def generate_portfolio_excel(
             pno_val = str(r.get("policy_no", "")).strip()
             dob_val = str(r.get("dob", "")).strip()
             sum_val = _parse_sum(r.get("sum_insured", 0))
+            bon_val = _parse_sum(r.get("cumulative_bonus", 0))
             prem_val = _parse_premium(r.get("premium", 0))
             due_val = str(r.get("expiry_date", "")).strip()
 
-            vals = [s_no, disp_name, mobile_val, dob_val, meta["full_name"], meta["label"], pno_val, sum_val, prem_val, due_val]
+            vals = [s_no, disp_name, mobile_val, dob_val, meta["full_name"], meta["label"], pno_val, sum_val]
+            if has_bonus:
+                vals.extend([bon_val, f"=H{row_num}+I{row_num}"])
+            vals.extend([prem_val, due_val])
+
             ws1.row_dimensions[row_num].height = 20
             for col_idx, val in enumerate(vals, 1):
                 c = ws1.cell(row=row_num, column=col_idx, value=val)
@@ -1044,10 +1183,10 @@ def generate_portfolio_excel(
                 if col_idx in (3, 7):
                     c.number_format = "@"
                     c.alignment = Alignment(horizontal="center", vertical="center")
-                elif col_idx in (8, 9):
+                elif col_idx in currency_cols1:
                     c.number_format = INDIAN_RUPEE_FMT
                     c.alignment = Alignment(horizontal="right", vertical="center")
-                elif col_idx in (1, 4, 10):
+                elif col_idx in (1, 4, due_col1):
                     c.alignment = Alignment(horizontal="center", vertical="center")
                 else:
                     c.alignment = Alignment(horizontal="left", vertical="center")
@@ -1055,7 +1194,7 @@ def generate_portfolio_excel(
 
     last_data = row_num - 1
     ws1.row_dimensions[row_num].height = 24
-    for col_idx in range(1, 11):
+    for col_idx in range(1, max_col1 + 1):
         c = ws1.cell(row=row_num, column=col_idx)
         c.fill = total_fill
         c.border = total_border
@@ -1064,39 +1203,66 @@ def generate_portfolio_excel(
     sum_c = ws1.cell(row=row_num, column=8, value=f"=SUM(H6:H{last_data})" if last_data >= 6 else 0)
     sum_c.number_format = INDIAN_RUPEE_FMT
     sum_c.alignment = Alignment(horizontal="right", vertical="center")
-    prem_c = ws1.cell(row=row_num, column=9, value=f"=SUM(I6:I{last_data})" if last_data >= 6 else 0)
+    if has_bonus:
+        bon_c = ws1.cell(row=row_num, column=9, value=f"=SUM(I6:I{last_data})" if last_data >= 6 else 0)
+        bon_c.number_format = INDIAN_RUPEE_FMT
+        bon_c.alignment = Alignment(horizontal="right", vertical="center")
+        eff_c = ws1.cell(row=row_num, column=10, value=f"=SUM(J6:J{last_data})" if last_data >= 6 else 0)
+        eff_c.number_format = INDIAN_RUPEE_FMT
+        eff_c.alignment = Alignment(horizontal="right", vertical="center")
+    prem_col_letter = get_column_letter(prem_col1)
+    prem_c = ws1.cell(row=row_num, column=prem_col1, value=f"=SUM({prem_col_letter}6:{prem_col_letter}{last_data})" if last_data >= 6 else 0)
     prem_c.number_format = INDIAN_RUPEE_FMT
     prem_c.alignment = Alignment(horizontal="right", vertical="center")
 
     ws1.freeze_panes = "A6"
-    ws1.auto_filter.ref = f"A5:J{last_data}" if last_data >= 6 else "A5:J5"
+    last_letter1 = get_column_letter(max_col1)
+    ws1.auto_filter.ref = f"A5:{last_letter1}{last_data}" if last_data >= 6 else f"A5:{last_letter1}5"
 
-    widths1 = [6, 26, 15, 13, 32, 22, 22, 19, 20, 16]
+    widths1 = [6, 26, 15, 13, 32, 22, 22, 19, 21, 21, 20, 16] if has_bonus else [6, 26, 15, 13, 32, 22, 22, 19, 20, 16]
     for idx, w in enumerate(widths1, 1):
         ws1.column_dimensions[get_column_letter(idx)].width = w
 
     # ── Sheet 2: Member Summary ────────────────────────────────
     ws2 = wb.create_sheet("Member Summary")
     ws2.views.sheetView[0].showGridLines = True
-    _style_banner(ws2, 6, "Member-Wise Consolidated Totals")
+    max_col2 = 8 if has_bonus else 6
+    _style_banner(ws2, max_col2, "Member-Wise Consolidated Totals")
 
-    headers2 = ["S.No", "Insured Member", "Mobile", "Policies", "Total Sum Assured (₹)", "Total Annual Premium (₹)"]
+    headers2 = ["S.No", "Insured Member", "Mobile", "Policies", "Base Sum Assured (₹)" if has_bonus else "Total Sum Assured (₹)"]
+    if has_bonus:
+        headers2.extend(["Cumulative Bonus (₹)", "Total Coverage (₹)"])
+    headers2.append("Total Annual Premium (₹)")
+
+    currency_cols2 = (5, 6, 7, 8) if has_bonus else (5, 6)
+    prem_col2 = 8 if has_bonus else 6
     ws2.row_dimensions[5].height = 24
     for col_idx, h in enumerate(headers2, 1):
         c = ws2.cell(row=5, column=col_idx, value=h)
         c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
         c.fill = hdr_fill
-        c.alignment = Alignment(horizontal="center" if col_idx in (1, 3, 4) else ("right" if col_idx in (5, 6) else "left"), vertical="center")
+        c.alignment = Alignment(horizontal="center" if col_idx in (1, 3, 4) else ("right" if col_idx in currency_cols2 else "left"), vertical="center")
         c.border = cell_border
 
     r2 = 6
+    sheet1_cached = {f"H{row_num}": total_cover, f"{prem_col_letter}{row_num}": total_premium}
+    if has_bonus:
+        sheet1_cached[f"I{row_num}"] = total_bonus
+        sheet1_cached[f"J{row_num}"] = total_effective
+    sheet2_cached = {}
+
     for idx, (member_name, member_rows) in enumerate(grouped_members, 1):
         fill = zebra_fill if idx % 2 == 0 else white_fill
         disp_name = member_name.title() if member_name.isupper() else member_name
         mob = next((_norm_phone(r.get("mobile", "")) or str(r.get("mobile", "")).strip() for r in member_rows if str(r.get("mobile", "")).strip()), "")
         m_cover = sum(_parse_sum(r.get("sum_insured", 0)) for r in member_rows)
+        m_bonus = sum(_parse_sum(r.get("cumulative_bonus", 0)) for r in member_rows)
         m_prem = sum(_parse_premium(r.get("premium", 0)) for r in member_rows)
-        vals = [idx, disp_name, mob, len(member_rows), m_cover, m_prem]
+        vals = [idx, disp_name, mob, len(member_rows), m_cover]
+        if has_bonus:
+            vals.extend([m_bonus, f"=E{r2}+F{r2}"])
+            sheet2_cached[f"G{r2}"] = m_cover + m_bonus
+        vals.append(m_prem)
         ws2.row_dimensions[r2].height = 20
         for col_idx, val in enumerate(vals, 1):
             c = ws2.cell(row=r2, column=col_idx, value=val)
@@ -1106,7 +1272,7 @@ def generate_portfolio_excel(
             if col_idx == 3:
                 c.number_format = "@"
                 c.alignment = Alignment(horizontal="center", vertical="center")
-            elif col_idx in (5, 6):
+            elif col_idx in currency_cols2:
                 c.number_format = INDIAN_RUPEE_FMT
                 c.alignment = Alignment(horizontal="right", vertical="center")
             elif col_idx in (1, 4):
@@ -1117,7 +1283,7 @@ def generate_portfolio_excel(
 
     last2 = r2 - 1
     ws2.row_dimensions[r2].height = 24
-    for col_idx in range(1, 7):
+    for col_idx in range(1, max_col2 + 1):
         c = ws2.cell(row=r2, column=col_idx)
         c.fill = total_fill
         c.border = total_border
@@ -1129,21 +1295,41 @@ def generate_portfolio_excel(
     c_cov = ws2.cell(row=r2, column=5, value=f"=SUM(E6:E{last2})" if last2 >= 6 else 0)
     c_cov.number_format = INDIAN_RUPEE_FMT
     c_cov.alignment = Alignment(horizontal="right", vertical="center")
-    c_prm = ws2.cell(row=r2, column=6, value=f"=SUM(F6:F{last2})" if last2 >= 6 else 0)
+    if has_bonus:
+        c_bon2 = ws2.cell(row=r2, column=6, value=f"=SUM(F6:F{last2})" if last2 >= 6 else 0)
+        c_bon2.number_format = INDIAN_RUPEE_FMT
+        c_bon2.alignment = Alignment(horizontal="right", vertical="center")
+        c_eff2 = ws2.cell(row=r2, column=7, value=f"=SUM(G6:G{last2})" if last2 >= 6 else 0)
+        c_eff2.number_format = INDIAN_RUPEE_FMT
+        c_eff2.alignment = Alignment(horizontal="right", vertical="center")
+    prem_col_letter2 = get_column_letter(prem_col2)
+    c_prm = ws2.cell(row=r2, column=prem_col2, value=f"=SUM({prem_col_letter2}6:{prem_col_letter2}{last2})" if last2 >= 6 else 0)
     c_prm.number_format = INDIAN_RUPEE_FMT
     c_prm.alignment = Alignment(horizontal="right", vertical="center")
 
     ws2.freeze_panes = "A6"
-    widths2 = [6, 28, 15, 11, 24, 24]
+    widths2 = [6, 28, 15, 11, 22, 22, 22, 24] if has_bonus else [6, 28, 15, 11, 24, 24]
     for idx, w in enumerate(widths2, 1):
         ws2.column_dimensions[get_column_letter(idx)].width = w
+
+    # Rebuild sheet1 per-row cached values cleanly:
+    for row_off, r_dict in enumerate([r for _, mrows in grouped_members for r in mrows], start=6):
+        if has_bonus:
+            sheet1_cached[f"J{row_off}"] = _parse_sum(r_dict.get("sum_insured", 0)) + _parse_sum(r_dict.get("cumulative_bonus", 0))
+
+    sheet2_cached[f"D{r2}"] = s_no
+    sheet2_cached[f"E{r2}"] = total_cover
+    if has_bonus:
+        sheet2_cached[f"F{r2}"] = total_bonus
+        sheet2_cached[f"G{r2}"] = total_effective
+    sheet2_cached[f"{prem_col_letter2}{r2}"] = total_premium
 
     out = io.BytesIO()
     wb.save(out)
     return _inject_xlsx_cached_values(
         out.getvalue(),
         {
-            "xl/worksheets/sheet1.xml": {f"H{row_num}": total_cover, f"I{row_num}": total_premium},
-            "xl/worksheets/sheet2.xml": {f"D{r2}": s_no, f"E{r2}": total_cover, f"F{r2}": total_premium},
+            "xl/worksheets/sheet1.xml": sheet1_cached,
+            "xl/worksheets/sheet2.xml": sheet2_cached,
         },
     )

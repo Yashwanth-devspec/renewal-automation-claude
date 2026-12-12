@@ -253,6 +253,7 @@ COLUMNS = [
     "grace_expiry",   # DD-MM-YYYY — grace tab only; empty in notice/reminder
     "premium",
     "addon_premium",
+    "cumulative_bonus",
     "mobile",
     "product_type",
     "sum_insured",    # e.g. 1000000
@@ -691,6 +692,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame, seen_ids: Optional[set] = No
             card_data["pdf_path"] = ""
             card_data["dob"] = ""
             card_data["addon_premium"] = ""
+            card_data["cumulative_bonus"] = ""
             if SKIP_DOWNLOAD:
                 log(f"  ⏭  Skipping PDF download ({RENEWAL_MODE} mode)")
             else:
@@ -1652,6 +1654,13 @@ def extract_addon_premium(pdf_path: str) -> str:
     return _indian_number(int(val)) if val else ""
 
 
+def extract_cumulative_bonus(pdf_path: str) -> str:
+    """Extract Cumulative Bonus directly from a saved Star Health renewal notice PDF."""
+    import customers as _customers
+    val = _customers.extract_cumulative_bonus(pdf_path)
+    return _indian_number(int(val)) if val else ""
+
+
 # ─────────────────────────────────────────────────────────────
 def _extract_pdf_ground_truth(pdf_path: str) -> dict:
     """
@@ -1666,6 +1675,7 @@ def _extract_pdf_ground_truth(pdf_path: str) -> dict:
         "policy_no": "",
         "premium": "",
         "addon_premium": "",
+        "cumulative_bonus": "",
         "product_type": "",
         "dob": ""
     }
@@ -1716,8 +1726,9 @@ def _extract_pdf_ground_truth(pdf_path: str) -> dict:
                 except ValueError:
                     pass
 
-        # 4. Optional Add-on Premium
+        # 4. Optional Add-on Premium & Cumulative Bonus
         out["addon_premium"] = extract_addon_premium_from_text(text)
+        out["cumulative_bonus"] = extract_cumulative_bonus(pdf_path)
 
         # 5. Adult 1 DOB
         out["dob"] = _extract_dob_from_pdf(pdf_path)
@@ -1758,6 +1769,8 @@ def _apply_verified_pdf_ground_truth(customer: dict, gt: dict, expected_policy_n
         customer["premium"] = gt["premium"]
     if gt.get("addon_premium"):
         customer["addon_premium"] = gt["addon_premium"]
+    if gt.get("cumulative_bonus"):
+        customer["cumulative_bonus"] = gt["cumulative_bonus"]
     if gt.get("product_type"):
         if not customer.get("product_type") or len(gt["product_type"]) > len(customer.get("product_type", "")):
             customer["product_type"] = gt["product_type"]

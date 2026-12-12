@@ -1208,8 +1208,8 @@ def _resolve_policy_pdf(ws: Workspace, policy_no: str, stored_path: str = "") ->
 
 
 def _policy_addon_lookup(ws: Workspace, policy_nos: list) -> dict:
-    """Return {policy_no: {premium, addon_premium, exclude_addon}} from customers.db,
-    backfilling addon_premium from any saved renewal PDF on disk when missing."""
+    """Return {policy_no: {premium, addon_premium, exclude_addon, cumulative_bonus}} from customers.db,
+    backfilling addon_premium and cumulative_bonus from any saved renewal PDF on disk when missing."""
     clean_nos = list(dict.fromkeys(_clean_str(p) for p in policy_nos if _clean_str(p)))
     if not clean_nos or not os.path.exists(ws.book_db):
         return {}
@@ -1218,46 +1218,62 @@ def _policy_addon_lookup(ws: Workspace, policy_nos: list) -> dict:
     try:
         placeholders = ",".join("?" for _ in clean_nos)
         rows = conn.execute(
-            f"""SELECT policy_no, premium, addon_premium, exclude_addon, pdf_path
+            f"""SELECT policy_no, premium, addon_premium, exclude_addon, cumulative_bonus, pdf_path
                 FROM policies WHERE policy_no IN ({placeholders})""",
             clean_nos,
         ).fetchall()
-        updates = []
+        addon_updates = []
+        bonus_updates = []
+        now_iso = datetime.now().isoformat(timespec="seconds")
         for r in rows:
             pno = _clean_str(r["policy_no"])
             addon = r["addon_premium"] or ""
-            if not addon:
+            bonus = (r["cumulative_bonus"] or "") if "cumulative_bonus" in r.keys() else ""
+            if (not addon or not bonus):
                 resolved = _resolve_policy_pdf(ws, pno, r["pdf_path"])
                 if resolved:
-                    addon = customers.extract_addon_premium(resolved)
-                    if addon:
-                        updates.append((addon, datetime.now().isoformat(timespec="seconds"), pno))
+                    if not addon:
+                        addon = customers.extract_addon_premium(resolved)
+                        if addon:
+                            addon_updates.append((addon, now_iso, pno))
+                    if not bonus:
+                        bonus = customers.extract_cumulative_bonus(resolved)
+                        if bonus:
+                            bonus_updates.append((bonus, now_iso, pno))
             out[pno] = {
                 "premium": r["premium"] or "",
                 "addon_premium": addon,
                 "exclude_addon": r["exclude_addon"] or "",
+                "cumulative_bonus": bonus,
             }
-        if updates:
+        if addon_updates or bonus_updates:
             with conn:
-                conn.executemany("UPDATE policies SET addon_premium=?, updated_at=? WHERE policy_no=?", updates)
+                if addon_updates:
+                    conn.executemany("UPDATE policies SET addon_premium=?, updated_at=? WHERE policy_no=?", addon_updates)
+                if bonus_updates:
+                    conn.executemany("UPDATE policies SET cumulative_bonus=?, updated_at=? WHERE policy_no=?", bonus_updates)
     finally:
         conn.close()
     return out
 
 
 def _apply_effective_addon(item: dict, db_info: dict = None) -> None:
-    """Populate addon_premium, base_premium, total_premium, exclude_addon and effective premium on item."""
+    """Populate addon_premium, base_premium, total_premium, exclude_addon, cumulative_bonus, and effective premium on item."""
     info = db_info or {}
     total_raw = info.get("premium") or item.get("total_premium") or item.get("premium") or ""
     addon_raw = info.get("addon_premium") or item.get("addon_premium") or ""
+    bonus_raw = info.get("cumulative_bonus") or item.get("cumulative_bonus") or ""
     excl_raw = info.get("exclude_addon") if "exclude_addon" in info else item.get("exclude_addon", "")
     tot_s = customers.amount(total_raw)
     add_s = customers.amount(addon_raw)
+    bon_s = customers.amount(bonus_raw)
     tot = int(tot_s) if tot_s else 0
     add = int(add_s) if add_s else 0
+    bon = int(bon_s) if bon_s else 0
     excluded = str(excl_raw or "").strip().lower() in ("1", "true", "yes")
     eff_s = customers.effective_premium(tot, add, "1" if excluded else "0")
 
+    item["cumulative_bonus"] = _indian(bon) if bon > 0 else ""
     item["total_premium"] = _indian(tot) if tot > 0 else (item.get("premium") or "")
     if 0 < add < tot:
         item["addon_premium"] = _indian(add)
@@ -1274,7 +1290,7 @@ def _apply_effective_addon(item: dict, db_info: dict = None) -> None:
 
 def _monthly_rows(ws: Workspace, month: str, include_paths: bool = False) -> list:
     """Return all saved policies in customers.db expiring in `month` (YYYY-MM),
-    enriched with sent_history status, add-on metadata, and PDF availability."""
+    enriched with sent_history status, add-on metadata, cumulative bonus, and PDF availability."""
     if not re.fullmatch(r"\d{4}-\d{2}", month or ""):
         raise HTTPException(status_code=400, detail="Month must be YYYY-MM")
     if not os.path.exists(ws.book_db):
@@ -1283,7 +1299,7 @@ def _monthly_rows(ws: Workspace, month: str, include_paths: bool = False) -> lis
     try:
         db_rows = conn.execute(
             """SELECT policy_no, proposer_name, product, to_date, grace_expiry, mobile,
-                      premium, addon_premium, exclude_addon, sum_insured, dob, pdf_path,
+                      premium, addon_premium, exclude_addon, cumulative_bonus, sum_insured, dob, pdf_path,
                       renewed_by, manual_status, first_seen, updated_at
                FROM policies
                WHERE substr(to_date, 1, 7) = ?
@@ -1291,21 +1307,33 @@ def _monthly_rows(ws: Workspace, month: str, include_paths: bool = False) -> lis
             (month,),
         ).fetchall()
         updates = []
+        bonus_updates = []
         resolved_by_pno = {}
+        now_iso = datetime.now().isoformat(timespec="seconds")
         for r in db_rows:
             pno = _clean_str(r["policy_no"])
             resolved = _resolve_policy_pdf(ws, pno, r["pdf_path"])
             resolved_by_pno[pno] = resolved
-            if not (r["addon_premium"] or "") and resolved:
-                found = customers.extract_addon_premium(resolved)
-                if found:
-                    updates.append((found, datetime.now().isoformat(timespec="seconds"), pno))
-        if updates:
+            if resolved:
+                if not (r["addon_premium"] or ""):
+                    found = customers.extract_addon_premium(resolved)
+                    if found:
+                        updates.append((found, now_iso, pno))
+                if not ((r["cumulative_bonus"] or "") if "cumulative_bonus" in r.keys() else ""):
+                    found_b = customers.extract_cumulative_bonus(resolved)
+                    if found_b:
+                        bonus_updates.append((found_b, now_iso, pno))
+        if updates or bonus_updates:
             with conn:
-                conn.executemany("UPDATE policies SET addon_premium=?, updated_at=? WHERE policy_no=?", updates)
+                if updates:
+                    conn.executemany("UPDATE policies SET addon_premium=?, updated_at=? WHERE policy_no=?", updates)
+                if bonus_updates:
+                    conn.executemany("UPDATE policies SET cumulative_bonus=?, updated_at=? WHERE policy_no=?", bonus_updates)
             updated_map = {pno: found for found, _, pno in updates}
+            bonus_map = {pno: found_b for found_b, _, pno in bonus_updates}
         else:
             updated_map = {}
+            bonus_map = {}
     finally:
         conn.close()
 
@@ -1320,6 +1348,7 @@ def _monthly_rows(ws: Workspace, month: str, include_paths: bool = False) -> lis
         r_sent = hist.get(("reminder", pno, exp), "")
         resolved_pdf = resolved_by_pno.get(pno, "")
         addon_val = updated_map.get(pno) or (r["addon_premium"] or "")
+        bonus_val = bonus_map.get(pno) or ((r["cumulative_bonus"] or "") if "cumulative_bonus" in r.keys() else "")
         excl_val = (r["exclude_addon"] or "") if "exclude_addon" in r.keys() else ""
         live = csv_by_pno.get(pno, {})
         if r["renewed_by"]:
@@ -1358,6 +1387,7 @@ def _monthly_rows(ws: Workspace, month: str, include_paths: bool = False) -> lis
         _apply_effective_addon(item, {
             "premium": r["premium"] or live.get("premium", ""),
             "addon_premium": addon_val or live.get("addon_premium", ""),
+            "cumulative_bonus": bonus_val or live.get("cumulative_bonus", ""),
             "exclude_addon": excl_val,
         })
         if include_paths:
@@ -1637,7 +1667,7 @@ def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = D
         try:
             for pno in missing:
                 r = conn.execute(
-                    """SELECT policy_no, proposer_name, product, to_date, mobile, premium, sum_insured, dob
+                    """SELECT policy_no, proposer_name, product, to_date, mobile, premium, cumulative_bonus, sum_insured, dob
                        FROM policies WHERE policy_no=?""",
                     (pno,),
                 ).fetchone()
@@ -1648,6 +1678,7 @@ def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = D
                         "expiry_date": _iso_to_ddmmyyyy(r["to_date"]),
                         "mobile": r["mobile"] or "",
                         "premium": _indian(r["premium"]) if r["premium"] else "",
+                        "cumulative_bonus": r["cumulative_bonus"] if "cumulative_bonus" in r.keys() else "",
                         "sum_insured": r["sum_insured"] or "",
                         "product_type": r["product"] or "",
                         "dob": r["dob"] or "",

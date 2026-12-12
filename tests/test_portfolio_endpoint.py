@@ -291,6 +291,73 @@ class TestPortfolioAndMonthlyRenewals(unittest.TestCase):
         self.assertEqual(res2["premium"], "85,105")
         self.assertFalse(res2["exclude_addon"])
 
+    def test_cumulative_bonus_portfolio_highlight_and_excel(self):
+        import io
+        import zipfile
+        import xml.etree.ElementTree as ET
+        import customers
+        import backend.main as main
+        import portfolio_generator as pg
+
+        ws = self._seed_workspace("bonus_test")
+        pno = "3251111610110913"
+        pno_nobonus = "3363112105065053"
+        conn = customers.connect(ws.book_db)
+        with conn:
+            conn.execute(
+                """INSERT INTO policies
+                   (policy_no, proposer_name, product, premium, cumulative_bonus, sum_insured, to_date, mobile, sources)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (pno, "MR.V.RAM.K.RAO", "COMPREHENSIVE", "56711", "1000000", "1000000", "2026-12-20", "9876543210", "scrape"),
+            )
+            conn.execute(
+                """INSERT INTO policies
+                   (policy_no, proposer_name, product, premium, cumulative_bonus, sum_insured, to_date, mobile, sources)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (pno_nobonus, "BASAVARAJ BALIGAR", "SUPER SURPLUS", "5815", "", "2500000", "2026-12-08", "9999999999", "scrape"),
+            )
+        conn.close()
+
+        # Mixed portfolio: customer with 10L Sum + 10L Bonus = 20L, plus 25L no-bonus policy
+        html = main.generate_portfolio_endpoint(
+            main.GeneratePortfolioRequest(policy_nos=[pno], title="Ram Rao Family", format="html"),
+            ws,
+        ).body.decode("utf-8")
+        self.assertIn("₹20 Lakhs", html)
+        self.assertIn("20,00,000", html)
+        self.assertIn("10,00,000", html)
+        self.assertIn("Cumulative Bonus", html)
+
+        # Policy with NO cumulative bonus should stay clean and not show any bonus banner
+        html_no_bonus = main.generate_portfolio_endpoint(
+            main.GeneratePortfolioRequest(policy_nos=[pno_nobonus], title="No Bonus Family", format="html"),
+            ws,
+        ).body.decode("utf-8")
+        self.assertNotIn("Earned No-Claim Cumulative Bonus", html_no_bonus)
+        self.assertNotIn("Total Coverage Value", html_no_bonus)
+        self.assertIn("25,00,000", html_no_bonus)
+
+        # Excel workbook with bonus should include Cumulative Bonus & Total Coverage cached formula totals
+        xlsx_bytes = main.generate_portfolio_endpoint(
+            main.GeneratePortfolioRequest(policy_nos=[pno, pno_nobonus], title="Combined Group", format="xlsx"),
+            ws,
+        ).body
+        with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as zf:
+            s2 = ET.fromstring(zf.read("xl/worksheets/sheet2.xml"))
+            ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+            cell_map = {c.attrib["r"]: (c.find("m:v", ns).text if c.find("m:v", ns) is not None else "")
+                        for c in s2.findall(".//m:c", ns)}
+            # Row 8 is total: E8=Base(3500000), F8=Bonus(1000000), G8=Total(4500000), H8=Prem(62526)
+            self.assertEqual(cell_map.get("E8"), "3500000")
+            self.assertEqual(cell_map.get("F8"), "1000000")
+            self.assertEqual(cell_map.get("G8"), "4500000")
+            self.assertEqual(cell_map.get("H8"), "62526")
+
+        # Real PDF regression check if present in local workspace downloads
+        real_rao = "/Users/yashwanth/Library/Application Support/StarRenewals/data/advisors/me/downloads/December 2026/Mr.V.Ram.K.Rao (comp) 3251111610110913.pdf"
+        if os.path.exists(real_rao):
+            self.assertEqual(customers.extract_cumulative_bonus(real_rao), "1000000")
+
 
 if __name__ == "__main__":
     unittest.main()
