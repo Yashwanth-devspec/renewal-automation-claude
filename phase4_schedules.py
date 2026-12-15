@@ -1,0 +1,825 @@
+"""
+phase4_schedules.py
+───────────────────
+Post-payment Policy Schedule (Bond) automation — completely isolated from the
+existing Notice / Reminder / Grace scraping (phase1_scraper.py) and WhatsApp
+sending (phase2_whatsapp.py) workflows.
+
+Supports two actions via SCHEDULE_ACTION env var:
+  1. "fetch" (default): Opens ATOM Pro → Renewals → Renewed tab (filtering by
+     Today / Last 3 / 7 / 15 / 30 days / Custom Date), captures Prev → Current
+     policy links, opens View Details → Download Center → Policy Schedule to
+     download the complete multi-page Policy Schedule PDF (with Certificate of
+     Insurance search by mobile + future expiry date as fallback), and saves
+     everything into customers.db.
+  2. "send": Sends the complete Policy Schedule PDF + short confirmation message
+     on WhatsApp for selected rows in SCHEDULE_JOBS using phase2_whatsapp's
+     safety checks, and marks schedule_sent_at in customers.db.
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import sys
+import time
+import urllib.parse
+from datetime import datetime, date, timedelta
+from typing import Optional
+
+import browser as chrome
+import customers as book
+from config import ADVISOR_NAME, ADVISOR_COMPANY, DATA_DIR
+from sites import (
+    PORTAL_URL,
+    PORTAL_RENEWAL_PATH,
+    PORTAL_LOGIN_HINTS,
+    TAB_RENEWED,
+    RENEWED_DETAILS_URL,
+    CERTIFICATES_URL,
+    MENU_CALL,
+    BTN_POLICY_SCHEDULE,
+)
+
+
+def log(msg: str):
+    ts = datetime.now().strftime("%H:%M:%S")
+    print(f"[{ts}] {msg}", flush=True)
+
+
+BOOK_DB = os.environ.get("BOOK_DB", os.path.join(DATA_DIR, "customers.db"))
+SCHEDULES_DIR = os.environ.get("SCHEDULES_DIR", os.path.join(DATA_DIR, "downloads", "schedules"))
+STOP_FLAG = os.path.join(DATA_DIR, "stop.flag")
+SCHEDULE_ACTION = os.environ.get("SCHEDULE_ACTION", "fetch").strip().lower()
+RENEWED_FILTER = os.environ.get("RENEWED_FILTER", "last7Days").strip()
+SCHEDULE_FROM = os.environ.get("SCHEDULE_FROM", "").strip()
+SCHEDULE_TO = os.environ.get("SCHEDULE_TO", "").strip()
+SCHEDULE_JOBS = os.environ.get("SCHEDULE_JOBS", os.path.join(DATA_DIR, "schedule_jobs.json"))
+SCHEDULE_FALLBACK_LIST = os.environ.get("SCHEDULE_FALLBACK_LIST", "").strip()
+FORCE_REDOWNLOAD = os.environ.get("FORCE_REDOWNLOAD", "").strip().lower() in ("1", "true", "yes")
+MAX_FAILS_IN_A_ROW = 3
+
+FILTER_LABELS = {
+    "today": "Today",
+    "last3Days": "Last 3 days",
+    "last7Days": "Last 7 days",
+    "last15Days": "Last 15 days",
+    "last30Days": "Last 30 days",
+    "custom": "Custom Date",
+}
+
+
+def _stop_requested() -> bool:
+    return os.path.exists(STOP_FLAG)
+
+
+def _clean_str(val) -> str:
+    if val is None:
+        return ""
+    s = str(val).strip()
+    if s.startswith('="') and s.endswith('"'):
+        s = s[2:-1].strip()
+    elif s.startswith("='") and s.endswith("'"):
+        s = s[2:-1].strip()
+    s = s.strip().strip('"').strip("'").strip()
+    return "" if s.lower() in ("nan", "none", "null") else s
+
+
+def _display_policy_no(pno: str) -> str:
+    return re.sub(r"_split\d*$", "", _clean_str(pno), flags=re.IGNORECASE)
+
+
+def _sanitize_filename(name: str) -> str:
+    return re.sub(r'[\\/*?:"<>|]+', "", _clean_str(name)).strip() or "Customer"
+
+
+def _indian_currency(val) -> str:
+    raw = re.sub(r"[^\d]", "", str(val or ""))
+    if not raw:
+        return ""
+    s = str(int(raw))
+    if len(s) <= 3:
+        return s
+    res = s[-3:]
+    s = s[:-3]
+    while s:
+        res = s[-2:] + "," + res if len(s) > 2 else s + "," + res
+        s = s[:-2]
+    return res
+
+
+def _fmt_nice_date(raw: str) -> str:
+    s = _clean_str(raw)
+    if not s:
+        return ""
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d-%b-%Y"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%d %b %Y")
+        except ValueError:
+            pass
+    return s
+
+
+def _schedule_filename(name: str, product: str, policy_no: str) -> str:
+    short_p = _clean_str(product)
+    up = short_p.upper()
+    if "COMPREHENSIVE" in up:
+        tag = "comp"
+    elif "OPTIMA" in up:
+        tag = "fho"
+    elif "ASSURE" in up:
+        tag = "ha"
+    elif "ACCIDENT" in up:
+        tag = "PA"
+    elif "SUPER SURPLUS" in up or "SURPLUS" in up:
+        tag = "ss"
+    elif "WOMEN" in up:
+        tag = "WC"
+    elif "SENIOR" in up or "RED CARPET" in up:
+        tag = "SC"
+    else:
+        tag = re.sub(r"[^A-Za-z0-9]", "", short_p)[:10] or "pol"
+    clean_pno = _sanitize_filename(_display_policy_no(policy_no))
+    clean_name = _sanitize_filename(re.sub(r"\s+", " ", name)).title()
+    return f"{clean_name} ({tag}) {clean_pno}_schedule.pdf"
+
+
+def _is_valid_pdf(path: str) -> bool:
+    if not path or not os.path.exists(path) or os.path.getsize(path) < 512:
+        return False
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"%PDF"
+    except OSError:
+        return False
+
+
+def _save_download_to_pdf(download, final_path: str) -> str:
+    os.makedirs(os.path.dirname(final_path), exist_ok=True)
+    tmp_path = final_path + ".download"
+    if download.url.startswith("data:"):
+        import base64
+        idx = download.url.find("base64,")
+        if idx != -1:
+            with open(tmp_path, "wb") as f:
+                f.write(base64.b64decode(download.url[idx + 7:]))
+        else:
+            download.save_as(tmp_path)
+    else:
+        download.save_as(tmp_path)
+
+    if not _is_valid_pdf(tmp_path):
+        with open(tmp_path, "rb") as f:
+            content = f.read()
+        pdf_start = content.find(b"%PDF-")
+        if pdf_start == -1:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise RuntimeError("Downloaded file is not a valid PDF")
+        pdf_end = content.rfind(b"%%EOF")
+        pdf_bytes = content[pdf_start:pdf_end + 5] if pdf_end != -1 else content[pdf_start:]
+        with open(tmp_path, "wb") as f:
+            f.write(pdf_bytes)
+
+    os.replace(tmp_path, final_path)
+    return final_path
+
+
+def _is_login_page(page) -> bool:
+    try:
+        u = (page.url or "").lower()
+        t = (page.title() or "").lower()
+        if any(h in u or h in t for h in PORTAL_LOGIN_HINTS):
+            return True
+        txt = (page.locator("body").inner_text(timeout=3000) or "")[:2000]
+        if re.search(r"OTP Verification|Security Question|User ID\s*\*?\s*\n|^\s*Login\s*$", txt, re.M):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _wait_for_portal_ready(page) -> None:
+    try:
+        page.wait_for_function("() => document.readyState === 'complete'", timeout=20_000)
+    except Exception:
+        pass
+    time.sleep(2)
+    if _is_login_page(page):
+        log("")
+        log("=" * 60)
+        log("  ACTION REQUIRED — Please log in to Star Health portal.")
+        log("  Open the portal login screen in the dashboard and sign in.")
+        log("=" * 60)
+        page.wait_for_function(
+            """() => {
+                const t = document.title.toLowerCase();
+                const u = window.location.href.toLowerCase();
+                return !t.includes('login') && !t.includes('sso') && !t.includes('sign in')
+                    && !u.includes('login') && !u.includes('sso');
+            }""",
+            timeout=600_000,
+        )
+        time.sleep(3)
+        log("✅ Login detected. Continuing…")
+
+
+def _apply_renewed_filter(page) -> None:
+    # Click the Renewed tab
+    try:
+        tab = page.get_by_text(TAB_RENEWED, exact=True).first
+        tab.wait_for(state="visible", timeout=15_000)
+        tab.click()
+        time.sleep(2)
+    except Exception as e:
+        raise RuntimeError(f"Could not open Renewed tab: {e}")
+
+    label = FILTER_LABELS.get(RENEWED_FILTER, "Last 7 days")
+    try:
+        # Click 'Renewed In' chip or 'Filters' button on right
+        btn = page.get_by_text("Renewed In", exact=False).first
+        if not btn.is_visible(timeout=2000):
+            btn = page.get_by_text("Filters", exact=True).first
+        btn.click(timeout=5000)
+        time.sleep(0.8)
+
+        ri = page.get_by_text("Renewed In", exact=True).first
+        if ri.is_visible(timeout=2000):
+            ri.click(timeout=3000)
+            time.sleep(0.5)
+
+        opt = page.get_by_text(label, exact=True).first
+        if opt.is_visible(timeout=3000):
+            opt.click(timeout=3000)
+            time.sleep(0.5)
+
+        if RENEWED_FILTER == "custom" and SCHEDULE_FROM and SCHEDULE_TO:
+            inputs = page.locator("input[type='date'], input[placeholder*='DD'], input[placeholder*='dd']")
+            if inputs.count() >= 2:
+                inputs.nth(0).fill(SCHEDULE_FROM)
+                inputs.nth(1).fill(SCHEDULE_TO)
+                time.sleep(0.4)
+
+        apply_btn = page.get_by_role("button", name="Apply").first
+        if not apply_btn.is_visible(timeout=2000):
+            apply_btn = page.get_by_text("Apply", exact=True).first
+        apply_btn.click(timeout=5000)
+        time.sleep(2.5)
+        log(f"✅ Applied Renewed filter: {label}")
+    except Exception as e:
+        log(f"⚠️  Filter drawer click skipped ({e}); continuing with current Renewed list.")
+
+
+def _extract_visible_renewed_cards(page) -> list:
+    """Read every visible card on the Renewed tab."""
+    return page.evaluate("""
+    () => {
+        const out = [];
+        const seen = new Set();
+        const isVisible = el => el && el.getClientRects().length > 0;
+        const multiRx = /Current\\s+Policy\\s+Number/gi;
+
+        for (const el of document.querySelectorAll('*')) {
+            if (!isVisible(el) || el.children.length > 0) continue;
+            const t = (el.textContent || '').replace(/\\u00a0/g, ' ').trim();
+            if (!/^Current\\s+Policy\\s+Number$/i.test(t)) continue;
+
+            let card = null;
+            let cur = el.parentElement;
+            for (let i = 0; i < 8; i++) {
+                if (!cur) break;
+                const ct = (cur.innerText || '').replace(/\\u00a0/g, ' ');
+                const hits = ct.match(multiRx) || [];
+                if (hits.length > 1) break;
+                if (/Prev\\.?\\s*Policy\\s*Number/i.test(ct) && /Total\\s+Premium/i.test(ct)) {
+                    card = cur;
+                }
+                cur = cur.parentElement;
+            }
+            if (!card || seen.has(card)) continue;
+            seen.add(card);
+
+            const txt = (card.innerText || '').replace(/\\u00a0/g, ' ');
+            const currM = txt.match(/Current\\s+Policy\\s+Number\\s*[\\n\\r\\t:]*\\s*([A-Za-z0-9\\/\\-]{8,30})/i);
+            const prevM = txt.match(/Prev\\.?\\s*Policy\\s+Number\\s*[\\n\\r\\t:]*\\s*([A-Za-z0-9\\/\\-]{8,30})/i);
+            const dateM = txt.match(/Policy\\s+Renewed\\s+Date\\s*[\\n\\r\\t:]*\\s*(\\d{1,2}[-/]\\d{1,2}[-/]\\d{4})/i);
+            const sumM  = txt.match(/Sum\\s+Insured\\s*[\\n\\r\\t:]*\\s*(₹?\\s*[\\d,.]+(?:\\s*(?:Lakh|Lac|Crore|Cr))?)/i);
+            const premM = txt.match(/Total\\s+Premium\\s*[\\n\\r\\t:]*\\s*(?:₹|Rs\\.?)?\\s*([0-9,]+(?:\\.\\d{1,2})?)/i);
+
+            const lines = txt.split('\\n').map(l => l.trim()).filter(Boolean);
+            let name = '', product = '';
+            for (let i = 0; i < Math.min(lines.length, 10); i++) {
+                const l = lines[i];
+                if (/^(?:[A-Z]{2}|Full Payment|Active|Current Policy|Prev|Policy Renewed|Sum Insured|Total Premium)$/i.test(l)) continue;
+                if (/^[₹\\d,.\\s]+$/.test(l)) continue;
+                if (!name && /^[A-Za-z]/.test(l) && l.length >= 3) {
+                    name = l;
+                    for (let j = i + 1; j < Math.min(lines.length, 12); j++) {
+                        const nl = lines[j];
+                        if (/^(?:Full Payment|Active|Current Policy|Prev)/i.test(nl)) break;
+                        if (/^[A-Za-z]/.test(nl) && nl.length >= 3) {
+                            product = nl;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+            if (currM && prevM) {
+                out.push({
+                    name: name,
+                    product_type: product,
+                    current_policy_no: currM[1].trim(),
+                    prev_policy_no: prevM[1].trim(),
+                    renewed_date: dateM ? dateM[1].trim() : '',
+                    sum_insured_raw: sumM ? sumM[1].trim() : '',
+                    premium: premM ? premM[1].trim() : '',
+                });
+            }
+        }
+        return out;
+    }
+    """)
+
+
+def _parse_sum_digits(raw: str) -> str:
+    s = _clean_str(raw).replace("₹", "").replace(",", "").strip().lower()
+    if not s:
+        return ""
+    m = re.search(r"([\d.]+)\s*(lakh|lac|crore|cr)?", s)
+    if not m:
+        return ""
+    val = float(m.group(1))
+    unit = m.group(2) or ""
+    if "crore" in unit or unit == "cr":
+        val *= 10_000_000
+    elif "lakh" in unit or "lac" in unit:
+        val *= 100_000
+    return str(int(round(val)))
+
+
+def _scroll_cards_down(page) -> bool:
+    return bool(page.evaluate("""
+    () => {
+        const beforeY = window.scrollY;
+        window.scrollBy(0, 750);
+        if (window.scrollY > beforeY + 5) return true;
+        for (const el of document.querySelectorAll('div, main, section')) {
+            if (el.scrollHeight > el.clientHeight + 40) {
+                const oy = getComputedStyle(el).overflowY;
+                if (oy === 'auto' || oy === 'scroll') {
+                    const prev = el.scrollTop;
+                    el.scrollTop = Math.min(el.scrollHeight, prev + 750);
+                    if (el.scrollTop > prev + 5) return true;
+                }
+            }
+        }
+        return false;
+    }
+    """))
+
+
+def _download_from_details_page(detail_page, prev_policy_no: str, final_path: str) -> tuple[bool, str]:
+    """Open ATOM Pro /renewal/details?id=<prev_policy_no>&lj=&lt=renewed and click Policy Schedule.
+    Returns (downloaded_ok, detected_mobile)."""
+    url = f"{RENEWED_DETAILS_URL}?id={urllib.parse.quote(prev_policy_no)}&lj=&lt=renewed&pn=&aa=&prn="
+    detail_page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+    time.sleep(1.5)
+
+    mobile = ""
+    try:
+        call_btn = detail_page.get_by_text("Call", exact=True).first
+        if call_btn.is_visible(timeout=3000):
+            call_btn.click(timeout=3000)
+            time.sleep(0.8)
+            m = re.search(r"([6-9]\d{9})(?!\d)", detail_page.locator("body").inner_text())
+            if m:
+                mobile = m.group(1)
+            detail_page.keyboard.press("Escape")
+            time.sleep(0.3)
+    except Exception:
+        pass
+
+    try:
+        sched_btn = detail_page.get_by_text(BTN_POLICY_SCHEDULE, exact=True).first
+        sched_btn.wait_for(state="visible", timeout=12_000)
+        with detail_page.expect_download(timeout=30_000) as dl_info:
+            sched_btn.click(timeout=5_000)
+        _save_download_to_pdf(dl_info.value, final_path)
+        return _is_valid_pdf(final_path), mobile
+    except Exception as e:
+        log(f"  ⚠️  View Details download failed for {prev_policy_no}: {e}")
+        return False, mobile
+
+
+def _parse_ddmmyyyy(s: str) -> Optional[date]:
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d-%b-%Y"):
+        try:
+            return datetime.strptime(_clean_str(s), fmt).date()
+        except ValueError:
+            pass
+    return None
+
+
+def _download_from_certificates_fallback(
+    detail_page,
+    search_value: str,
+    expected_name: str,
+    old_expiry: str,
+    target_policy_no: str,
+    final_path: str,
+) -> tuple[bool, str]:
+    """Fallback on /v1/certificates-of-issuance/: search by current_policy_no OR mobile,
+    picking the card whose Policy Number == target_policy_no OR whose Policy Expiry Date
+    is strictly in the next term (old_expiry + 300d .. +1150d)."""
+    if not search_value:
+        return False, ""
+    detail_page.goto(CERTIFICATES_URL, wait_until="domcontentloaded", timeout=30_000)
+    time.sleep(1.8)
+
+    search_input = detail_page.locator("input[placeholder*='Search'], input[type='search'], input[type='text']").first
+    search_input.wait_for(state="visible", timeout=10_000)
+    search_input.fill(search_value)
+    search_input.press("Enter")
+    time.sleep(2.5)
+
+    cards = detail_page.evaluate("""
+    () => {
+        const res = [];
+        const seen = new Set();
+        for (const el of document.querySelectorAll('*')) {
+            if (el.children.length > 0) continue;
+            const t = (el.textContent || '').trim();
+            if (!/^Policy\\s+Expiry\\s+Date$/i.test(t)) continue;
+            let card = null, cur = el.parentElement;
+            for (let i = 0; i < 8; i++) {
+                if (!cur) break;
+                const ct = cur.innerText || '';
+                if ((ct.match(/Policy\\s+Expiry\\s+Date/gi) || []).length > 1) break;
+                if (/Policy\\s+Number/i.test(ct) && /Policy\\s+Schedule/i.test(ct)) card = cur;
+                cur = cur.parentElement;
+            }
+            if (!card || seen.has(card)) continue;
+            seen.add(card);
+            const txt = card.innerText || '';
+            const pm = txt.match(/Policy\\s+Number\\s*[\\n\\r\\t:]*\\s*([A-Za-z0-9\\/\\-]{8,30})/i);
+            const em = txt.match(/Policy\\s+Expiry\\s+Date\\s*[\\n\\r\\t:]*\\s*(\\d{1,2}[/-]\\d{1,2}[/-]\\d{4})/i);
+            res.push({
+                index: res.length,
+                policy_no: pm ? pm[1].trim() : '',
+                expiry_date: em ? em[1].trim() : '',
+                text: txt.slice(0, 400),
+            });
+        }
+        return res;
+    }
+    """)
+    if not cards:
+        return False, ""
+
+    old_dt = _parse_ddmmyyyy(old_expiry)
+    name_words = {w for w in re.sub(r"[^A-Z ]", " ", expected_name.upper()).split() if len(w) >= 3}
+    chosen = None
+    if target_policy_no:
+        chosen = next((c for c in cards if c["policy_no"] == target_policy_no), None)
+    if not chosen and old_dt:
+        min_exp = old_dt + timedelta(days=300)
+        max_exp = old_dt + timedelta(days=1150)
+        candidates = []
+        for c in cards:
+            cdt = _parse_ddmmyyyy(c["expiry_date"])
+            if not cdt or not (min_exp <= cdt <= max_exp):
+                continue
+            card_up = c["text"].upper()
+            overlap = sum(1 for w in name_words if w in card_up) if name_words else 1
+            if overlap > 0:
+                candidates.append((overlap, c))
+        if candidates:
+            candidates.sort(key=lambda x: -x[0])
+            chosen = candidates[0][1]
+
+    if not chosen:
+        return False, ""
+
+    try:
+        card_loc = detail_page.locator(f"xpath=//*[contains(text(), '{chosen['policy_no']}')]/ancestor::div[contains(., '{BTN_POLICY_SCHEDULE}') and count(.//*[contains(text(), 'Policy Expiry Date')]) <= 1]").last
+        sched_btn = card_loc.get_by_text(BTN_POLICY_SCHEDULE, exact=True).first
+        sched_btn.scroll_into_view_if_needed(timeout=5_000)
+        with detail_page.expect_download(timeout=30_000) as dl_info:
+            sched_btn.click(timeout=5_000)
+        _save_download_to_pdf(dl_info.value, final_path)
+        return _is_valid_pdf(final_path), chosen["policy_no"]
+    except Exception as e:
+        log(f"  ⚠️  Certificate of Issuance download failed: {e}")
+        return False, ""
+
+
+def fetch_schedules() -> bool:
+    from playwright.sync_api import sync_playwright
+
+    os.makedirs(SCHEDULES_DIR, exist_ok=True)
+    log("Starting Chrome for Star Health portal (Renewed Schedules)…")
+    chrome.launch("portal")
+    processed = 0
+    downloaded = 0
+
+    try:
+        with sync_playwright() as p:
+            browser = None
+            cdp_url = chrome.cdp_url("portal")
+            for attempt in range(1, 16):
+                try:
+                    browser = p.chromium.connect_over_cdp(cdp_url)
+                    break
+                except Exception:
+                    if attempt == 15:
+                        raise
+                    time.sleep(2)
+
+            ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            try:
+                page.context.new_cdp_session(page).send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+            except Exception:
+                pass
+
+            page.goto(f"{PORTAL_URL}{PORTAL_RENEWAL_PATH}", wait_until="domcontentloaded", timeout=60_000)
+            _wait_for_portal_ready(page)
+            if PORTAL_RENEWAL_PATH not in (page.url or ""):
+                page.goto(f"{PORTAL_URL}{PORTAL_RENEWAL_PATH}", wait_until="domcontentloaded", timeout=60_000)
+                time.sleep(2)
+
+            detail_page = ctx.new_page()
+            conn = book.connect(BOOK_DB)
+            try:
+                if SCHEDULE_FALLBACK_LIST:
+                    fallback_items = json.loads(SCHEDULE_FALLBACK_LIST)
+                    for item in fallback_items:
+                        if _stop_requested():
+                            break
+                        prev_pno = _clean_str(item.get("policy_no", ""))
+                        mob = book.ten_digits(item.get("mobile", ""))
+                        if not mob:
+                            log(f"  ⏭  {item.get('name', prev_pno)} — no mobile number for fallback search")
+                            continue
+                        target_name = _schedule_filename(item.get("name", "Customer"), item.get("product_type", ""), prev_pno)
+                        final_path = os.path.join(SCHEDULES_DIR, target_name)
+                        ok, new_pno = _download_from_certificates_fallback(
+                            detail_page, mob, item.get("name", ""), item.get("expiry_date", ""), item.get("renewed_by", ""), final_path
+                        )
+                        if ok:
+                            period = book.extract_schedule_period(final_path)
+                            book.record_renewed_policy(
+                                conn, prev_pno, current_policy_no=new_pno, name=item.get("name", ""),
+                                product=item.get("product_type", ""), sum_insured=item.get("sum_insured", ""),
+                                premium=item.get("premium", ""), mobile=mob, schedule_pdf_path=final_path,
+                                from_date=period["from_date"], to_date=period["to_date"],
+                            )
+                            downloaded += 1
+                            log(f"  ✅ Downloaded via Certificate of Insurance: {target_name}")
+                    return True
+
+                _apply_renewed_filter(page)
+                seen_keys = set()
+                stale_rounds = 0
+
+                while stale_rounds < 4:
+                    if _stop_requested():
+                        log("🛑 Stop requested — ending schedule fetch cleanly.")
+                        break
+                    cards = _extract_visible_renewed_cards(page)
+                    added_this_round = 0
+
+                    for c in cards:
+                        if _stop_requested():
+                            break
+                        prev_pno = _clean_str(c.get("prev_policy_no", ""))
+                        curr_pno = _clean_str(c.get("current_policy_no", ""))
+                        key = prev_pno or curr_pno
+                        if not key or key in seen_keys:
+                            continue
+                        seen_keys.add(key)
+                        added_this_round += 1
+                        processed += 1
+
+                        existing = conn.execute(
+                            "SELECT mobile, schedule_pdf_path FROM policies WHERE policy_no=?",
+                            (prev_pno,),
+                        ).fetchone() if prev_pno else None
+                        known_mobile = existing["mobile"] if existing else ""
+                        known_pdf = existing["schedule_pdf_path"] if (existing and "schedule_pdf_path" in existing.keys()) else ""
+
+                        sum_digits = _parse_sum_digits(c.get("sum_insured_raw", ""))
+                        prem_digits = re.sub(r"[^\d]", "", str(c.get("premium", "")))
+                        fname = _schedule_filename(c.get("name", "Customer"), c.get("product_type", ""), curr_pno or prev_pno)
+                        final_path = os.path.join(SCHEDULES_DIR, fname)
+
+                        if known_pdf and _is_valid_pdf(known_pdf) and not FORCE_REDOWNLOAD:
+                            final_path = known_pdf
+                            ok = True
+                            log(f"  ⏭  [{processed}] {c['name']} ({prev_pno} → {curr_pno}) — Schedule already saved")
+                        elif _is_valid_pdf(final_path) and not FORCE_REDOWNLOAD:
+                            ok = True
+                            log(f"  ⏭  [{processed}] {c['name']} ({prev_pno} → {curr_pno}) — Reusing today's PDF")
+                        else:
+                            log(f"  ▶ [{processed}] {c['name']} ({prev_pno} → {curr_pno}, renewed {c.get('renewed_date', '')})")
+                            ok, mob_found = _download_from_details_page(detail_page, prev_pno, final_path)
+                            if mob_found and not known_mobile:
+                                known_mobile = mob_found
+                            if not ok and curr_pno:
+                                ok, _ = _download_from_certificates_fallback(
+                                    detail_page, curr_pno, c.get("name", ""), "", curr_pno, final_path
+                                )
+                            if ok:
+                                downloaded += 1
+                                log(f"  ✅ Saved Schedule PDF: {fname}")
+
+                        period = book.extract_schedule_period(final_path) if ok else {"from_date": "", "to_date": ""}
+                        book.record_renewed_policy(
+                            conn,
+                            prev_policy_no=prev_pno,
+                            current_policy_no=curr_pno,
+                            renewed_date=c.get("renewed_date", ""),
+                            name=c.get("name", ""),
+                            product=c.get("product_type", ""),
+                            sum_insured=sum_digits,
+                            premium=prem_digits,
+                            mobile=known_mobile,
+                            schedule_pdf_path=final_path if ok else "",
+                            from_date=period["from_date"],
+                            to_date=period["to_date"],
+                        )
+
+                    if added_this_round > 0:
+                        stale_rounds = 0
+                    else:
+                        stale_rounds += 1
+                    if not _scroll_cards_down(page):
+                        stale_rounds += 1
+                    time.sleep(1.0)
+            finally:
+                conn.close()
+                try:
+                    detail_page.close()
+                except Exception:
+                    pass
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+    finally:
+        try:
+            chrome.stop("portal")
+        except Exception:
+            pass
+
+    log(f"\n✅ Renewed Schedules complete: {processed} renewed policy card(s) synced, {downloaded} new schedule PDF(s) downloaded.")
+    return True
+
+
+def build_schedule_message(job: dict, advisor_name: str = "", advisor_company: str = "") -> str:
+    """Short, clear WhatsApp message accompanying the complete Policy Schedule PDF."""
+    adv_name = _clean_str(advisor_name) or ADVISOR_NAME
+    adv_comp = _clean_str(advisor_company) or ADVISOR_COMPANY
+    name = re.sub(r"[\s\-–,.]+$", "", _clean_str(job.get("name", "Customer"))).title() or "Valued Customer"
+    plan = _clean_str(job.get("product_type", "")) or "Star Health Insurance"
+    pol_disp = _display_policy_no(job.get("current_policy_no") or job.get("policy_no") or "")
+
+    from_s = _fmt_nice_date(job.get("from_date", ""))
+    to_s = _fmt_nice_date(job.get("to_date", ""))
+    ren_s = _fmt_nice_date(job.get("renewed_date", ""))
+    if from_s and to_s:
+        period_line = f"• *Policy Period:* {from_s} to {to_s}\n"
+    elif ren_s:
+        period_line = f"• *Renewed Date:* {ren_s}\n"
+    else:
+        period_line = ""
+
+    sum_val = int(re.sub(r"[^\d]", "", str(job.get("sum_insured") or "0")) or 0)
+    bon_val = int(re.sub(r"[^\d]", "", str(job.get("cumulative_bonus") or "0")) or 0)
+    if sum_val > 0 and bon_val > 0:
+        cov_line = (
+            f"• *Total Coverage:* ₹{_indian_currency(sum_val + bon_val)} "
+            f"(₹{_indian_currency(sum_val)} Sum Assured + ₹{_indian_currency(bon_val)} Bonus)\n"
+        )
+    elif sum_val > 0:
+        cov_line = f"• *Sum Assured:* ₹{_indian_currency(sum_val)}\n"
+    else:
+        cov_line = ""
+
+    return (
+        f"Namaste *{name}*,\n\n"
+        f"Thank you for renewing your *{plan}* policy! 🎉 Your renewal is active and your complete *Policy Schedule* is attached.\n\n"
+        f"• *Policy No:* {pol_disp}\n"
+        f"{period_line}"
+        f"{cov_line}\n"
+        f"Please keep this document handy for cashless hospitalization & Section 80D records.\n\n"
+        f"Warm regards,\n"
+        f"*{adv_name}*" + (f"\n{adv_comp}" if adv_comp else "")
+    )
+
+
+def send_schedules() -> bool:
+    import phase2_whatsapp as wa
+    from playwright.sync_api import sync_playwright
+
+    try:
+        with open(SCHEDULE_JOBS, encoding="utf-8") as f:
+            jobs = json.load(f)
+    except (OSError, ValueError):
+        log("❌ No schedule jobs found to send.")
+        return False
+    if not jobs:
+        log("✅ No Policy Schedules selected to send.")
+        return True
+    if wa.SAFE_TEST_MODE and not wa._valid_phone(wa.TEST_NUMBER):
+        log("❌ Test mode is on but no valid test number is set — nothing was sent.")
+        return False
+    if wa.SAFE_TEST_MODE:
+        log(f"🟡 TEST MODE — every Policy Schedule goes to {wa.TEST_NUMBER}; nothing is marked sent.")
+
+    log("Starting Chrome for WhatsApp Web (Policy Schedules)…")
+    chrome.launch("whatsapp")
+    sent = fails = 0
+    try:
+        with sync_playwright() as p:
+            browser, page = wa._connect_with_retry(p, chrome.cdp_url("whatsapp"), max_attempts=3)
+            page.goto(wa.WHATSAPP_URL, wait_until="domcontentloaded", timeout=120_000)
+            time.sleep(3)
+            if not wa._wait_for_whatsapp_ready(page, max_wait_seconds=600) or not wa._preflight_check(page):
+                wa._print_whatsapp_load_error()
+                raise RuntimeError("WhatsApp Web did not load")
+            log("✅ WhatsApp Web ready.")
+            time.sleep(3)
+            wa._dismiss_popups(page)
+            problem = wa._self_check(page)
+            if problem:
+                raise RuntimeError(f"WhatsApp self-check failed: {problem}")
+
+            conn = book.connect(BOOK_DB)
+            try:
+                for i, job in enumerate(jobs):
+                    if _stop_requested():
+                        log("🛑 Stop requested — stopping Policy Schedule sends.")
+                        break
+                    pdf_path = _clean_str(job.get("schedule_pdf_path", ""))
+                    if not _is_valid_pdf(pdf_path):
+                        log(f"  ⏭  {job.get('name', '?')} — missing Policy Schedule PDF, skipping")
+                        continue
+                    raw_mobile = _clean_str(job.get("mobile", ""))
+                    if not wa._valid_phone(wa._normalise_phone(raw_mobile) if raw_mobile else ""):
+                        if not wa.SAFE_TEST_MODE:
+                            log(f"  ⏭  {job.get('name', '?')} — no valid mobile number, skipping")
+                            continue
+                    phone = wa._normalise_phone(wa.TEST_NUMBER if wa.SAFE_TEST_MODE else raw_mobile)
+                    if wa.SAFE_TEST_MODE:
+                        log(f"  🟡 [SAFE TEST] Redirecting {job.get('name')} → {wa.TEST_NUMBER}")
+                    msg = build_schedule_message(job)
+                    wa._dismiss_popups(page)
+                    if wa.DRY_RUN_WHATSAPP:
+                        status, reason = "Sent", ""
+                    else:
+                        try:
+                            status, reason = wa._send_whatsapp_message(page, phone, msg, pdf_path)
+                        except Exception as e:
+                            wa._reset_ui(page)
+                            status, reason = "Failed", f"unexpected error ({e})"
+                    if status == "Sent":
+                        sent += 1
+                        fails = 0
+                        if not (wa.SAFE_TEST_MODE or wa.DRY_RUN_WHATSAPP):
+                            book.mark_schedule_sent(conn, job.get("policy_no") or job.get("current_policy_no") or "")
+                        log(f"  ✅ Sent Policy Schedule to {job.get('name')}")
+                    else:
+                        fails += 1
+                        log(f"  ⚠️  {job.get('name')} — {status}{': ' + reason if reason else ''}")
+                        if fails >= MAX_FAILS_IN_A_ROW:
+                            log(f"❌ {MAX_FAILS_IN_A_ROW} sends failed in a row — stopping.")
+                            break
+                    if i < len(jobs) - 1:
+                        time.sleep(random.uniform(*wa.SEND_DELAY_SECONDS))
+            finally:
+                conn.close()
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+    finally:
+        try:
+            chrome.stop("whatsapp")
+        except Exception:
+            pass
+
+    log(f"\n📄 Policy Schedules sent: {sent} / {len(jobs)}")
+    return fails < MAX_FAILS_IN_A_ROW
+
+
+if __name__ == "__main__":
+    if SCHEDULE_ACTION == "send":
+        ok = send_schedules()
+    else:
+        ok = fetch_schedules()
+    sys.exit(0 if ok else 1)

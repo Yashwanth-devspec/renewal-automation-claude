@@ -37,7 +37,7 @@ SALT = b"star-renewals-sync-v1"      # fixed, so every computer derives the same
 MIN_PASSPHRASE = 10
 HISTORY_FIELDS = ["sent_at", "mode", "policy_no", "expiry_date", "name", "mobile"]
 # policy columns NOT merged field-by-field (handled separately or local to this computer)
-_SPECIAL = {"policy_no", "mobile", "mobile_source", "pdf_path", "sources", "first_seen", "updated_at"}
+_SPECIAL = {"policy_no", "mobile", "mobile_source", "pdf_path", "schedule_pdf_path", "sources", "first_seen", "updated_at"}
 
 
 class SyncError(Exception):

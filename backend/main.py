@@ -53,6 +53,7 @@ from portfolio_generator import generate_portfolio_html, render_portfolio_pdf, g
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
 BIRTHDAY_SCRIPT = os.path.join(BASE_DIR, "phase3_birthdays.py")
+SCHEDULES_SCRIPT = os.path.join(BASE_DIR, "phase4_schedules.py")
 HEALTH_SCRIPT = os.path.join(BASE_DIR, "health_check.py")
 HEALTH_CHECK_TIME = os.environ.get("HEALTH_CHECK_TIME", "08:00")   # daily, server time (Asia/Kolkata in Docker)
 BACKUP_TIME = os.environ.get("BACKUP_TIME", "02:30")               # nightly encrypted backup, server time
@@ -1642,6 +1643,7 @@ class GeneratePortfolioRequest(BaseModel):
     policy_nos: List[str]
     title: str = "FAMILY HEALTH PROTECTION PORTFOLIO"
     format: str = "pdf"
+    portfolio_mode: str = "due"
 
 
 @app.post("/api/renewals/generate-portfolio")
@@ -1655,7 +1657,23 @@ def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = D
     if not selected_set:
         raise HTTPException(status_code=400, detail="Select at least one policy")
 
+    p_mode = (req.portfolio_mode or "due").strip().lower()
+    if p_mode not in ("due", "renewed"):
+        p_mode = "due"
+
     by_pno = {}
+    if p_mode == "renewed":
+        for sr in _schedule_rows(ws):
+            p1 = _clean_str(sr.get("policy_no", ""))
+            p2 = _clean_str(sr.get("current_policy_no", ""))
+            if p1 in selected_set or p2 in selected_set:
+                row_copy = dict(sr)
+                row_copy["prev_policy_no"] = p1
+                if p1 in selected_set and p1 not in by_pno:
+                    by_pno[p1] = row_copy
+                if p2 in selected_set and p2 not in by_pno:
+                    by_pno[p2] = row_copy
+
     for r in read_rows(ws):
         pno = _clean_str(r.get("policy_no", ""))
         if pno in selected_set and pno not in by_pno:
@@ -1692,8 +1710,16 @@ def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = D
 
     addon_map = _policy_addon_lookup(ws, [r.get("policy_no", "") for r in matched_rows])
     for r in matched_rows:
-        _apply_effective_addon(r, addon_map.get(_clean_str(r.get("policy_no", ""))))
+        if p_mode != "renewed":
+            _apply_effective_addon(r, addon_map.get(_clean_str(r.get("policy_no", ""))))
+        else:
+            if not r.get("cumulative_bonus") and _clean_str(r.get("policy_no", "")) in addon_map:
+                bon = addon_map[_clean_str(r["policy_no"])].get("cumulative_bonus", "")
+                if bon:
+                    r["cumulative_bonus"] = _indian(bon)
         r["policy_no"] = re.sub(r"_split\d*$", "", _clean_str(r.get("policy_no", "")), flags=re.IGNORECASE)
+        if r.get("current_policy_no"):
+            r["current_policy_no"] = re.sub(r"_split\d*$", "", _clean_str(r.get("current_policy_no", "")), flags=re.IGNORECASE)
 
     cfg = settings(ws)
     advisor_phone = (cfg.get("ADVISOR_PHONE") or "").strip()
@@ -1706,6 +1732,7 @@ def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = D
             title=req.title.strip(),
             advisor_name=advisor_name,
             advisor_phone=advisor_phone,
+            portfolio_mode=p_mode,
         )
         filename = f"{safe_title}_{datetime.now():%Y-%m-%d}.xlsx"
         return Response(
@@ -1718,6 +1745,7 @@ def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = D
         title=req.title.strip(),
         advisor_name=advisor_name,
         advisor_phone=advisor_phone,
+        portfolio_mode=p_mode,
     )
     if fmt == "html":
         filename = f"{safe_title}_{datetime.now():%Y-%m-%d}.html"
@@ -2529,6 +2557,218 @@ def start_birthday_run(ws: Workspace, jobs: list, s: dict):
             finish(ws, "birthday_done", msg)
         else:
             msg = f"Birthday wishes failed: {ws.last_error}" if ws.last_error else "Birthday wishes failed — see the log."
+            log_append(ws, "❌ " + msg, "err")
+            finish(ws, "failed", msg)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"status": "started", "count": len(jobs)}
+
+
+# ── Post-Payment Renewed Schedules (isolated from Notice / Reminder flows) ───
+def _resolve_schedule_pdf(ws: Workspace, policy_no: str, current_policy_no: str = "", stored_path: str = "") -> str:
+    """Locate the downloaded complete Policy Schedule PDF for a renewed policy."""
+    if stored_path:
+        cand = stored_path if os.path.isabs(stored_path) else os.path.join(ws.dir, stored_path)
+        if os.path.isfile(cand):
+            return cand
+    sched_dir = os.path.join(ws.dir, "downloads", "schedules")
+    if os.path.isdir(sched_dir):
+        keys = [k for k in (
+            re.sub(r"_split\d*$", "", _clean_str(current_policy_no), flags=re.IGNORECASE),
+            re.sub(r"_split\d*$", "", _clean_str(policy_no), flags=re.IGNORECASE),
+        ) if k]
+        for k in keys:
+            matches = glob.glob(os.path.join(sched_dir, f"*{k}*.pdf"))
+            if matches:
+                matches.sort(key=os.path.getmtime, reverse=True)
+                return matches[0]
+    return ""
+
+
+def _schedule_rows(ws: Workspace) -> list:
+    """Return renewed policies enriched with new policy number, Policy Schedule PDF status, and WhatsApp send status."""
+    if not os.path.exists(ws.book_db):
+        return []
+    import phase4_schedules as p4
+    s = settings(ws)
+    conn = book_conn(ws)
+    try:
+        rows = [dict(r) for r in conn.execute(
+            """SELECT policy_no, previous_policy_no, renewed_by, proposer_name, product,
+                      premium, cumulative_bonus, sum_insured, from_date, to_date, mobile,
+                      manual_status, renewed_date, schedule_pdf_path, schedule_sent_at, updated_at
+               FROM policies
+               WHERE manual_status = 'renewed'
+                  OR renewed_by != ''
+                  OR schedule_pdf_path != ''
+               ORDER BY COALESCE(NULLIF(renewed_date, ''), to_date, updated_at) DESC, proposer_name ASC"""
+        ).fetchall()]
+        by_pno = {_clean_str(r["policy_no"]): r for r in rows}
+    finally:
+        conn.close()
+
+    # Collapse new-term rows onto their parent renewed row if both appear in this set
+    renewed_targets = {r["renewed_by"] for r in by_pno.values() if r.get("renewed_by")}
+    out = []
+    for r in rows:
+        pno = _clean_str(r["policy_no"])
+        if pno in renewed_targets and r.get("previous_policy_no") in by_pno:
+            continue
+        curr_pno = _clean_str(r["renewed_by"]) or pno
+        linked = by_pno.get(curr_pno, {}) if curr_pno != pno else {}
+        stored = (r["schedule_pdf_path"] or "") or (linked.get("schedule_pdf_path") or "")
+        sched_path = _resolve_schedule_pdf(ws, pno, curr_pno, stored)
+        sent_at = (r["schedule_sent_at"] or "") or (linked.get("schedule_sent_at") or "")
+        ren_date = _iso_to_ddmmyyyy(r["renewed_date"] or linked.get("renewed_date") or "")
+        from_d = _iso_to_ddmmyyyy(linked.get("from_date") or r["from_date"] or "")
+        to_d = _iso_to_ddmmyyyy(linked.get("to_date") or r["to_date"] or "")
+        sum_val = linked.get("sum_insured") or r["sum_insured"] or ""
+        prem_val = linked.get("premium") or r["premium"] or ""
+        bonus_val = r["cumulative_bonus"] or linked.get("cumulative_bonus") or ""
+        mob_val = r["mobile"] or linked.get("mobile") or ""
+
+        item = {
+            "policy_no": pno,
+            "current_policy_no": curr_pno,
+            "name": r["proposer_name"] or linked.get("proposer_name") or "",
+            "product_type": r["product"] or linked.get("product") or "",
+            "mobile": mob_val,
+            "premium": _indian(prem_val) if prem_val else "",
+            "sum_insured": sum_val,
+            "cumulative_bonus": _indian(bonus_val) if bonus_val else "",
+            "renewed_date": ren_date,
+            "from_date": from_d,
+            "to_date": to_d,
+            "expiry_date": _iso_to_ddmmyyyy(r["to_date"]),
+            "has_schedule_pdf": bool(sched_path),
+            "schedule_pdf_path": sched_path,
+            "schedule_sent_at": sent_at,
+        }
+        item["preview_message"] = p4.build_schedule_message(
+            item, s.get("ADVISOR_NAME", ""), s.get("ADVISOR_COMPANY", "")
+        )
+        out.append(item)
+    return out
+
+
+@app.get("/api/schedules")
+def get_schedules(ws: Workspace = Depends(workspace_for)):
+    rows = _schedule_rows(ws)
+    for r in rows:
+        r.pop("schedule_pdf_path", None)
+    return {"rows": rows}
+
+
+@app.get("/api/schedules/pdf/{policy_no:path}")
+def view_schedule_pdf(policy_no: str, download: bool = False, ws: Workspace = Depends(workspace_for)):
+    pno = _clean_str(policy_no)
+    row = next((r for r in _schedule_rows(ws) if r["policy_no"] == pno or r["current_policy_no"] == pno), None)
+    if not row or not row.get("schedule_pdf_path"):
+        raise HTTPException(status_code=404, detail="Policy Schedule PDF not downloaded yet for this policy")
+    path = row["schedule_pdf_path"]
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Policy Schedule PDF file not found on disk")
+    disposition = "attachment" if download else "inline"
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'{disposition}; filename="{os.path.basename(path)}"'},
+    )
+
+
+class ScheduleFetchRequest(BaseModel):
+    filter_range: str = "last7Days"
+    from_date: str = ""
+    to_date: str = ""
+    force: bool = False
+    fallback_policies: list = []
+
+
+@app.post("/api/schedules/fetch")
+def fetch_schedules_endpoint(req: ScheduleFetchRequest, ws: Workspace = Depends(workspace_for)):
+    if not try_begin(ws, "scrape", "schedules"):
+        return {"status": "error", "message": "The daily check is running — try again in a minute." if ws.checking else "Already running"}
+    extra_env = {
+        "SCHEDULE_ACTION": "fetch",
+        "BOOK_DB": ws.book_db,
+        "SCHEDULES_DIR": os.path.join(ws.dir, "downloads", "schedules"),
+        "RENEWED_FILTER": req.filter_range or "last7Days",
+        "SCHEDULE_FROM": req.from_date or "",
+        "SCHEDULE_TO": req.to_date or "",
+        "FORCE_REDOWNLOAD": "1" if req.force else "0",
+    }
+    if req.fallback_policies:
+        extra_env["SCHEDULE_FALLBACK_LIST"] = json.dumps(req.fallback_policies)
+        log_append(ws, f"=== Fetching {len(req.fallback_policies)} Policy Schedule(s) via Certificate of Insurance fallback ===")
+    else:
+        log_append(ws, f"=== Fetching Renewed Policies & Policy Schedules ({req.filter_range}) ===")
+    env = ws.script_env(**extra_env)
+
+    def worker():
+        run_sync(ws, "before schedule fetch")
+        ok = run_script(ws, SCHEDULES_SCRIPT, env)
+        if ok:
+            run_sync(ws, "after schedule fetch")
+        ws._caches.clear()
+        if ws.stop_requested:
+            finish(ws, "stopped", "Policy Schedule fetch stopped — schedules downloaded so far are kept.")
+        elif ok:
+            msg = "Renewed policies & Policy Schedules updated."
+            log_append(ws, "✅ " + msg, "ok")
+            finish(ws, "schedules_done", msg)
+        else:
+            msg = f"Schedule fetch failed: {ws.last_error}" if ws.last_error else "Schedule fetch failed — see the log."
+            log_append(ws, "❌ " + msg, "err")
+            finish(ws, "failed", msg)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"status": "started"}
+
+
+class ScheduleSendRequest(BaseModel):
+    policy_nos: list
+
+
+@app.post("/api/schedules/send")
+def send_schedules_endpoint(req: ScheduleSendRequest, ws: Workspace = Depends(workspace_for)):
+    s = settings(ws)
+    if s["SAFE_TEST_MODE"] and not _show_phone(s["TEST_NUMBER"]):
+        raise HTTPException(status_code=400, detail="Test mode is on but there's no test number — add it in Settings")
+    selected = {_clean_str(p) for p in req.policy_nos if _clean_str(p)}
+    all_rows = _schedule_rows(ws)
+    jobs = [
+        r for r in all_rows
+        if (r["policy_no"] in selected or r["current_policy_no"] in selected) and r.get("has_schedule_pdf")
+    ]
+    if not jobs:
+        raise HTTPException(status_code=400, detail="Select at least one renewed policy that has a Policy Schedule PDF downloaded")
+    if not try_begin(ws, "send", "schedules"):
+        raise HTTPException(status_code=409, detail="Already running — wait for it to finish")
+
+    jobs_path = os.path.join(ws.dir, "schedule_jobs.json")
+    with open(jobs_path, "w", encoding="utf-8") as f:
+        json.dump(jobs, f, ensure_ascii=False)
+    env = ws.script_env(
+        SCHEDULE_ACTION="send",
+        SCHEDULE_JOBS=jobs_path,
+        BOOK_DB=ws.book_db,
+    )
+    log_append(ws, f"▶ Sending {len(jobs)} Policy Schedule(s) on WhatsApp…")
+
+    def worker():
+        run_sync(ws, "before schedule send")
+        ok = run_script(ws, SCHEDULES_SCRIPT, env)
+        if ok:
+            run_sync(ws, "after schedule send")
+        ws._caches.clear()
+        if ws.stop_requested:
+            finish(ws, "stopped", "Policy Schedule sending stopped.")
+        elif ok:
+            msg = f"Policy Schedule sending finished for {len(jobs)} selected customer(s)."
+            log_append(ws, "✅ " + msg, "ok")
+            finish(ws, "schedules_send_done", msg)
+        else:
+            msg = f"Policy Schedule sending failed: {ws.last_error}" if ws.last_error else "Policy Schedule sending failed — see the log."
             log_append(ws, "❌ " + msg, "err")
             finish(ws, "failed", msg)
 

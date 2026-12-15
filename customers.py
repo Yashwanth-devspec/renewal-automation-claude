@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS policies (
     addon_premium      TEXT DEFAULT '',   -- optional add-on portion extracted from renewal notice PDF
     exclude_addon      TEXT DEFAULT '',   -- '' | '0' (default: include) | '1' (unticked: base premium only)
     cumulative_bonus   TEXT DEFAULT '',   -- earned Cumulative / No-Claim Bonus extracted from renewal notice PDF
+    renewed_date       TEXT DEFAULT '',   -- date customer renewed/paid (YYYY-MM-DD)
+    schedule_pdf_path  TEXT DEFAULT '',   -- local path to downloaded complete Policy Schedule PDF
+    schedule_sent_at   TEXT DEFAULT '',   -- timestamp when Policy Schedule was sent on WhatsApp
     sources            TEXT DEFAULT '',   -- scrape, report
     first_seen         TEXT DEFAULT '',
     updated_at         TEXT DEFAULT ''
@@ -98,7 +101,15 @@ def connect(path: str) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(policies)")}
-    for col_def in ("manual_status TEXT DEFAULT ''", "addon_premium TEXT DEFAULT ''", "exclude_addon TEXT DEFAULT ''", "cumulative_bonus TEXT DEFAULT ''"):
+    for col_def in (
+        "manual_status TEXT DEFAULT ''",
+        "addon_premium TEXT DEFAULT ''",
+        "exclude_addon TEXT DEFAULT ''",
+        "cumulative_bonus TEXT DEFAULT ''",
+        "renewed_date TEXT DEFAULT ''",
+        "schedule_pdf_path TEXT DEFAULT ''",
+        "schedule_sent_at TEXT DEFAULT ''",
+    ):
         if col_def.split()[0] not in cols:
             conn.execute(f"ALTER TABLE policies ADD COLUMN {col_def}")
     return conn
@@ -718,4 +729,150 @@ def record_wish(conn, person: str, dob: str, mobile: str, year: int = None):
         conn.execute("INSERT OR REPLACE INTO wishes (person, dob, year, mobile, sent_at) VALUES (?, ?, ?, ?, ?)",
                      (name_key(person), dob, year or date.today().year, ten_digits(mobile),
                       datetime.now().isoformat(timespec="seconds")))
+
+
+def record_renewed_policy(
+    conn,
+    prev_policy_no: str,
+    current_policy_no: str = "",
+    renewed_date: str = "",
+    name: str = "",
+    product: str = "",
+    sum_insured: str = "",
+    premium: str = "",
+    mobile: str = "",
+    schedule_pdf_path: str = "",
+    from_date: str = "",
+    to_date: str = "",
+) -> str:
+    """Record a confirmed renewed policy + optional Policy Schedule PDF without disturbing unpaid scraping data.
+    Returns the primary policy_no key stored in `policies` (prefers matching existing prev_policy_no)."""
+    now = datetime.now().isoformat(timespec="seconds")
+    prev_key = policy_number(prev_policy_no)
+    curr_key = policy_number(current_policy_no)
+    ren_iso = iso_date(renewed_date) or clean(renewed_date)
+    mob = ten_digits(mobile)
+    clean_name = re.sub(r"[\s\-–,.]+$", "", clean(name))
+
+    with conn:
+        existing = conn.execute("SELECT * FROM policies WHERE policy_no=?", (prev_key,)).fetchone() if prev_key else None
+        if existing is not None:
+            upd = {
+                "manual_status": "renewed",
+                "updated_at": now,
+            }
+            if curr_key and curr_key != prev_key:
+                upd["renewed_by"] = curr_key
+            if ren_iso:
+                upd["renewed_date"] = ren_iso
+            if schedule_pdf_path:
+                upd["schedule_pdf_path"] = schedule_pdf_path
+            if mob and (not existing["mobile"] or MOBILE_RANK.get(existing["mobile_source"] or "", 0) < MOBILE_RANK["portal"]):
+                upd["mobile"] = mob
+                upd["mobile_source"] = "portal"
+            if curr_key and not (existing["previous_policy_no"] or ""):
+                # Also create/update the new-term record if we don't have one yet so link_renewals stays healthy
+                new_row = conn.execute("SELECT policy_no FROM policies WHERE policy_no=?", (curr_key,)).fetchone()
+                if new_row is None and (to_date or ren_iso):
+                    conn.execute(
+                        """INSERT INTO policies
+                           (policy_no, previous_policy_no, proposer_name, product, premium, sum_insured,
+                            from_date, to_date, issue_date, mobile, mobile_source, manual_status,
+                            renewed_date, schedule_pdf_path, sources, first_seen, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 'renewed_tab', ?, ?)""",
+                        (
+                            curr_key,
+                            prev_key,
+                            clean_name or existing["proposer_name"] or "",
+                            clean(product) or existing["product"] or "",
+                            amount(premium) or existing["premium"] or "",
+                            amount(sum_insured) or existing["sum_insured"] or "",
+                            iso_date(from_date),
+                            iso_date(to_date),
+                            ren_iso,
+                            mob or existing["mobile"] or "",
+                            "portal" if mob else (existing["mobile_source"] or ""),
+                            ren_iso,
+                            schedule_pdf_path or "",
+                            now,
+                            now,
+                        ),
+                    )
+            sets = ", ".join(f"{k}=?" for k in upd)
+            conn.execute(f"UPDATE policies SET {sets} WHERE policy_no=?", list(upd.values()) + [prev_key])
+            return prev_key
+
+        # No prior record for prev_policy_no — store under prev_key (or curr_key)
+        store_key = prev_key or curr_key
+        if not store_key:
+            return ""
+        _upsert(
+            conn,
+            store_key,
+            {
+                "proposer_name": clean_name,
+                "product": clean(product),
+                "premium": amount(premium),
+                "sum_insured": amount(sum_insured),
+                "from_date": iso_date(from_date),
+                "to_date": iso_date(to_date),
+                "issue_date": ren_iso,
+            },
+            "renewed_tab",
+            mob,
+            "portal" if mob else "",
+        )
+        upd2 = {"manual_status": "renewed", "updated_at": now}
+        if curr_key and curr_key != store_key:
+            upd2["renewed_by"] = curr_key
+        if ren_iso:
+            upd2["renewed_date"] = ren_iso
+        if schedule_pdf_path:
+            upd2["schedule_pdf_path"] = schedule_pdf_path
+        sets = ", ".join(f"{k}=?" for k in upd2)
+        conn.execute(f"UPDATE policies SET {sets} WHERE policy_no=?", list(upd2.values()) + [store_key])
+        return store_key
+
+
+def mark_schedule_sent(conn, policy_no: str, sent_at: str = "") -> bool:
+    pno = policy_number(policy_no)
+    if not pno:
+        return False
+    ts = sent_at or datetime.now().strftime("%Y-%m-%d %H:%M")
+    with conn:
+        cur = conn.execute(
+            "UPDATE policies SET schedule_sent_at=?, updated_at=? WHERE policy_no=? OR renewed_by=?",
+            (ts, datetime.now().isoformat(timespec="seconds"), pno, pno),
+        )
+    return cur.rowcount > 0
+
+
+def extract_schedule_period(pdf_path: str) -> dict:
+    """Best-effort extraction of policy period (from_date, to_date) from a Policy Schedule PDF."""
+    out = {"from_date": "", "to_date": ""}
+    if not pdf_path or not os.path.exists(pdf_path):
+        return out
+    try:
+        import pypdf
+        reader = pypdf.PdfReader(pdf_path)
+        if not reader.pages:
+            return out
+        txt = (reader.pages[0].extract_text() or "").replace("\xa0", " ")
+        m = re.search(
+            r"(?:Period\s+of\s+Insurance|Policy\s+Period)[^\d]*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})\s*(?:to|–|-)\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})",
+            txt,
+            re.IGNORECASE,
+        )
+        if not m:
+            m = re.search(
+                r"From\s*[:\-]?\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4}).{0,40}?(?:To|Expiry)\s*[:\-]?\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})",
+                txt,
+                re.IGNORECASE | re.DOTALL,
+            )
+        if m:
+            out["from_date"] = iso_date(m.group(1))
+            out["to_date"] = iso_date(m.group(2))
+    except Exception:
+        pass
+    return out
 

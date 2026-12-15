@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import { LayoutDashboard, FileText, Settings, Star, LogOut, Users, BookUser, BookOpen, Calendar } from 'lucide-react'
+import { LayoutDashboard, FileText, Settings, Star, LogOut, Users, BookUser, BookOpen, Calendar, FileCheck2 } from 'lucide-react'
 import Dashboard from './components/Dashboard'
 import DataTable from './components/DataTable'
 import MonthlyRegister from './components/MonthlyRegister'
+import RenewedSchedules from './components/RenewedSchedules'
 import SettingsPage from './components/Settings'
 import AdminPage from './components/AdminPage'
 import CustomersPage, { type CustomerFilter } from './components/CustomersPage'
@@ -24,6 +25,7 @@ const WORKSPACE_TABS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'customers', label: 'Customers', icon: BookUser },
   { id: 'monthly', label: 'Monthly Register', icon: Calendar },
+  { id: 'schedules', label: 'Renewed Schedules', icon: FileCheck2 },
   { id: 'notices', label: 'Renewals CSV', icon: FileText },
   { id: 'settings', label: 'Settings', icon: Settings },
   { id: 'guide', label: 'Guide', icon: BookOpen },
@@ -131,6 +133,7 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
             onOpenMonth={m => { setMonthNav(prev => ({ month: m, seq: prev.seq + 1 })); setActiveTab('monthly') }} />}
           {tab === 'customers' && <CustomersPage filter={customersFilter} onFilter={setCustomersFilter} />}
           {tab === 'monthly' && <MonthlyRegister requestedMonth={monthNav.month} navSeq={monthNav.seq} />}
+          {tab === 'schedules' && <RenewedSchedules />}
           {tab === 'notices' && <DataTable />}
           {tab === 'settings' && <SettingsPage />}
           {tab === 'guide' && <GuidePage onOpenSettings={() => setActiveTab('settings')} onOpenDashboard={() => setActiveTab('dashboard')} />}

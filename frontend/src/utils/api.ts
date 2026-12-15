@@ -165,14 +165,20 @@ export const downloadBackup = (name: string) =>
 
 
 export type PortfolioFormat = 'pdf' | 'xlsx' | 'html'
+export type PortfolioMode = 'due' | 'renewed'
 
 /**
  * Generate and download a family portfolio statement (Single-Scroll PDF, Excel Breakdown, or Web HTML).
  */
-export async function generatePortfolio(policyNos: string[], title: string, format: PortfolioFormat = 'pdf'): Promise<void> {
+export async function generatePortfolio(
+  policyNos: string[],
+  title: string,
+  format: PortfolioFormat = 'pdf',
+  portfolioMode: PortfolioMode = 'due',
+): Promise<void> {
   const res = await apiFetch('/api/renewals/generate-portfolio', {
     method: 'POST',
-    body: JSON.stringify({ policy_nos: policyNos, title, format }),
+    body: JSON.stringify({ policy_nos: policyNos, title, format, portfolio_mode: portfolioMode }),
   })
   if (!res.ok) {
     let msg = 'Failed to generate portfolio'
@@ -190,4 +196,66 @@ export async function generatePortfolio(policyNos: string[], title: string, form
   a.download = name
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export interface RenewedScheduleRow {
+  policy_no: string
+  current_policy_no: string
+  name: string
+  product_type: string
+  mobile: string
+  premium: string
+  sum_insured: string
+  cumulative_bonus: string
+  renewed_date: string
+  from_date: string
+  to_date: string
+  expiry_date: string
+  has_schedule_pdf: boolean
+  schedule_sent_at: string
+  preview_message: string
+}
+
+export async function fetchScheduleRows(): Promise<RenewedScheduleRow[]> {
+  const res = await apiFetch('/api/schedules')
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || 'Could not load renewed schedules')
+  return data.rows || []
+}
+
+export async function startScheduleFetch(opts: {
+  filter_range?: string
+  from_date?: string
+  to_date?: string
+  force?: boolean
+  fallback_policies?: Record<string, unknown>[]
+}): Promise<{ status: string; message?: string }> {
+  const res = await apiFetch('/api/schedules/fetch', {
+    method: 'POST',
+    body: JSON.stringify(opts),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || data.message || 'Could not start schedule fetch')
+  return data
+}
+
+export async function sendScheduleMessages(policyNos: string[]): Promise<{ status: string; count?: number }> {
+  const res = await apiFetch('/api/schedules/send', {
+    method: 'POST',
+    body: JSON.stringify({ policy_nos: policyNos }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || 'Could not start sending Policy Schedules')
+  return data
+}
+
+export async function openSchedulePdf(policyNo: string): Promise<void> {
+  const res = await apiFetch(`/api/schedules/pdf/${encodeURIComponent(policyNo)}`)
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}))
+    throw new Error(d.detail || 'Policy Schedule PDF not found')
+  }
+  const url = URL.createObjectURL(await res.blob())
+  window.open(url, '_blank', 'noopener')
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }

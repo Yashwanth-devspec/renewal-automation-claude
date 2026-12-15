@@ -6,9 +6,10 @@ interface PortfolioModalProps {
   selectedCount: number
   onConfirm: (title: string, format: PortfolioFormat) => Promise<void>
   onClose: () => void
+  mode?: 'due' | 'renewed'
 }
 
-export default function PortfolioModal({ selectedCount, onConfirm, onClose }: PortfolioModalProps) {
+export default function PortfolioModal({ selectedCount, onConfirm, onClose, mode = 'due' }: PortfolioModalProps) {
   const [title, setTitle] = useState('')
   const [format, setFormat] = useState<PortfolioFormat>('pdf')
   const [loading, setLoading] = useState(false)
@@ -62,9 +63,11 @@ export default function PortfolioModal({ selectedCount, onConfirm, onClose }: Po
               <FileText size={20} />
             </div>
             <div>
-              <div style={{ fontWeight: 700, fontSize: '1rem', color: 'var(--text-primary)' }}>Create Client Portfolio</div>
+              <div style={{ fontWeight: 700, fontSize: '1rem', color: 'var(--text-primary)' }}>
+                {mode === 'renewed' ? 'Create Renewed VIP Portfolio ✓' : 'Create Client Portfolio'}
+              </div>
               <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '2px' }}>
-                {selectedCount} {selectedCount === 1 ? 'policy' : 'policies'} selected
+                {selectedCount} {selectedCount === 1 ? 'policy' : 'policies'} selected{mode === 'renewed' ? ' · Active benefits & bonus highlighted' : ''}
               </div>
             </div>
           </div>

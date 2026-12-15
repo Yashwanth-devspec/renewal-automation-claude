@@ -29,6 +29,11 @@ CARD_SUM_INSURED_LABEL = "Sum Insured"
 # Tabs on the Renewals page
 TAB_UPCOMING = "Upcoming"
 TAB_GRACE = "Grace"
+TAB_RENEWED = "Renewed"
+RENEWED_DETAILS_URL = f"{PORTAL_URL}/renewal/details"
+CERTIFICATES_URL = f"{PORTAL_URL}/v1/certificates-of-issuance/"
+MENU_VIEW_DETAILS = "View Details"
+BTN_POLICY_SCHEDULE = "Policy Schedule"
 
 # Items in a card's ••• menu
 MENU_CALL = "Call"                                # shows the customer's mobile number

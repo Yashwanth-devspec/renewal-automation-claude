@@ -25,6 +25,12 @@ def _get_plan_meta(pt: str) -> dict:
             "color": "purple",
             "desc": "High-sum coverage for major hospitalizations at minimal cost",
             "footer": "High-sum catastrophic buffer",
+            "benefits": [
+                "High-sum hospitalization buffer above base limit",
+                "Covers single & cumulative claims in a policy year",
+                "100% cashless in 14,000+ network hospitals",
+                "Sec 80D tax deduction & lifetime renewability",
+            ],
         }
     elif "COMPREHENSIVE" in pt_norm or pt_norm == "COMP":
         return {
@@ -35,6 +41,12 @@ def _get_plan_meta(pt: str) -> dict:
             "color": "indigo",
             "desc": "Complete cashless hospitalization, pre/post care, and health checkups",
             "footer": "14,000+ cashless hospital network",
+            "benefits": [
+                "Zero room rent capping (any room up to Sum Insured)",
+                "100% automatic Sum Insured restoration",
+                "Annual health check-up + air ambulance cover",
+                "Cumulative Bonus, maternity & accidental shield",
+            ],
         }
     elif "OPTIMA" in pt_norm or pt_norm == "FHO":
         return {
@@ -45,6 +57,12 @@ def _get_plan_meta(pt: str) -> dict:
             "color": "indigo",
             "desc": "Comprehensive family floater covering medical emergencies",
             "footer": "14,000+ cashless hospital network",
+            "benefits": [
+                "Up to 3× automatic restoration of Sum Insured",
+                "Pre (60d) & Post (90d) hospitalization covered",
+                "Annual preventive health check-up included",
+                "Donor expenses, daycare & AYUSH treatments",
+            ],
         }
     elif "ASSURE" in pt_norm:
         return {
@@ -55,8 +73,62 @@ def _get_plan_meta(pt: str) -> dict:
             "color": "indigo",
             "desc": "Advanced healthcare shield with enhanced bonus protection",
             "footer": "14,000+ cashless hospital network",
+            "benefits": [
+                "Unlimited automatic restoration of Sum Insured",
+                "Zero room rent restriction (single / any room)",
+                "Home care, consumables & modern treatments",
+                "Annual health check-up + claim-free bonus boost",
+            ],
         }
-    elif "ACCIDENT" in pt_norm:
+    elif "SENIOR" in pt_norm or "REDCARPET" in pt_norm or pt_norm == "SC":
+        return {
+            "kind": "health",
+            "label": "Senior Citizen Cover",
+            "full_name": "Senior Citizens Red Carpet Health Insurance",
+            "badge_class": "badge-base",
+            "color": "indigo",
+            "desc": "Dedicated senior citizen protection with outpatient & inpatient cover",
+            "footer": "14,000+ cashless hospital network",
+            "benefits": [
+                "Priority senior care (inpatient & daycare procedures)",
+                "Outpatient consultation benefit at network hospitals",
+                "Modern treatments, cataract & knee care covered",
+                "Sec 80D senior citizen tax benefit (up to ₹50,000)",
+            ],
+        }
+    elif "WOMEN" in pt_norm or pt_norm == "WC":
+        return {
+            "kind": "health",
+            "label": "Women & Family Cover",
+            "full_name": "Star Women Care Insurance",
+            "badge_class": "badge-base",
+            "color": "indigo",
+            "desc": "Specialized protection for women & family with maternity and screening",
+            "footer": "14,000+ cashless hospital network",
+            "benefits": [
+                "Zero room rent capping & automatic restoration",
+                "Maternity, in-utero fetal surgery & newborn cover",
+                "Preventive women wellness & cancer screening",
+                "14,000+ cashless hospitals + Sec 80D tax relief",
+            ],
+        }
+    elif "SUPERSTAR" in pt_norm or "SSTAR" in pt_norm:
+        return {
+            "kind": "health",
+            "label": "Super Star Cover",
+            "full_name": "Star Health Super Star Insurance",
+            "badge_class": "badge-base",
+            "color": "indigo",
+            "desc": "Next-generation flexible health cover with Limitless Loyalty Bonus",
+            "footer": "14,000+ cashless hospital network",
+            "benefits": [
+                "Freeze-your-age premium advantage until first claim",
+                "No-claim Cumulative Bonus + Limitless Loyalty options",
+                "No room rent capping & modern medical procedures",
+                "Consumables, daycare & preventive check-up ready",
+            ],
+        }
+    elif "ACCIDENT" in pt_norm or pt_norm == "PA":
         return {
             "kind": "pa",
             "label": "Personal Accident Cover",
@@ -65,6 +137,12 @@ def _get_plan_meta(pt: str) -> dict:
             "color": "indigo",
             "desc": "24x7 accidental death, permanent disability & trauma protection",
             "footer": "24x7 accidental & trauma cover",
+            "benefits": [
+                "24×7 worldwide accidental & disability shield",
+                "Weekly loss-of-income support during recovery",
+                "Fracture, burn & hospitalization cash benefit",
+                "Child education grant + Cumulative Bonus growth",
+            ],
         }
     elif "PREMIER" in pt_norm:
         return {
@@ -75,6 +153,12 @@ def _get_plan_meta(pt: str) -> dict:
             "color": "indigo",
             "desc": "Executive healthcare shield with zero room rent capping",
             "footer": "14,000+ cashless hospital network",
+            "benefits": [
+                "No room rent restrictions across network hospitals",
+                "100% Sum Insured restoration & health check-ups",
+                "Pre & post hospitalization + daycare treatments",
+                "Cumulative Bonus protection & Sec 80D benefit",
+            ],
         }
     else:
         name = pt.title() if pt else "Health Insurance Policy"
@@ -86,6 +170,12 @@ def _get_plan_meta(pt: str) -> dict:
             "color": "indigo",
             "desc": "Active cashless hospitalization health insurance policy",
             "footer": "14,000+ cashless hospital network",
+            "benefits": [
+                "Cashless hospitalization across 14,000+ hospitals",
+                "Pre & post hospitalization medical bills covered",
+                "Daycare procedures & modern treatments included",
+                "Waiting period continuity & Sec 80D tax benefit",
+            ],
         }
 
 def _fmt_currency(val) -> str:
@@ -258,12 +348,14 @@ def generate_portfolio_html(
     advisor_phone: str = "9876543210",
     advisor_email: str = "advisor@example.com",
     advisor_office: str = "\"LAXMI NILAYAM\", Behind Karnataka Bank Gvt Road, SINDHANUR, Dist. Raichur",
-    advisor_credentials: str = "LIC Premium Point · LIC (MDRT) Agent · Star Health Specialist · Vehicle Insurance"
+    advisor_credentials: str = "LIC Premium Point · LIC (MDRT) Agent · Star Health Specialist · Vehicle Insurance",
+    portfolio_mode: str = "due",
 ) -> str:
     """
     Generate a standalone portfolio HTML for the given policy rows and title.
-    All styles, scripts, and branding elements are fully self-contained.
+    portfolio_mode: "due" (pre-renewal statement, default) | "renewed" (post-payment active certificate with plan benefits).
     """
+    is_renewed = (portfolio_mode or "due").strip().lower() == "renewed"
     # Clean phone numbers
     digits = re.sub(r"\D", "", str(advisor_phone))
     ten = digits[-10:] if len(digits) >= 10 else "9876543210"
@@ -288,26 +380,34 @@ def generate_portfolio_html(
     num_members = len(grouped_members)
     num_policies = len(rows)
 
-    # Earliest due date (and range label when dates span multiple days)
+    # Earliest due / valid date (and range label when dates span multiple days)
     due_dates = []
     for r in rows:
+        raw_d = (r.get("to_date") or r.get("expiry_date") or "") if is_renewed else (r.get("expiry_date") or "")
         try:
-            d = datetime.strptime(str(r.get("expiry_date", "")).strip(), "%d-%m-%Y")
+            d = datetime.strptime(str(raw_d).strip(), "%d-%m-%Y")
             due_dates.append(d)
         except Exception:
             pass
     if due_dates:
         earliest_d = min(due_dates)
         latest_d = max(due_dates)
-        due_date_str = earliest_d.strftime("%d-%b-%Y")
-        due_range_note = (
-            f"All due {earliest_d.strftime('%d-%b-%Y')}"
-            if earliest_d == latest_d
-            else f"Due {earliest_d.strftime('%d-%b')} – {latest_d.strftime('%d-%b-%Y')}"
-        )
+        due_date_str = latest_d.strftime("%d-%b-%Y") if is_renewed else earliest_d.strftime("%d-%b-%Y")
+        if is_renewed:
+            due_range_note = (
+                f"Active & Protected till {latest_d.strftime('%d-%b-%Y')}"
+                if earliest_d == latest_d
+                else f"Active · Valid till {earliest_d.strftime('%d-%b')} – {latest_d.strftime('%d-%b-%Y')}"
+            )
+        else:
+            due_range_note = (
+                f"All due {earliest_d.strftime('%d-%b-%Y')}"
+                if earliest_d == latest_d
+                else f"Due {earliest_d.strftime('%d-%b')} – {latest_d.strftime('%d-%b-%Y')}"
+            )
     else:
-        due_date_str = "—"
-        due_range_note = "Check individual policy dates"
+        due_date_str = "Active ✓" if is_renewed else "—"
+        due_range_note = "Active for New Policy Term" if is_renewed else "Check individual policy dates"
 
     # Humanized cover display (Cr / Lakhs)
     cover_display = _fmt_short_cover(total_cover)
@@ -334,12 +434,19 @@ def generate_portfolio_html(
         mix_parts.append(f"{n_pa} Accident Care")
     mix_summary = " · ".join(mix_parts) or "Active Policies"
 
-    # 1-Click WhatsApp Renewal & Services Enquiry Links
-    wa_msg = (
-        f"Hello Shiva Sir, please assist with renewing our insurance portfolio for {formatted_title}. "
-        f"Total Premium: ₹{_fmt_currency(total_premium)} ({num_policies} {'policy' if num_policies == 1 else 'policies'}, Due: {due_date_str}). "
-        f"Please share the payment details."
-    )
+    # 1-Click WhatsApp Link
+    if is_renewed:
+        wa_msg = (
+            f"Hello Shiva Sir, thank you for completing our Star Health renewal portfolio for {formatted_title} "
+            f"(Total Paid: ₹{_fmt_currency(total_premium)}, {num_policies} Active {'Policy' if num_policies == 1 else 'Policies'}). "
+            f"Please assist if we need any claim, cashless, or Section 80D support."
+        )
+    else:
+        wa_msg = (
+            f"Hello Shiva Sir, please assist with renewing our insurance portfolio for {formatted_title}. "
+            f"Total Premium: ₹{_fmt_currency(total_premium)} ({num_policies} {'policy' if num_policies == 1 else 'policies'}, Due: {due_date_str}). "
+            f"Please share the payment details."
+        )
     wa_renewal_url = f"https://wa.me/{adv_wa}?text={urllib.parse.quote(wa_msg)}"
     wa_services_msg = (
         f"Hello Shiva Sir, I would like information / a quote for "
@@ -374,11 +481,15 @@ def generate_portfolio_html(
             sum_ins = _parse_sum(row.get("sum_insured", 0))
             cum_bonus = _parse_sum(row.get("cumulative_bonus", 0))
             pol_total_cover = sum_ins + cum_bonus
-            policy_no = html.escape(str(row.get("policy_no", "")).strip())
-            due = html.escape(str(row.get("expiry_date", "")).strip())
+            policy_no = html.escape(str(row.get("current_policy_no") or row.get("policy_no") or "").strip())
+            prev_pno = html.escape(str(row.get("prev_policy_no") or "").strip())
+            due = html.escape(str((row.get("to_date") or row.get("expiry_date")) if is_renewed else row.get("expiry_date") or "").strip())
+            from_d = html.escape(str(row.get("from_date") or "").strip())
+            ren_d = html.escape(str(row.get("renewed_date") or "").strip())
+            validity_display = f"{from_d} → {due}" if (is_renewed and from_d and due and from_d != due) else (due or ren_d or "Active")
 
-            border_color = "border-purple-200/80 from-purple-50/40" if is_topup else "border-blue-200/80 from-blue-50/40"
-            hover_color = "hover:border-purple-400" if is_topup else "hover:border-blue-400"
+            border_color = "border-purple-200/80 from-purple-50/40" if is_topup else ("border-emerald-200/90 from-emerald-50/35" if is_renewed else "border-blue-200/80 from-blue-50/40")
+            hover_color = "hover:border-purple-400" if is_topup else ("hover:border-emerald-400" if is_renewed else "hover:border-blue-400")
             pay_color = "text-purple-700 hover:text-purple-900" if is_topup else "text-blue-700 hover:text-blue-900"
             sum_color = "text-purple-950 font-black" if is_topup else "text-blue-950 font-black"
 
@@ -396,41 +507,72 @@ def generate_portfolio_html(
                   </span>
                 </div>"""
 
+            prev_ref_html = ""
+            if is_renewed and prev_pno and prev_pno != policy_no:
+                prev_ref_html = f"""
+                <div class="flex items-center justify-between text-[11px]">
+                  <span class="text-slate-400">Renewed From:</span>
+                  <code class="font-mono text-slate-500">{prev_pno}</code>
+                </div>"""
+
+            benefits_html = ""
+            if is_renewed and meta.get("benefits"):
+                b_items = "".join(
+                    f'<li class="flex items-start gap-1.5 text-[11px] text-slate-700 leading-snug">'
+                    f'<span class="text-emerald-600 font-bold shrink-0">✓</span>'
+                    f'<span>{html.escape(b)}</span></li>'
+                    for b in meta["benefits"]
+                )
+                benefits_html = f"""
+              <div class="mt-3 p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/70">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-emerald-800 mb-1.5">Key Benefits Included In Your Plan</div>
+                <ul class="space-y-1">{b_items}</ul>
+              </div>"""
+
+            prem_badge_html = (
+                f'<span class="inline-flex items-center gap-1 text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">₹{_fmt_currency(prem)} Paid ✓</span>'
+                if is_renewed else
+                f'<span class="text-xs font-bold text-slate-900">₹{_fmt_currency(prem)} <span class="text-[10px] font-normal text-slate-500">/ yr</span></span>'
+            )
+            date_label = "Policy Validity:" if is_renewed else "Renewal Due Date:"
+            date_cls = "font-semibold text-emerald-700" if is_renewed else "font-semibold text-rose-700"
+            card_status_pill = "Renewed · Active ✓" if is_renewed else "Active · Protected"
+
             policy_cards_html += f"""
           <div class="rounded-xl border {border_color} bg-gradient-to-b to-white p-4 flex flex-col justify-between {hover_color} transition shadow-sm">
             <div>
-              <div class="flex items-center justify-between">
+              <div class="flex items-center justify-between gap-2">
                 <span class="{meta['badge_class']} px-2.5 py-0.5 rounded text-[11px] font-bold uppercase tracking-wider">{meta['label']}</span>
-                <span class="text-xs font-bold text-slate-900">₹{_fmt_currency(prem)} <span class="text-[10px] font-normal text-slate-500">/ yr</span></span>
+                {prem_badge_html}
               </div>
               <h4 class="font-bold text-slate-900 text-sm mt-2">{meta['full_name']}</h4>
               <p class="text-[11px] text-slate-500 mt-0.5">{meta['desc']}</p>
 
               <div class="mt-3 text-xs text-slate-600 space-y-1.5 bg-slate-50/80 p-2.5 rounded-lg border border-slate-100">
                 <div class="flex items-center justify-between">
-                  <span class="text-slate-500">Policy Number:</span>
+                  <span class="text-slate-500">{'Current Policy No:' if is_renewed else 'Policy Number:'}</span>
                   <div class="flex items-center gap-1.5">
                     <code class="font-mono font-bold text-slate-900 text-xs">{policy_no}</code>
                     <button onclick="copyText('{policy_no}', this)" class="pdf-hide text-slate-400 hover:text-blue-600 transition" title="Copy Policy Number">
                       <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
                     </button>
                   </div>
-                </div>
+                </div>{prev_ref_html}
                 <div class="flex items-center justify-between">
                   <span class="text-slate-500">Sum Assured:</span>
                   <span class="{sum_color}">₹{_fmt_currency(sum_ins)}</span>
                 </div>{bonus_block_html}
                 <div class="flex items-center justify-between">
-                  <span class="text-slate-500">Renewal Due Date:</span>
-                  <span class="font-semibold text-rose-700">{due}</span>
+                  <span class="text-slate-500">{date_label}</span>
+                  <span class="{date_cls}">{validity_display}</span>
                 </div>
-              </div>
+              </div>{benefits_html}
             </div>
 
             <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
               <span class="text-[11px] text-slate-500 font-medium">{meta['footer']}</span>
               <span class="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Active · Protected
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> {card_status_pill}
               </span>
             </div>
           </div>"""
@@ -456,11 +598,11 @@ def generate_portfolio_html(
               <td class="font-mono text-slate-700 px-4 font-semibold">{policy_no}</td>
               <td class="text-right font-bold text-slate-900 px-4">₹{_fmt_currency(sum_ins)}</td>
               {bonus_td_html}
-              <td class="text-center font-semibold text-rose-700 px-4">{due}</td>
+              <td class="text-center font-semibold {'text-emerald-700' if is_renewed else 'text-rose-700'} px-4">{due}</td>
               <td class="text-right font-bold text-slate-900 px-4">₹{_fmt_currency(prem)}</td>
               <td class="text-center px-4">
                 <span class="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Active
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> {'Renewed ✓' if is_renewed else 'Active'}
                 </span>
               </td>
             </tr>"""
@@ -537,6 +679,11 @@ def generate_portfolio_html(
             Base {cover_display} + {bonus_display} Cumulative Bonus
           </div>
         </div>"""
+        bonus_tail = (
+            "renewed &amp; 100% protected for the new policy year."
+            if is_renewed else
+            "renew on time to keep 100% of this bonus protected."
+        )
         bonus_banner_html = f"""
     <!-- Cumulative Bonus Value Highlight Strip -->
     <div class="bg-gradient-to-r from-emerald-900 via-teal-900 to-emerald-950 rounded-2xl p-4 sm:p-5 text-white shadow-md border border-emerald-700/60">
@@ -549,7 +696,7 @@ def generate_portfolio_html(
               Total Protection Coverage: {effective_cover_human} (₹{_fmt_currency(total_effective_cover)})
             </h4>
             <p class="text-xs text-emerald-100/90 mt-0.5 leading-relaxed">
-              Your claim-free years have earned <strong>{bonus_human} (₹{_fmt_currency(total_bonus)})</strong> in free extra coverage on top of your <strong>₹{_fmt_currency(total_cover)}</strong> base Sum Assured — renew on time to keep 100% of this bonus protected.
+              Your claim-free years have earned <strong>{bonus_human} (₹{_fmt_currency(total_bonus)})</strong> in free extra coverage on top of your <strong>₹{_fmt_currency(total_cover)}</strong> base Sum Assured — {bonus_tail}
             </p>
           </div>
         </div>
@@ -579,6 +726,64 @@ def generate_portfolio_html(
         bonus_banner_html = ""
         compact_bonus_ths = ""
         compact_bonus_totals_tds = ""
+
+    if is_renewed:
+        hero_pill_html = (
+            f'<div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-xs font-bold tracking-wide">'
+            f'<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>'
+            f'RENEWED &amp; ACTIVE PROTECTION PORTFOLIO · {current_year}–{current_year + 1} ✓</div>'
+        )
+        hero_sub_html = "Thank you for renewing! All active Star Health policies below are confirmed paid with 100% continuity of waiting periods, earned Cumulative Bonuses, and 14,000+ cashless hospital protection."
+        kpi_prem_card_html = f"""
+        <div class="glass-card rounded-2xl p-5 border-emerald-400/30 bg-emerald-500/[0.06]">
+          <div class="text-xs font-medium text-emerald-300/90">Annual Premium Paid ✓</div>
+          <div class="text-2xl sm:text-3xl font-black text-emerald-400 mt-1">₹{_fmt_currency(total_premium)}</div>
+          <div class="text-[11px] text-slate-300 mt-1.5">Paid &amp; Receipted · Sec 80D Eligible</div>
+        </div>"""
+        kpi_date_card_html = f"""
+        <div class="glass-card rounded-2xl p-5 border-cyan-400/25 bg-cyan-500/[0.05]">
+          <div class="text-xs font-medium text-cyan-300/90">Policy Valid Until</div>
+          <div class="text-2xl sm:text-3xl font-black text-cyan-300 mt-1">{due_date_str}</div>
+          <div class="text-[11px] text-cyan-200/80 mt-1.5 font-medium">All Continuity &amp; Bonuses Protected</div>
+        </div>"""
+        explainer_title = "Renewal Confirmed — Your Protection &amp; Key Entitlements"
+        explainer_body = (
+            f"All policies in this statement are now <strong>active for the new year</strong>. Every policy card below lists your exact covered benefits. "
+            f"Keep this statement for Section 80D tax filing and tap <strong>Cashless / Support Desk</strong> or call {html.escape(advisor_name)} anytime during a medical need."
+        )
+        table_date_hdr = "Valid Until"
+        table_prem_hdr = "Premium Paid"
+        table_footer_badge = '<span class="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-400/30">Renewed ✓</span>'
+        sticky_prem_label = "Total Annual Premium Paid · Sec 80D Eligible"
+        sticky_wa_label = "Cashless &amp; Claim Support"
+    else:
+        hero_pill_html = (
+            f'<div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-400/20 text-blue-300 text-xs font-semibold tracking-wide">'
+            f'<span class="w-2 h-2 rounded-full bg-blue-400 animate-pulse"></span>'
+            f'ANNUAL PROTECTION PORTFOLIO · {current_year}–{current_year + 1}</div>'
+        )
+        hero_sub_html = "Consolidated renewal portfolio covering your active Star Health &amp; Personal Accident policies with uninterrupted continuity and cashless protection across India."
+        kpi_prem_card_html = f"""
+        <div class="glass-card rounded-2xl p-5 border-amber-400/25 bg-amber-500/[0.05]">
+          <div class="text-xs font-medium text-amber-300/90">Total Premium Due</div>
+          <div class="text-2xl sm:text-3xl font-black text-amber-400 mt-1">₹{_fmt_currency(total_premium)}</div>
+          <div class="text-[11px] text-slate-400 mt-1.5">Annual Renewal Payable · All {num_policies} {'Policy' if num_policies == 1 else 'Policies'}</div>
+        </div>"""
+        kpi_date_card_html = f"""
+        <div class="glass-card rounded-2xl p-5 border-rose-400/25 bg-rose-500/[0.05]">
+          <div class="text-xs font-medium text-rose-300/90">Renewal Due Date</div>
+          <div class="text-2xl sm:text-3xl font-black text-rose-400 mt-1">{due_date_str}</div>
+          <div class="text-[11px] text-rose-300/80 mt-1.5 font-medium">Grace Period &amp; Bonus Protected</div>
+        </div>"""
+        explainer_title = "How Renewal Confirmation Works"
+        explainer_body = (
+            f"All active policies in this statement are consolidated below. Tap <strong>Confirm Renewal on WhatsApp</strong> or call {html.escape(advisor_name)} to complete payment smoothly, retain all cumulative bonuses, and receive instant 80D tax receipts."
+        )
+        table_date_hdr = "Due Date"
+        table_prem_hdr = "Annual Premium"
+        table_footer_badge = '<span class="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300 bg-amber-400/10 px-2 py-0.5 rounded border border-amber-400/20">Due Soon</span>'
+        sticky_prem_label = "Total Combined Premium Due"
+        sticky_wa_label = "Confirm Renewal on WhatsApp"
 
     html_out = f"""<!DOCTYPE html>
 <html lang="en" class="h-full">
@@ -657,13 +862,10 @@ def generate_portfolio_html(
     <div class="max-w-6xl mx-auto relative z-10">
       <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-slate-800/80">
         <div class="space-y-3">
-          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-400/20 text-blue-300 text-xs font-semibold tracking-wide">
-            <span class="w-2 h-2 rounded-full bg-blue-400 animate-pulse"></span>
-            ANNUAL PROTECTION PORTFOLIO · {current_year}–{current_year + 1}
-          </div>
+          {hero_pill_html}
           <h1 class="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight text-white">{title_escaped}</h1>
           <p class="text-sm sm:text-base text-slate-300 max-w-2xl leading-relaxed">
-            Consolidated renewal portfolio covering your active Star Health &amp; Personal Accident policies with uninterrupted continuity and cashless protection across India.
+            {hero_sub_html}
           </p>
         </div>
 
@@ -681,12 +883,7 @@ def generate_portfolio_html(
       <!-- 4 Key Metrics Cards -->
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4 mt-8">
         {hero_cover_card_html}
-
-        <div class="glass-card rounded-2xl p-5 border-amber-400/25 bg-amber-500/[0.05]">
-          <div class="text-xs font-medium text-amber-300/90">Total Premium Due</div>
-          <div class="text-2xl sm:text-3xl font-black text-amber-400 mt-1">₹{_fmt_currency(total_premium)}</div>
-          <div class="text-[11px] text-slate-400 mt-1.5">Annual Renewal Payable · All {num_policies} {'Policy' if num_policies == 1 else 'Policies'}</div>
-        </div>
+        {kpi_prem_card_html}
 
         <div class="glass-card rounded-2xl p-5">
           <div class="text-xs font-medium text-slate-400">Insured Members</div>
@@ -694,11 +891,7 @@ def generate_portfolio_html(
           <div class="text-[11px] text-slate-400 mt-1.5">{mix_summary}</div>
         </div>
 
-        <div class="glass-card rounded-2xl p-5 border-rose-400/25 bg-rose-500/[0.05]">
-          <div class="text-xs font-medium text-rose-300/90">Renewal Due Date</div>
-          <div class="text-2xl sm:text-3xl font-black text-rose-400 mt-1">{due_date_str}</div>
-          <div class="text-[11px] text-rose-300/80 mt-1.5 font-medium">Grace Period &amp; Bonus Protected</div>
-        </div>
+        {kpi_date_card_html}
       </div>
     </div>
   </header>
@@ -715,9 +908,9 @@ def generate_portfolio_html(
             <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
           </div>
           <div>
-            <h4 class="font-bold text-sm text-white">How Renewal Confirmation Works</h4>
+            <h4 class="font-bold text-sm text-white">{explainer_title}</h4>
             <p class="text-xs text-blue-200 mt-0.5 leading-relaxed">
-              All active policies in this statement are consolidated below. Tap <strong>Confirm Renewal on WhatsApp</strong> or call {html.escape(advisor_name)} to complete payment smoothly, retain all cumulative bonuses, and receive instant 80D tax receipts.
+              {explainer_body}
             </p>
           </div>
         </div>
@@ -762,8 +955,8 @@ def generate_portfolio_html(
               <th class="py-3.5 px-4">Plan Name</th>
               <th class="py-3.5 px-4">Policy Number</th>
               <th class="py-3.5 px-4 text-right">Sum Assured</th>{compact_bonus_ths}
-              <th class="py-3.5 px-4 text-center">Due Date</th>
-              <th class="py-3.5 px-4 text-right text-amber-300">Annual Premium</th>
+              <th class="py-3.5 px-4 text-center">{table_date_hdr}</th>
+              <th class="py-3.5 px-4 text-right text-amber-300">{table_prem_hdr}</th>
               <th class="py-3.5 px-4 text-center">Status</th>
             </tr>
           </thead>
@@ -777,7 +970,7 @@ def generate_portfolio_html(
               <td class="py-4 px-4 text-center text-slate-400">{due_date_str}</td>
               <td class="py-4 px-4 text-right font-black text-amber-300 text-base">₹{_fmt_currency(total_premium)}</td>
               <td class="text-center px-4">
-                <span class="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300 bg-amber-400/10 px-2 py-0.5 rounded border border-amber-400/20">Due Soon</span>
+                {table_footer_badge}
               </td>
             </tr>
           </tfoot>
@@ -909,7 +1102,7 @@ def generate_portfolio_html(
   <div class="sticky pdf-static bottom-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 py-3.5 px-4 sm:px-6 shadow-2xl no-print">
     <div class="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div>
-        <div class="text-[11px] uppercase tracking-wider font-bold text-slate-500">Total Combined Premium Due</div>
+        <div class="text-[11px] uppercase tracking-wider font-bold text-slate-500">{sticky_prem_label}</div>
         <div class="flex items-baseline gap-2">
           <span class="text-2xl font-black text-slate-900">₹{_fmt_currency(total_premium)}</span>
           <span class="text-xs text-slate-500">for all {num_policies} {'policy' if num_policies == 1 else 'policies'} ({num_members} insured {'member' if num_members == 1 else 'members'})</span>
@@ -919,7 +1112,7 @@ def generate_portfolio_html(
       <div class="flex items-center gap-2.5">
         <a href="{wa_renewal_url}" target="_blank" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs text-center transition flex items-center gap-2">
           <svg class="w-4 h-4 fill-current text-white" viewBox="0 0 24 24"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766.001-3.187-2.575-5.77-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.299.045-.677.063-1.092-.069-.252-.08-.575-.187-.988-.365-1.739-.751-2.874-2.502-2.961-2.617-.087-.116-.708-.94-.708-1.793s.448-1.273.607-1.446c.159-.173.346-.217.462-.217l.332.006c.106.005.249-.04.39.298.144.347.491 1.2.534 1.287.043.087.072.188.014.304-.058.116-.087.188-.173.289l-.26.304c-.087.086-.177.18-.076.354.101.174.449.741.964 1.201.662.591 1.221.774 1.394.86.174.086.276.072.376-.043.101-.116.433-.506.549-.68.116-.173.231-.145.39-.086s1.011.477 1.184.564.289.13.332.202c.045.072.045.419-.099.824z"/></svg>
-          <span>Confirm Renewal on WhatsApp</span>
+          <span>{sticky_wa_label}</span>
         </a>
         <a href="tel:{adv_phone_disp}" class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs text-center transition flex items-center gap-1.5">
           <svg class="w-3.5 h-3.5 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"/></svg>
@@ -1057,13 +1250,12 @@ def generate_portfolio_excel(
     title: str,
     advisor_name: str = "N. SHIVA",
     advisor_phone: str = "9876543210",
+    portfolio_mode: str = "due",
 ) -> bytes:
     """
-    Generate a clean, formatted Excel workbook (.xlsx) for family/group breakdowns:
-      - Sheet 1 ('Policy Breakdown'): policy-by-policy statement with numeric Indian Rupee
-        (₹#,##,##0) Sum Assured / premium, exact text policy numbers, filters, and =SUM totals.
-      - Sheet 2 ('Member Summary'): consolidated per-member totals using the same (mobile, name) grouping.
+    Generate a clean, formatted Excel workbook (.xlsx) for family/group breakdowns.
     """
+    is_renewed = (portfolio_mode or "due").strip().lower() == "renewed"
     import io
     import openpyxl
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -1098,7 +1290,7 @@ def generate_portfolio_excel(
         ws.merge_cells(f"A1:{last_col}1")
         ws.merge_cells(f"A2:{last_col}2")
         ws.merge_cells(f"A3:{last_col}3")
-        ws["A1"] = f"{formatted_title} — Star Health Renewal Statement"
+        ws["A1"] = f"{formatted_title} — Star Health {'Renewed Protection Statement' if is_renewed else 'Renewal Statement'}"
         ws["A1"].font = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
         ws["A1"].fill = navy_fill
         ws["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
@@ -1117,9 +1309,10 @@ def generate_portfolio_excel(
             if has_bonus
             else f"Total Sum Assured: ₹{_fmt_currency(total_cover)}"
         )
+        prem_word = "Total Premium Paid" if is_renewed else "Total Annual Premium"
         ws["A3"] = (
             f"Policies: {len(rows)}   |   Members: {len(grouped_members)}   |   "
-            f"{cover_summary}   |   Total Annual Premium: ₹{_fmt_currency(total_premium)}"
+            f"{cover_summary}   |   {prem_word}: ₹{_fmt_currency(total_premium)}"
         )
         ws["A3"].font = Font(name="Calibri", size=10, bold=True, color="1E3A8A")
         ws["A3"].fill = summary_fill
@@ -1140,7 +1333,7 @@ def generate_portfolio_excel(
     ]
     if has_bonus:
         headers1.extend(["Cumulative Bonus (₹)", "Total Coverage (₹)"])
-    headers1.extend(["Annual Premium (₹)", "Renewal Due Date"])
+    headers1.extend(["Premium Paid (₹)" if is_renewed else "Annual Premium (₹)", "Valid Until" if is_renewed else "Renewal Due Date"])
 
     currency_cols1 = (8, 9, 10, 11) if has_bonus else (8, 9)
     prem_col1 = 11 if has_bonus else 9
@@ -1162,12 +1355,12 @@ def generate_portfolio_excel(
             fill = zebra_fill if s_no % 2 == 0 else white_fill
             meta = _get_plan_meta(str(r.get("product_type", "")).strip())
             mobile_val = _norm_phone(r.get("mobile", "")) or str(r.get("mobile", "")).strip()
-            pno_val = str(r.get("policy_no", "")).strip()
+            pno_val = str(r.get("current_policy_no") or r.get("policy_no") or "").strip()
             dob_val = str(r.get("dob", "")).strip()
             sum_val = _parse_sum(r.get("sum_insured", 0))
             bon_val = _parse_sum(r.get("cumulative_bonus", 0))
             prem_val = _parse_premium(r.get("premium", 0))
-            due_val = str(r.get("expiry_date", "")).strip()
+            due_val = str((r.get("to_date") or r.get("expiry_date")) if is_renewed else r.get("expiry_date") or "").strip()
 
             vals = [s_no, disp_name, mobile_val, dob_val, meta["full_name"], meta["label"], pno_val, sum_val]
             if has_bonus:
