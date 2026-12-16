@@ -151,6 +151,33 @@ class TestRenewedSchedules(unittest.TestCase):
         self.assertEqual(cards[1]["prev_policy_no"], "6103112105081747")
         self.assertEqual(p4._parse_sum_digits(cards[0]["sum_insured_raw"]), "500000")
 
+    def test_in_renewed_window_filters_out_of_range_dates(self):
+        from datetime import date, timedelta
+        orig_filter = p4.RENEWED_FILTER
+        orig_from = p4.SCHEDULE_FROM
+        orig_to = p4.SCHEDULE_TO
+        try:
+            today = date.today()
+            p4.RENEWED_FILTER = "last15Days"
+            self.assertTrue(p4._in_renewed_window(today.strftime("%d-%m-%Y")))
+            self.assertTrue(p4._in_renewed_window((today - timedelta(days=10)).strftime("%d-%m-%Y")))
+            self.assertFalse(p4._in_renewed_window((today - timedelta(days=25)).strftime("%d-%m-%Y")))
+
+            p4.RENEWED_FILTER = "today"
+            self.assertTrue(p4._in_renewed_window(today.strftime("%d-%m-%Y")))
+            self.assertFalse(p4._in_renewed_window((today - timedelta(days=1)).strftime("%d-%m-%Y")))
+
+            p4.RENEWED_FILTER = "custom"
+            p4.SCHEDULE_FROM = "2026-12-10"
+            p4.SCHEDULE_TO = "2026-12-15"
+            self.assertTrue(p4._in_renewed_window("12-12-2026"))
+            self.assertFalse(p4._in_renewed_window("08-12-2026"))
+            self.assertFalse(p4._in_renewed_window("16-12-2026"))
+        finally:
+            p4.RENEWED_FILTER = orig_filter
+            p4.SCHEDULE_FROM = orig_from
+            p4.SCHEDULE_TO = orig_to
+
 
 if __name__ == "__main__":
     unittest.main()

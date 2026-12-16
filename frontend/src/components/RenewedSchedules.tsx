@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Download, Eye, FileCheck2, RefreshCw, Search, Send, ShieldCheck, Sparkles, X } from 'lucide-react'
+import { Download, Eye, FileCheck2, RefreshCw, Search, Send, ShieldCheck, Sparkles, Square, X } from 'lucide-react'
 import {
+  apiFetch,
   fetchScheduleRows,
   generatePortfolio,
   openSchedulePdf,
@@ -43,30 +44,42 @@ export default function RenewedSchedules() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [reviewOpen, setReviewOpen] = useState(false)
   const [portfolioOpen, setPortfolioOpen] = useState(false)
+  const [showLogs, setShowLogs] = useState(false)
   const [busyFallback, setBusyFallback] = useState('')
 
-  const reload = useCallback(async () => {
-    setLoading(true)
-    setErr('')
+  const reload = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true)
+      setErr('')
+    }
     try {
       const data = await fetchScheduleRows()
       setRows(data)
+      setErr('')
     } catch (e: unknown) {
-      setErr(e instanceof Error ? e.message : 'Failed to load renewed schedules')
+      if (!silent) setErr(e instanceof Error ? e.message : 'Failed to load renewed schedules')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    reload()
+    reload(false)
   }, [reload])
 
-  // Auto-refresh when a schedule fetch or send finishes
+  const isRunningSchedules = !!status?.running && (status?.mode as string) === 'schedules'
+
+  // Live poll every 4s while fetching schedules, plus final refresh on completion
+  useEffect(() => {
+    if (!isRunningSchedules) return
+    const id = setInterval(() => reload(true), 4000)
+    return () => clearInterval(id)
+  }, [isRunningSchedules, reload])
+
   useEffect(() => {
     const t = status?.last_event?.type
     if (!status?.running && (t === 'schedules_done' || t === 'schedules_send_done')) {
-      reload()
+      reload(false)
     }
   }, [status?.running, status?.last_event?.id, status?.last_event?.type, reload])
 
@@ -186,8 +199,16 @@ export default function RenewedSchedules() {
     }
   }
 
-  const isRunningSchedules = !!status?.running && (status?.mode as string) === 'schedules'
-  const recentLogs = logs.slice(-8)
+  const handleStop = async () => {
+    try {
+      await apiFetch('/api/stop', { method: 'POST' })
+      setNotice('Stopping after current card…')
+    } catch { /* ignore */ }
+  }
+
+  const cleanLogs = logs.filter(l => l.text && !l.text.includes('======'))
+  const latestLogLine = cleanLogs[cleanLogs.length - 1]?.text || 'Working…'
+  const recentLogs = cleanLogs.slice(-8)
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -218,10 +239,16 @@ export default function RenewedSchedules() {
                 <input type="date" className="input-field" value={toDate} onChange={e => setToDate(e.target.value)} style={{ width: 'auto' }} />
               </>
             )}
-            <button className="btn" disabled={!!status?.running} onClick={handleFetch}>
-              <Download size={16} /> {isRunningSchedules ? 'Fetching…' : 'Fetch Renewed & Schedules'}
-            </button>
-            <button className="outline-btn" onClick={reload} title="Refresh list">
+            {isRunningSchedules ? (
+              <button className="outline-btn" onClick={handleStop} style={{ borderColor: 'rgba(239, 68, 68, 0.45)', color: '#fca5a5' }}>
+                <Square size={14} /> Stop
+              </button>
+            ) : (
+              <button className="btn" disabled={!!status?.running} onClick={handleFetch}>
+                <Download size={16} /> Fetch Renewed &amp; Schedules
+              </button>
+            )}
+            <button className="outline-btn" onClick={() => reload(false)} title="Refresh list">
               <RefreshCw size={15} />
             </button>
           </div>
@@ -229,9 +256,9 @@ export default function RenewedSchedules() {
 
         {(err || notice) && (
           <div style={{
-            padding: '0.7rem 0.9rem',
+            padding: '0.65rem 0.9rem',
             borderRadius: 8,
-            fontSize: '0.85rem',
+            fontSize: '0.84rem',
             background: err ? 'rgba(239, 68, 68, 0.12)' : 'rgba(16, 185, 129, 0.12)',
             border: `1px solid ${err ? 'rgba(239, 68, 68, 0.35)' : 'rgba(16, 185, 129, 0.35)'}`,
             color: err ? '#fca5a5' : '#6ee7b7',
@@ -240,19 +267,40 @@ export default function RenewedSchedules() {
           </div>
         )}
 
-        {isRunningSchedules && recentLogs.length > 0 && (
-          <div style={{
-            background: '#0f1218',
-            border: '1px solid var(--border-color)',
-            borderRadius: 8,
-            padding: '0.75rem',
-            fontFamily: 'monospace',
-            fontSize: '0.78rem',
-            color: '#cbd5e1',
-            maxHeight: 150,
-            overflowY: 'auto',
-          }}>
-            {recentLogs.map((l, i) => <div key={i}>{l.text}</div>)}
+        {isRunningSchedules && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            <div style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem',
+              padding: '0.55rem 0.85rem', borderRadius: 8,
+              background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.25)',
+              fontSize: '0.8rem', color: '#bfdbfe',
+            }}>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {latestLogLine}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowLogs(v => !v)}
+                style={{ background: 'none', border: 'none', color: '#93c5fd', cursor: 'pointer', fontSize: '0.75rem', fontWeight: 600, flexShrink: 0 }}
+              >
+                {showLogs ? 'Hide logs' : 'Show logs'}
+              </button>
+            </div>
+            {showLogs && recentLogs.length > 0 && (
+              <div style={{
+                background: '#0f1218',
+                border: '1px solid var(--border-color)',
+                borderRadius: 8,
+                padding: '0.75rem',
+                fontFamily: 'monospace',
+                fontSize: '0.76rem',
+                color: '#cbd5e1',
+                maxHeight: 140,
+                overflowY: 'auto',
+              }}>
+                {recentLogs.map((l, i) => <div key={i}>{l.text}</div>)}
+              </div>
+            )}
           </div>
         )}
       </div>

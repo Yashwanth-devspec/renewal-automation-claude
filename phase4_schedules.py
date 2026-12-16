@@ -227,6 +227,24 @@ def _wait_for_portal_ready(page) -> None:
         log("✅ Login detected. Continuing…")
 
 
+def _in_renewed_window(renewed_date_str: str) -> bool:
+    """Python-side date filter matching Today / Last 3 / 7 / 15 / 30 days / Custom Date."""
+    dt = _parse_ddmmyyyy(renewed_date_str)
+    if not dt:
+        return True
+    today = date.today()
+    days_map = {"today": 0, "last3Days": 3, "last7Days": 7, "last15Days": 15, "last30Days": 30}
+    if RENEWED_FILTER in days_map:
+        cutoff = today - timedelta(days=days_map[RENEWED_FILTER])
+        return cutoff <= dt <= today
+    if RENEWED_FILTER == "custom" and SCHEDULE_FROM and SCHEDULE_TO:
+        s_dt = _parse_ddmmyyyy(SCHEDULE_FROM)
+        e_dt = _parse_ddmmyyyy(SCHEDULE_TO)
+        if s_dt and e_dt:
+            return s_dt <= dt <= e_dt
+    return True
+
+
 def _apply_renewed_filter(page) -> None:
     # Click the Renewed tab
     try:
@@ -239,10 +257,10 @@ def _apply_renewed_filter(page) -> None:
 
     label = FILTER_LABELS.get(RENEWED_FILTER, "Last 7 days")
     try:
-        # Click 'Renewed In' chip or 'Filters' button on right
-        btn = page.get_by_text("Renewed In", exact=False).first
+        # Open the Filters drawer reliably
+        btn = page.get_by_text("Filters", exact=True).first
         if not btn.is_visible(timeout=2000):
-            btn = page.get_by_text("Filters", exact=True).first
+            btn = page.get_by_text("Renewed In", exact=False).first
         btn.click(timeout=5000)
         time.sleep(0.8)
 
@@ -270,7 +288,7 @@ def _apply_renewed_filter(page) -> None:
         time.sleep(2.5)
         log(f"✅ Applied Renewed filter: {label}")
     except Exception as e:
-        log(f"⚠️  Filter drawer click skipped ({e}); continuing with current Renewed list.")
+        log(f"⚠️  Filter drawer click skipped ({e}); Python date window ({label}) will still filter cards.")
 
 
 def _extract_visible_renewed_cards(page) -> list:
@@ -384,28 +402,33 @@ def _scroll_cards_down(page) -> bool:
 
 def _download_from_details_page(detail_page, prev_policy_no: str, final_path: str) -> tuple[bool, str]:
     """Open ATOM Pro /renewal/details?id=<prev_policy_no>&lj=&lt=renewed and click Policy Schedule.
+    NEVER clicks tel: links (which trigger Chrome's 'Open Phone?' native dialog).
     Returns (downloaded_ok, detected_mobile)."""
     url = f"{RENEWED_DETAILS_URL}?id={urllib.parse.quote(prev_policy_no)}&lj=&lt=renewed&pn=&aa=&prn="
     detail_page.goto(url, wait_until="domcontentloaded", timeout=30_000)
     time.sleep(1.5)
 
+    # Read mobile silently from any tel: href or Copy No. data without triggering OS 'Open Phone?' dialog
     mobile = ""
     try:
-        call_btn = detail_page.get_by_text("Call", exact=True).first
-        if call_btn.is_visible(timeout=3000):
-            call_btn.click(timeout=3000)
-            time.sleep(0.8)
-            m = re.search(r"([6-9]\d{9})(?!\d)", detail_page.locator("body").inner_text())
-            if m:
-                mobile = m.group(1)
-            detail_page.keyboard.press("Escape")
-            time.sleep(0.3)
+        href = detail_page.evaluate(
+            "() => (document.querySelector(\"a[href^='tel:']\")?.getAttribute('href') || '')"
+        ) or ""
+        m = re.search(r"([6-9]\d{9})(?!\d)", href)
+        if m:
+            mobile = m.group(1)
     except Exception:
         pass
 
     try:
-        sched_btn = detail_page.get_by_text(BTN_POLICY_SCHEDULE, exact=True).first
-        sched_btn.wait_for(state="visible", timeout=12_000)
+        sched_label = detail_page.get_by_text(BTN_POLICY_SCHEDULE, exact=True).first
+        sched_label.wait_for(state="visible", timeout=12_000)
+        sched_btn = detail_page.locator(
+            f"xpath=//*[normalize-space()='{BTN_POLICY_SCHEDULE}']/ancestor::*[self::button or self::a or @role='button' or contains(@class,'cursor')][1]"
+        ).first
+        if not sched_btn.is_visible(timeout=1000):
+            sched_btn = sched_label
+        sched_btn.scroll_into_view_if_needed(timeout=3_000)
         with detail_page.expect_download(timeout=30_000) as dl_info:
             sched_btn.click(timeout=5_000)
         _save_download_to_pdf(dl_info.value, final_path)
@@ -553,7 +576,6 @@ def fetch_schedules() -> bool:
                 time.sleep(2)
 
             detail_page = ctx.new_page()
-            conn = book.connect(BOOK_DB)
             try:
                 if SCHEDULE_FALLBACK_LIST:
                     fallback_items = json.loads(SCHEDULE_FALLBACK_LIST)
@@ -572,12 +594,16 @@ def fetch_schedules() -> bool:
                         )
                         if ok:
                             period = book.extract_schedule_period(final_path)
-                            book.record_renewed_policy(
-                                conn, prev_pno, current_policy_no=new_pno, name=item.get("name", ""),
-                                product=item.get("product_type", ""), sum_insured=item.get("sum_insured", ""),
-                                premium=item.get("premium", ""), mobile=mob, schedule_pdf_path=final_path,
-                                from_date=period["from_date"], to_date=period["to_date"],
-                            )
+                            c_db = book.connect(BOOK_DB)
+                            try:
+                                book.record_renewed_policy(
+                                    c_db, prev_pno, current_policy_no=new_pno, name=item.get("name", ""),
+                                    product=item.get("product_type", ""), sum_insured=item.get("sum_insured", ""),
+                                    premium=item.get("premium", ""), mobile=mob, schedule_pdf_path=final_path,
+                                    from_date=period["from_date"], to_date=period["to_date"],
+                                )
+                            finally:
+                                c_db.close()
                             downloaded += 1
                             log(f"  ✅ Downloaded via Certificate of Insurance: {target_name}")
                     return True
@@ -603,14 +629,22 @@ def fetch_schedules() -> bool:
                             continue
                         seen_keys.add(key)
                         added_this_round += 1
-                        processed += 1
 
-                        existing = conn.execute(
-                            "SELECT mobile, schedule_pdf_path FROM policies WHERE policy_no=?",
-                            (prev_pno,),
-                        ).fetchone() if prev_pno else None
-                        known_mobile = existing["mobile"] if existing else ""
-                        known_pdf = existing["schedule_pdf_path"] if (existing and "schedule_pdf_path" in existing.keys()) else ""
+                        if not _in_renewed_window(c.get("renewed_date", "")):
+                            log(f"  ⏭  Skipping {c.get('name', key)} (renewed {c.get('renewed_date', '')}) — outside {FILTER_LABELS.get(RENEWED_FILTER, RENEWED_FILTER)} window")
+                            continue
+
+                        processed += 1
+                        c_db = book.connect(BOOK_DB)
+                        try:
+                            existing = c_db.execute(
+                                "SELECT mobile, schedule_pdf_path FROM policies WHERE policy_no=?",
+                                (prev_pno,),
+                            ).fetchone() if prev_pno else None
+                            known_mobile = existing["mobile"] if existing else ""
+                            known_pdf = existing["schedule_pdf_path"] if (existing and "schedule_pdf_path" in existing.keys()) else ""
+                        finally:
+                            c_db.close()
 
                         sum_digits = _parse_sum_digits(c.get("sum_insured_raw", ""))
                         prem_digits = re.sub(r"[^\d]", "", str(c.get("premium", "")))
@@ -623,35 +657,35 @@ def fetch_schedules() -> bool:
                             log(f"  ⏭  [{processed}] {c['name']} ({prev_pno} → {curr_pno}) — Schedule already saved")
                         elif _is_valid_pdf(final_path) and not FORCE_REDOWNLOAD:
                             ok = True
-                            log(f"  ⏭  [{processed}] {c['name']} ({prev_pno} → {curr_pno}) — Reusing today's PDF")
+                            log(f"  ⏭  [{processed}] {c['name']} ({prev_pno} → {curr_pno}) — Reusing saved PDF")
                         else:
                             log(f"  ▶ [{processed}] {c['name']} ({prev_pno} → {curr_pno}, renewed {c.get('renewed_date', '')})")
                             ok, mob_found = _download_from_details_page(detail_page, prev_pno, final_path)
                             if mob_found and not known_mobile:
                                 known_mobile = mob_found
-                            if not ok and curr_pno:
-                                ok, _ = _download_from_certificates_fallback(
-                                    detail_page, curr_pno, c.get("name", ""), "", curr_pno, final_path
-                                )
                             if ok:
                                 downloaded += 1
                                 log(f"  ✅ Saved Schedule PDF: {fname}")
 
                         period = book.extract_schedule_period(final_path) if ok else {"from_date": "", "to_date": ""}
-                        book.record_renewed_policy(
-                            conn,
-                            prev_policy_no=prev_pno,
-                            current_policy_no=curr_pno,
-                            renewed_date=c.get("renewed_date", ""),
-                            name=c.get("name", ""),
-                            product=c.get("product_type", ""),
-                            sum_insured=sum_digits,
-                            premium=prem_digits,
-                            mobile=known_mobile,
-                            schedule_pdf_path=final_path if ok else "",
-                            from_date=period["from_date"],
-                            to_date=period["to_date"],
-                        )
+                        c_db = book.connect(BOOK_DB)
+                        try:
+                            book.record_renewed_policy(
+                                c_db,
+                                prev_policy_no=prev_pno,
+                                current_policy_no=curr_pno,
+                                renewed_date=c.get("renewed_date", ""),
+                                name=c.get("name", ""),
+                                product=c.get("product_type", ""),
+                                sum_insured=sum_digits,
+                                premium=prem_digits,
+                                mobile=known_mobile,
+                                schedule_pdf_path=final_path if ok else "",
+                                from_date=period["from_date"],
+                                to_date=period["to_date"],
+                            )
+                        finally:
+                            c_db.close()
 
                     if added_this_round > 0:
                         stale_rounds = 0
@@ -661,7 +695,6 @@ def fetch_schedules() -> bool:
                         stale_rounds += 1
                     time.sleep(1.0)
             finally:
-                conn.close()
                 try:
                     detail_page.close()
                 except Exception:
