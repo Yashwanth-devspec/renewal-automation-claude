@@ -69,10 +69,11 @@ class TestRenewedSchedules(unittest.TestCase):
         self.assertEqual(r["cumulative_bonus"], "5,00,000")
         self.assertTrue(r["has_schedule_pdf"])
         self.assertEqual(r["schedule_sent_at"], "")
+        self.assertIn("Policy Renewed & Active", r["preview_message"])
         self.assertIn("4750112106015071", r["preview_message"])
         self.assertIn("10,00,000", r["preview_message"])
         self.assertIn("49,433", r["preview_message"])
-        self.assertIn("Premium Paid", r["preview_message"])
+        self.assertIn("Paid:", r["preview_message"])
 
         # Mark sent and verify timestamp propagates
         customers.mark_schedule_sent(conn, "6103112105081747", "2026-12-15 20:50")
@@ -321,7 +322,34 @@ class TestRenewedSchedules(unittest.TestCase):
         self.assertEqual(prev["policy_count"], 3)
         self.assertEqual(prev["group_count"], 1)
         self.assertTrue(prev["has_grouped"])
+        self.assertEqual(prev["already_sent"], [])
         self.assertIn("5776112106077831", prev["preview_message"])
+
+        # Mark one policy sent and verify duplicate protection skips it unless force_resend=True
+        conn = customers.connect(ws.book_db)
+        customers.mark_schedule_sent(conn, jobs[0]["policy_no"], "2026-12-16 13:10")
+        conn.close()
+        prev_dup = main.preview_schedules_endpoint(
+            main.ScheduleSendRequest(policy_nos=[j["policy_no"] for j in jobs[:3]], force_resend=False),
+            ws,
+        )
+        self.assertEqual(prev_dup["policy_count"], 2)
+        self.assertEqual(len(prev_dup["already_sent"]), 1)
+        self.assertEqual(prev_dup["already_sent"][0]["schedule_sent_at"], "2026-12-16 13:10")
+
+        prev_force = main.preview_schedules_endpoint(
+            main.ScheduleSendRequest(policy_nos=[j["policy_no"] for j in jobs[:3]], force_resend=True),
+            ws,
+        )
+        self.assertEqual(prev_force["policy_count"], 3)
+
+        # Attempting to send ONLY already-sent policy without force_resend raises HTTPException 400
+        with self.assertRaises(main.HTTPException) as ctx:
+            main.send_schedules_endpoint(
+                main.ScheduleSendRequest(policy_nos=[jobs[0]["policy_no"]], force_resend=False),
+                ws,
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
 
 
 if __name__ == "__main__":

@@ -243,24 +243,31 @@ export interface SchedulePreviewResponse {
   policy_count: number
   group_count: number
   has_grouped: boolean
+  already_sent: {
+    policy_no: string
+    current_policy_no: string
+    name: string
+    mobile: string
+    schedule_sent_at: string
+  }[]
   groups: { mobile: string; count: number; names: string[]; policies: string[] }[]
   preview_message: string
 }
 
-export async function previewScheduleSend(policyNos: string[]): Promise<SchedulePreviewResponse> {
+export async function previewScheduleSend(policyNos: string[], forceResend = false): Promise<SchedulePreviewResponse> {
   const res = await apiFetch('/api/schedules/preview', {
     method: 'POST',
-    body: JSON.stringify({ policy_nos: policyNos }),
+    body: JSON.stringify({ policy_nos: policyNos, force_resend: forceResend }),
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.detail || 'Could not build send preview')
   return data
 }
 
-export async function sendScheduleMessages(policyNos: string[]): Promise<{ status: string; count?: number }> {
+export async function sendScheduleMessages(policyNos: string[], forceResend = false): Promise<{ status: string; count?: number }> {
   const res = await apiFetch('/api/schedules/send', {
     method: 'POST',
-    body: JSON.stringify({ policy_nos: policyNos }),
+    body: JSON.stringify({ policy_nos: policyNos, force_resend: forceResend }),
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.detail || 'Could not start sending Policy Schedules')

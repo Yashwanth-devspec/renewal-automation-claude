@@ -2728,6 +2728,7 @@ def fetch_schedules_endpoint(req: ScheduleFetchRequest, ws: Workspace = Depends(
 
 class ScheduleSendRequest(BaseModel):
     policy_nos: list
+    force_resend: bool = False
 
 
 @app.post("/api/schedules/preview")
@@ -2736,10 +2737,21 @@ def preview_schedules_endpoint(req: ScheduleSendRequest, ws: Workspace = Depends
     s = settings(ws)
     selected = {_clean_str(p) for p in req.policy_nos if _clean_str(p)}
     all_rows = _schedule_rows(ws)
-    jobs = [
+    picked = [
         r for r in all_rows
         if (r["policy_no"] in selected or r["current_policy_no"] in selected) and r.get("has_schedule_pdf")
     ]
+    already_sent = [
+        {
+            "policy_no": r["policy_no"],
+            "current_policy_no": r["current_policy_no"],
+            "name": r["name"],
+            "mobile": r["mobile"],
+            "schedule_sent_at": r["schedule_sent_at"],
+        }
+        for r in picked if r.get("schedule_sent_at")
+    ]
+    jobs = picked if req.force_resend else [r for r in picked if not r.get("schedule_sent_at")]
     groups = p4.group_schedule_jobs(jobs)
     adv_name = s.get("ADVISOR_NAME", "")
     adv_comp = s.get("ADVISOR_COMPANY", "")
@@ -2763,6 +2775,7 @@ def preview_schedules_endpoint(req: ScheduleSendRequest, ws: Workspace = Depends
         "policy_count": len(jobs),
         "group_count": len(groups),
         "has_grouped": any(len(g[0]) > 1 for g in groups),
+        "already_sent": already_sent,
         "groups": group_summaries,
         "preview_message": sample_family or sample_single,
     }
@@ -2776,12 +2789,15 @@ def send_schedules_endpoint(req: ScheduleSendRequest, ws: Workspace = Depends(wo
         raise HTTPException(status_code=400, detail="Test mode is on but there's no test number — add it in Settings")
     selected = {_clean_str(p) for p in req.policy_nos if _clean_str(p)}
     all_rows = _schedule_rows(ws)
-    jobs = [
+    picked = [
         r for r in all_rows
         if (r["policy_no"] in selected or r["current_policy_no"] in selected) and r.get("has_schedule_pdf")
     ]
-    if not jobs:
+    if not picked:
         raise HTTPException(status_code=400, detail="Select at least one renewed policy that has a Policy Schedule PDF downloaded")
+    jobs = picked if req.force_resend else [r for r in picked if not r.get("schedule_sent_at")]
+    if not jobs:
+        raise HTTPException(status_code=400, detail="All selected schedules were already sent on WhatsApp — tick 'Send again' in Review to resend")
     if not try_begin(ws, "send", "schedules"):
         raise HTTPException(status_code=409, detail="Already running — wait for it to finish")
 
@@ -2793,6 +2809,7 @@ def send_schedules_endpoint(req: ScheduleSendRequest, ws: Workspace = Depends(wo
         SCHEDULE_ACTION="send",
         SCHEDULE_JOBS=jobs_path,
         BOOK_DB=ws.book_db,
+        FORCE_RESEND="1" if req.force_resend else "0",
     )
     log_append(ws, f"▶ Sending {len(jobs)} Policy Schedule(s) across {len(groups)} WhatsApp conversation(s)…")
 

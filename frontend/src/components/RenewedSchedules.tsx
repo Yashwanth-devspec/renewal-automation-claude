@@ -101,6 +101,7 @@ export default function RenewedSchedules() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [reviewOpen, setReviewOpen] = useState(false)
+  const [includeAlreadySent, setIncludeAlreadySent] = useState(false)
   const [sendPreview, setSendPreview] = useState<SchedulePreviewResponse | null>(null)
   const [portfolioOpen, setPortfolioOpen] = useState(false)
   const [showLogs, setShowLogs] = useState(false)
@@ -254,23 +255,43 @@ export default function RenewedSchedules() {
     setNotice(`Generated Renewed VIP Portfolio (${format.toUpperCase()}) for ${selectedAllRows.length} renewed policy(s).`)
   }
 
+  const selectedAlreadySent = useMemo(
+    () => selectedReadyRows.filter(r => !!r.schedule_sent_at),
+    [selectedReadyRows],
+  )
+  const selectedFreshRows = useMemo(
+    () => selectedReadyRows.filter(r => !r.schedule_sent_at),
+    [selectedReadyRows],
+  )
+  const effectiveSendCount = includeAlreadySent ? selectedReadyRows.length : selectedFreshRows.length
+
+  const loadSendPreview = async (forceResend: boolean) => {
+    try {
+      const p = await previewScheduleSend(selectedReadyRows.map(r => r.policy_no), forceResend)
+      setSendPreview(p)
+    } catch { /* fallback to local state */ }
+  }
+
   const handleOpenReview = async () => {
     if (selectedReadyRows.length === 0) return
+    setIncludeAlreadySent(false)
     setSendPreview(null)
     setReviewOpen(true)
-    try {
-      const p = await previewScheduleSend(selectedReadyRows.map(r => r.policy_no))
-      setSendPreview(p)
-    } catch { /* fallback to first row preview_message */ }
+    await loadSendPreview(false)
+  }
+
+  const handleToggleResend = async (checked: boolean) => {
+    setIncludeAlreadySent(checked)
+    await loadSendPreview(checked)
   }
 
   const handleConfirmSend = async () => {
-    if (selectedReadyRows.length === 0) return
+    if (effectiveSendCount === 0) return
     setErr('')
     setReviewOpen(false)
     try {
-      await sendScheduleMessages(selectedReadyRows.map(r => r.policy_no))
-      setNotice(`Sending complete Policy Schedule PDF to ${selectedReadyRows.length} customer(s) on WhatsApp…`)
+      await sendScheduleMessages(selectedReadyRows.map(r => r.policy_no), includeAlreadySent)
+      setNotice(`Sending complete Policy Schedule PDF for ${effectiveSendCount} policy(s) on WhatsApp…`)
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : 'Failed to start sending')
     }
@@ -688,7 +709,7 @@ export default function RenewedSchedules() {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <h3 style={{ fontSize: '1.15rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
                 <ShieldCheck size={20} color="#23a559" />
-                Review Policy Schedule Send ({selectedReadyRows.length})
+                Review Policy Schedule Send ({effectiveSendCount})
               </h3>
               <button className="outline-btn" onClick={() => setReviewOpen(false)} style={{ padding: '0.35rem 0.55rem' }}><X size={16} /></button>
             </div>
@@ -699,20 +720,57 @@ export default function RenewedSchedules() {
               </div>
             )}
 
+            {selectedAlreadySent.length > 0 && (
+              <div style={{
+                padding: '0.75rem 0.9rem',
+                borderRadius: 6,
+                background: 'rgba(245, 158, 11, 0.12)',
+                border: '1px solid rgba(245, 158, 11, 0.4)',
+                fontSize: '0.82rem',
+                color: '#fde68a',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}>
+                <div>
+                  <strong>Duplicate protection:</strong> {selectedAlreadySent.length} selected policy(s) were already sent on WhatsApp:
+                </div>
+                <div style={{ maxHeight: 96, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2, color: '#fef3c7' }}>
+                  {selectedAlreadySent.map(r => (
+                    <div key={r.policy_no}>
+                      • <strong>{r.name}</strong> ({r.current_policy_no.replace(/_split\d*$/i, '')}) — sent on <strong>{r.schedule_sent_at}</strong>
+                    </div>
+                  ))}
+                </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, cursor: 'pointer', fontWeight: 600, color: '#fcd34d' }}>
+                  <input
+                    type="checkbox"
+                    checked={includeAlreadySent}
+                    onChange={e => handleToggleResend(e.target.checked)}
+                  />
+                  {selectedFreshRows.length === 0
+                    ? 'I understand — send these already-sent schedules again anyway'
+                    : `Also send again to these ${selectedAlreadySent.length} already-sent policy(s) (otherwise skipped safely)`}
+                </label>
+              </div>
+            )}
+
             <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
-              {sendPreview && sendPreview.group_count < sendPreview.policy_count ? (
+              {effectiveSendCount === 0 ? (
+                <>All selected policies were already sent. Tick the box above if you want to resend them.</>
+              ) : sendPreview && sendPreview.group_count < sendPreview.policy_count ? (
                 <>
                   <strong>{sendPreview.policy_count} policies</strong> will go to{' '}
                   <strong>{sendPreview.group_count} WhatsApp conversation(s)</strong> — policies sharing the same mobile number are combined into one message + sequential Policy Schedule PDFs so customers aren&apos;t spammed.
                 </>
               ) : (
                 <>
-                  Each customer receives their <strong>complete Policy Schedule PDF</strong> along with this short confirmation message:
+                  Each customer receives their <strong>complete Policy Schedule PDF</strong> along with this confirmation message:
                 </>
               )}
             </div>
 
-            {sendPreview && sendPreview.groups.some(g => g.count > 1) && (
+            {effectiveSendCount > 0 && sendPreview && sendPreview.groups.some(g => g.count > 1) && (
               <div style={{
                 padding: '0.65rem 0.85rem',
                 borderRadius: 6,
@@ -733,25 +791,32 @@ export default function RenewedSchedules() {
               </div>
             )}
 
-            <pre style={{
-              background: '#1e1f22',
-              border: '1px solid var(--card-border)',
-              borderRadius: 6,
-              padding: '0.9rem',
-              whiteSpace: 'pre-wrap',
-              fontSize: '0.84rem',
-              color: '#e2e8f0',
-              fontFamily: 'inherit',
-              maxHeight: 280,
-              overflowY: 'auto',
-            }}>
-              {sendPreview?.preview_message || selectedReadyRows[0]?.preview_message}
-            </pre>
+            {effectiveSendCount > 0 && (
+              <pre style={{
+                background: '#1e1f22',
+                border: '1px solid var(--card-border)',
+                borderRadius: 6,
+                padding: '0.9rem',
+                whiteSpace: 'pre-wrap',
+                fontSize: '0.84rem',
+                color: '#e2e8f0',
+                fontFamily: 'inherit',
+                maxHeight: 280,
+                overflowY: 'auto',
+              }}>
+                {sendPreview?.preview_message || (includeAlreadySent ? selectedReadyRows[0] : selectedFreshRows[0])?.preview_message}
+              </pre>
+            )}
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem' }}>
               <button className="outline-btn" onClick={() => setReviewOpen(false)}>Cancel</button>
-              <button className="premium-btn success" onClick={handleConfirmSend} style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                <Send size={15} /> Confirm &amp; Send ({selectedReadyRows.length})
+              <button
+                className="premium-btn success"
+                disabled={effectiveSendCount === 0}
+                onClick={handleConfirmSend}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
+              >
+                <Send size={15} /> Confirm &amp; Send ({effectiveSendCount})
               </button>
             </div>
           </div>

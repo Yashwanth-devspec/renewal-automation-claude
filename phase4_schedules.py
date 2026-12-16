@@ -58,6 +58,7 @@ SCHEDULE_TO = os.environ.get("SCHEDULE_TO", "").strip()
 SCHEDULE_JOBS = os.environ.get("SCHEDULE_JOBS", os.path.join(DATA_DIR, "schedule_jobs.json"))
 SCHEDULE_FALLBACK_LIST = os.environ.get("SCHEDULE_FALLBACK_LIST", "").strip()
 FORCE_REDOWNLOAD = os.environ.get("FORCE_REDOWNLOAD", "").strip().lower() in ("1", "true", "yes")
+FORCE_RESEND = os.environ.get("FORCE_RESEND", "").strip().lower() in ("1", "true", "yes")
 MAX_FAILS_IN_A_ROW = 3
 
 FILTER_LABELS = {
@@ -775,48 +776,48 @@ def group_schedule_jobs(jobs: list, max_per_message: int = 5) -> list:
 
 
 def build_schedule_message(job: dict, advisor_name: str = "", advisor_company: str = "") -> str:
-    """Short, clear WhatsApp message accompanying the complete Policy Schedule PDF."""
+    """Crisp, eye-catchy WhatsApp confirmation accompanying the complete Policy Schedule PDF."""
     adv_name = _clean_str(advisor_name) or ADVISOR_NAME
     adv_comp = _clean_str(advisor_company) or ADVISOR_COMPANY
     name = _fmt_person_name(job.get("name", "Customer"))
-    plan = _clean_str(job.get("product_type", "")) or "Star Health Insurance"
+    plan = _fmt_plan_name(job.get("product_type", ""))
     pol_disp = _display_policy_no(job.get("current_policy_no") or job.get("policy_no") or "")
 
     from_s = _fmt_nice_date(job.get("from_date", ""))
     to_s = _fmt_nice_date(job.get("to_date", ""))
     ren_s = _fmt_nice_date(job.get("renewed_date", ""))
     if from_s and to_s:
-        period_line = f"• *Policy Period:* {from_s} to {to_s}\n"
+        date_line = f"> 📅 Period: *{from_s} → {to_s}*\n"
     elif ren_s:
-        period_line = f"• *Renewed Date:* {ren_s}\n"
+        date_line = f"> 📅 Renewed: *{ren_s}*\n"
     else:
-        period_line = ""
+        date_line = ""
 
     prem_digits = re.sub(r"[^\d]", "", str(job.get("premium") or ""))
-    prem_line = f"• *Premium Paid:* ₹{_indian_currency(prem_digits)}\n" if prem_digits else ""
-
     sum_val = int(re.sub(r"[^\d]", "", str(job.get("sum_insured") or "0")) or 0)
     bon_val = int(re.sub(r"[^\d]", "", str(job.get("cumulative_bonus") or "0")) or 0)
-    if sum_val > 0 and bon_val > 0:
-        cov_line = (
-            f"• *Total Coverage:* ₹{_indian_currency(sum_val + bon_val)} "
-            f"(₹{_indian_currency(sum_val)} Sum Assured + ₹{_indian_currency(bon_val)} Bonus)\n"
-        )
-    elif sum_val > 0:
-        cov_line = f"• *Sum Assured:* ₹{_indian_currency(sum_val)}\n"
-    else:
-        cov_line = ""
+    total_cov = sum_val + bon_val
 
+    money_parts = []
+    if prem_digits:
+        money_parts.append(f"Paid: *₹{_indian_currency(prem_digits)}*")
+    if total_cov > 0:
+        cov_txt = f"Cover: *₹{_indian_currency(total_cov)}*"
+        if bon_val > 0 and sum_val > 0:
+            cov_txt += f" _(incl. ₹{_indian_currency(bon_val)} Bonus ✨)_"
+        money_parts.append(cov_txt)
+    money_line = ("> 💰 " + " · ".join(money_parts) + "\n") if money_parts else ""
+
+    sig = f"*{adv_name}*" + (f" · {adv_comp}" if adv_comp else "")
     return (
-        f"Namaste *{name}*,\n\n"
-        f"Thank you for renewing your *{plan}* policy! 🎉 Your renewal is active and your complete *Policy Schedule* is attached.\n\n"
-        f"• *Policy No:* {pol_disp}\n"
-        f"{period_line}"
-        f"{prem_line}"
-        f"{cov_line}\n"
-        f"Please keep this document handy for cashless hospitalization & Section 80D records.\n\n"
-        f"Warm regards,\n"
-        f"*{adv_name}*" + (f"\n{adv_comp}" if adv_comp else "")
+        f"✅ *Policy Renewed & Active*\n\n"
+        f"Namaste *{name}* 🙏\n"
+        f"Your *{plan}* policy is renewed — complete *Policy Schedule* attached 📄\n\n"
+        f"> 📋 Policy No: *{pol_disp}*\n"
+        f"{date_line}"
+        f"{money_line}\n"
+        f"Save this PDF for cashless care & 80D tax benefit.\n\n"
+        f"{sig}"
     )
 
 
@@ -835,7 +836,7 @@ def build_family_schedule_message(
     parts: int = 1,
     total: int = 0,
 ) -> str:
-    """One combined caption for 2+ renewed policies sharing a WhatsApp number (<= 1024 chars)."""
+    """Crisp combined caption for 2+ renewed policies sharing a WhatsApp number (<= 1024 chars)."""
     if len(jobs) == 1:
         return build_schedule_message(jobs[0], advisor_name, advisor_company)
 
@@ -843,13 +844,10 @@ def build_family_schedule_message(
     adv_comp = _clean_str(advisor_company) or ADVISOR_COMPANY
     names = {_fmt_person_name(j.get("name", "Customer")) for j in jobs}
     one_person = len(names) == 1
-    greeting = f"Namaste *{next(iter(names))}*," if one_person else "Namaste,"
+    greeting = f"Namaste *{next(iter(names))}* 🙏" if one_person else "Namaste 🙏"
     total_cnt = total or len(jobs)
-    intro = (
-        f"Thank you for renewing *{total_cnt}* of your health insurance policies! 🎉 Your complete *Policy Schedules* are attached below."
-        if one_person
-        else f"Thank you for renewing *{total_cnt}* health insurance policies on this number! 🎉 Your complete *Policy Schedules* are attached below."
-    )
+    intro = f"All *{total_cnt} Policy Schedules* are attached below 📄"
+    sig = f"*{adv_name}*" + (f" · {adv_comp}" if adv_comp else "")
 
     for style in ("full", "short", "shortest"):
         blocks = []
@@ -859,7 +857,7 @@ def build_family_schedule_message(
             from_s = _fmt_nice_date(job.get("from_date", ""))
             to_s = _fmt_nice_date(job.get("to_date", ""))
             ren_s = _fmt_nice_date(job.get("renewed_date", ""))
-            date_disp = f"{from_s} to {to_s}" if (from_s and to_s) else (f"Renewed {ren_s}" if ren_s else "")
+            date_disp = f"{from_s} → {to_s}" if (from_s and to_s) else ren_s
             prem_digits = re.sub(r"[^\d]", "", str(job.get("premium") or ""))
             prem_disp = f"₹{_indian_currency(prem_digits)}" if prem_digits else ""
             sum_val = int(re.sub(r"[^\d]", "", str(job.get("sum_insured") or "0")) or 0)
@@ -867,36 +865,37 @@ def build_family_schedule_message(
             cov_disp = f"₹{_indian_currency(sum_val + bon_val)}" if (sum_val + bon_val) > 0 else ""
 
             if style == "full":
-                lines = [f"*{_number_emoji(n)} {title}*", f"> 📄 Policy No: *{pol_disp}*"]
+                top_meta = [f"📋 *{pol_disp}*"]
                 if date_disp:
-                    lines.append(f"> 📅 {date_disp}")
+                    top_meta.append(f"📅 *{date_disp}*")
+                lines = [f"{_number_emoji(n)} *{title}*", "> " + " · ".join(top_meta)]
                 money_parts = []
                 if prem_disp:
-                    money_parts.append(f"Premium: *{prem_disp}*")
+                    money_parts.append(f"Paid *{prem_disp}*")
                 if cov_disp:
-                    money_parts.append(f"Coverage: *{cov_disp}*")
+                    money_parts.append(f"Cover *{cov_disp}*")
                 if money_parts:
                     lines.append("> 💰 " + " · ".join(money_parts))
             elif style == "short":
-                meta = [f"No. {pol_disp}"]
+                meta = [f"*{pol_disp}*"]
                 if prem_disp:
                     meta.append(prem_disp)
                 if date_disp:
                     meta.append(date_disp)
-                lines = [f"*{_number_emoji(n)} {title}*", "> " + " · ".join(meta)]
+                lines = [f"{_number_emoji(n)} *{title}*", "> " + " · ".join(meta)]
             else:
-                lines = [f"*{_number_emoji(n)} {_fmt_person_name(job.get('name', ''))[:32]}* · {pol_disp}" + (f" · {prem_disp}" if prem_disp else "")]
+                lines = [f"{_number_emoji(n)} *{_fmt_person_name(job.get('name', ''))[:30]}* · {pol_disp}" + (f" · {prem_disp}" if prem_disp else "")]
             blocks.append("\n".join(lines))
 
         body = ("\n\n" if style == "full" else "\n").join(blocks)
-        part_note = f"\n\n_Part {part} of {parts} — {total_cnt} policies in all._" if parts > 1 else ""
+        part_note = f"\n\n_Part {part} of {parts} — {total_cnt} policies total._" if parts > 1 else ""
         text = (
-            f"{greeting}\n\n"
+            f"✅ *{total_cnt} Policies Renewed & Active*\n\n"
+            f"{greeting}\n"
             f"{intro}\n\n"
             f"{body}{part_note}\n\n"
-            f"Please keep these schedules handy for cashless hospitalization & Section 80D records.\n\n"
-            f"Warm regards,\n"
-            f"*{adv_name}*" + (f"\n{adv_comp}" if adv_comp else "")
+            f"Save these PDFs for cashless care & 80D tax.\n\n"
+            f"{sig}"
         )
         if len(text) <= 1024:
             return text
@@ -907,11 +906,11 @@ def build_schedule_attachment_label(n: int, total: int, job: dict, one_person: b
     """Caption for Policy Schedule #2, #3… sent in the same WhatsApp chat."""
     pol_disp = _display_policy_no(job.get("current_policy_no") or job.get("policy_no") or "")
     prem_digits = re.sub(r"[^\d]", "", str(job.get("premium") or ""))
-    prem_part = f" · Premium ₹{_indian_currency(prem_digits)}" if prem_digits else ""
+    prem_part = f" · Paid ₹{_indian_currency(prem_digits)}" if prem_digits else ""
     return (
         f"📄 *Policy Schedule {n} of {total}*\n"
-        f"*{_number_emoji(n)} {_schedule_policy_title(job, one_person)}*\n"
-        f"Policy No: {pol_disp}{prem_part}"
+        f"{_number_emoji(n)} *{_schedule_policy_title(job, one_person)}*\n"
+        f"No: *{pol_disp}*{prem_part}"
     )
 
 
@@ -934,9 +933,27 @@ def send_schedules() -> bool:
     if wa.SAFE_TEST_MODE:
         log(f"🟡 TEST MODE — every Policy Schedule goes to {wa.TEST_NUMBER}; nothing is marked sent.")
 
-    # Filter out jobs missing PDF or valid phone before grouping so counts & captions stay exact
+    # Filter out jobs missing PDF, invalid phone, or already sent (unless FORCE_RESEND / TEST_MODE)
+    chk_conn = book.connect(BOOK_DB)
+    try:
+        already_map = {}
+        if not FORCE_RESEND and not wa.SAFE_TEST_MODE:
+            for r in chk_conn.execute("SELECT policy_no, renewed_by, schedule_sent_at FROM policies WHERE schedule_sent_at != ''").fetchall():
+                if r["policy_no"]:
+                    already_map[r["policy_no"]] = r["schedule_sent_at"]
+                if r["renewed_by"]:
+                    already_map[r["renewed_by"]] = r["schedule_sent_at"]
+    finally:
+        chk_conn.close()
+
     ready_jobs = []
     for job in jobs:
+        pno_key = _clean_str(job.get("policy_no", ""))
+        curr_key = _clean_str(job.get("current_policy_no", ""))
+        sent_when = already_map.get(pno_key) or already_map.get(curr_key) or ""
+        if sent_when and not FORCE_RESEND and not wa.SAFE_TEST_MODE:
+            log(f"  ⏭  {job.get('name', '?')} — already sent on {sent_when}, skipping duplicate send")
+            continue
         pdf_path = _clean_str(job.get("schedule_pdf_path", ""))
         if not _is_valid_pdf(pdf_path):
             log(f"  ⏭  {job.get('name', '?')} — missing Policy Schedule PDF, skipping")
