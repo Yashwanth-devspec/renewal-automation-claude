@@ -776,7 +776,7 @@ def group_schedule_jobs(jobs: list, max_per_message: int = 5) -> list:
 
 
 def build_schedule_message(job: dict, advisor_name: str = "", advisor_company: str = "") -> str:
-    """Crisp, eye-catchy WhatsApp confirmation accompanying the complete Policy Schedule PDF."""
+    """Crisp, eye-catchy post-payment WhatsApp confirmation accompanying the Policy Schedule PDF."""
     adv_name = _clean_str(advisor_name) or ADVISOR_NAME
     adv_comp = _clean_str(advisor_company) or ADVISOR_COMPANY
     name = _fmt_person_name(job.get("name", "Customer"))
@@ -787,9 +787,9 @@ def build_schedule_message(job: dict, advisor_name: str = "", advisor_company: s
     to_s = _fmt_nice_date(job.get("to_date", ""))
     ren_s = _fmt_nice_date(job.get("renewed_date", ""))
     if from_s and to_s:
-        date_line = f"> 📅 Period: *{from_s} → {to_s}*\n"
+        date_line = f"> 📅 Active Period: *{from_s} → {to_s}*\n"
     elif ren_s:
-        date_line = f"> 📅 Renewed: *{ren_s}*\n"
+        date_line = f"> 📅 Renewed On: *{ren_s}*\n"
     else:
         date_line = ""
 
@@ -800,23 +800,23 @@ def build_schedule_message(job: dict, advisor_name: str = "", advisor_company: s
 
     money_parts = []
     if prem_digits:
-        money_parts.append(f"Paid: *₹{_indian_currency(prem_digits)}*")
+        money_parts.append(f"✅ Paid: *₹{_indian_currency(prem_digits)}*")
     if total_cov > 0:
-        cov_txt = f"Cover: *₹{_indian_currency(total_cov)}*"
+        cov_txt = f"🛡️ Cover: *₹{_indian_currency(total_cov)}*"
         if bon_val > 0 and sum_val > 0:
             cov_txt += f" _(incl. ₹{_indian_currency(bon_val)} Bonus ✨)_"
         money_parts.append(cov_txt)
-    money_line = ("> 💰 " + " · ".join(money_parts) + "\n") if money_parts else ""
+    money_line = ("> " + " · ".join(money_parts) + "\n") if money_parts else ""
 
     sig = f"*{adv_name}*" + (f" · {adv_comp}" if adv_comp else "")
     return (
-        f"✅ *Policy Renewed & Active*\n\n"
+        f"✅ *RENEWAL CONFIRMED · Star Health*\n\n"
         f"Namaste *{name}* 🙏\n"
-        f"Your *{plan}* policy is renewed — complete *Policy Schedule* attached 📄\n\n"
-        f"> 📋 Policy No: *{pol_disp}*\n"
+        f"Payment received — your *{plan}* policy is renewed & active. Complete *Policy Schedule* attached 📄\n\n"
+        f"> 🆕 New Policy No: *{pol_disp}*\n"
         f"{date_line}"
         f"{money_line}\n"
-        f"Save this PDF for cashless care & 80D tax benefit.\n\n"
+        f"_No action needed — save this PDF for cashless care & 80D tax benefit._\n\n"
         f"{sig}"
     )
 
@@ -846,7 +846,7 @@ def build_family_schedule_message(
     one_person = len(names) == 1
     greeting = f"Namaste *{next(iter(names))}* 🙏" if one_person else "Namaste 🙏"
     total_cnt = total or len(jobs)
-    intro = f"All *{total_cnt} Policy Schedules* are attached below 📄"
+    intro = f"Payment received — all *{total_cnt} Policy Schedules* are attached below 📄"
     sig = f"*{adv_name}*" + (f" · {adv_comp}" if adv_comp else "")
 
     for style in ("full", "short", "shortest"):
@@ -865,36 +865,36 @@ def build_family_schedule_message(
             cov_disp = f"₹{_indian_currency(sum_val + bon_val)}" if (sum_val + bon_val) > 0 else ""
 
             if style == "full":
-                top_meta = [f"📋 *{pol_disp}*"]
+                top_meta = [f"🆕 *{pol_disp}*"]
                 if date_disp:
                     top_meta.append(f"📅 *{date_disp}*")
                 lines = [f"{_number_emoji(n)} *{title}*", "> " + " · ".join(top_meta)]
                 money_parts = []
                 if prem_disp:
-                    money_parts.append(f"Paid *{prem_disp}*")
+                    money_parts.append(f"✅ Paid *{prem_disp}*")
                 if cov_disp:
-                    money_parts.append(f"Cover *{cov_disp}*")
+                    money_parts.append(f"🛡️ Cover *{cov_disp}*")
                 if money_parts:
-                    lines.append("> 💰 " + " · ".join(money_parts))
+                    lines.append("> " + " · ".join(money_parts))
             elif style == "short":
                 meta = [f"*{pol_disp}*"]
                 if prem_disp:
-                    meta.append(prem_disp)
+                    meta.append(f"Paid {prem_disp}")
                 if date_disp:
                     meta.append(date_disp)
                 lines = [f"{_number_emoji(n)} *{title}*", "> " + " · ".join(meta)]
             else:
-                lines = [f"{_number_emoji(n)} *{_fmt_person_name(job.get('name', ''))[:30]}* · {pol_disp}" + (f" · {prem_disp}" if prem_disp else "")]
+                lines = [f"{_number_emoji(n)} *{_fmt_person_name(job.get('name', ''))[:30]}* · {pol_disp}" + (f" · Paid {prem_disp}" if prem_disp else "")]
             blocks.append("\n".join(lines))
 
         body = ("\n\n" if style == "full" else "\n").join(blocks)
         part_note = f"\n\n_Part {part} of {parts} — {total_cnt} policies total._" if parts > 1 else ""
         text = (
-            f"✅ *{total_cnt} Policies Renewed & Active*\n\n"
+            f"✅ *{total_cnt} POLICIES RENEWED · Payment Confirmed*\n\n"
             f"{greeting}\n"
             f"{intro}\n\n"
             f"{body}{part_note}\n\n"
-            f"Save these PDFs for cashless care & 80D tax.\n\n"
+            f"_No action needed — save these PDFs for cashless care & 80D tax benefit._\n\n"
             f"{sig}"
         )
         if len(text) <= 1024:

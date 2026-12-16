@@ -69,7 +69,7 @@ class TestRenewedSchedules(unittest.TestCase):
         self.assertEqual(r["cumulative_bonus"], "5,00,000")
         self.assertTrue(r["has_schedule_pdf"])
         self.assertEqual(r["schedule_sent_at"], "")
-        self.assertIn("Policy Renewed & Active", r["preview_message"])
+        self.assertIn("RENEWAL CONFIRMED · Star Health", r["preview_message"])
         self.assertIn("4750112106015071", r["preview_message"])
         self.assertIn("10,00,000", r["preview_message"])
         self.assertIn("49,433", r["preview_message"])
