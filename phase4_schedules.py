@@ -725,11 +725,60 @@ def fetch_schedules() -> bool:
     return True
 
 
+def _fmt_plan_name(product: str) -> str:
+    p = _clean_str(product)
+    if not p:
+        return "Star Health Insurance"
+    return p.title() if p.isupper() else p
+
+
+def _fmt_person_name(name: str) -> str:
+    return re.sub(r"[\s\-–,.]+$", "", _clean_str(name or "Customer")).title() or "Valued Customer"
+
+
+def _number_emoji(n: int) -> str:
+    return f"{n}\ufe0f\u20e3" if 1 <= n <= 9 else f"{n}."
+
+
+def _renewed_sort_key(job: dict):
+    dt = _parse_ddmmyyyy(job.get("renewed_date", "") or job.get("to_date", ""))
+    return (dt or date.max, _display_policy_no(job.get("current_policy_no") or job.get("policy_no") or ""))
+
+
+def group_schedule_jobs(jobs: list, max_per_message: int = 5) -> list:
+    """Group renewed schedule jobs sharing a valid 10-digit mobile number together,
+    chunked to at most `max_per_message` policies per WhatsApp message.
+    Returns list of tuples: (part_jobs, part, parts, total_in_number)."""
+    groups = {}
+    for idx, job in enumerate(jobs):
+        mob10 = book.ten_digits(job.get("mobile", ""))
+        key = mob10 if mob10 else f"row-{idx}"
+        groups.setdefault(key, []).append(job)
+
+    out = []
+    cap = max(1, int(max_per_message or 5))
+    for g in groups.values():
+        g_sorted = sorted(g, key=_renewed_sort_key)
+        count = -(-len(g_sorted) // cap)
+        size, extra = divmod(len(g_sorted), count)
+        start = 0
+        parts = []
+        for _ in range(count):
+            end = start + size + (1 if extra > 0 else 0)
+            if extra > 0:
+                extra -= 1
+            parts.append(g_sorted[start:end])
+            start = end
+        for part_num, part_jobs in enumerate(parts, 1):
+            out.append((part_jobs, part_num, len(parts), len(g_sorted)))
+    return out
+
+
 def build_schedule_message(job: dict, advisor_name: str = "", advisor_company: str = "") -> str:
     """Short, clear WhatsApp message accompanying the complete Policy Schedule PDF."""
     adv_name = _clean_str(advisor_name) or ADVISOR_NAME
     adv_comp = _clean_str(advisor_company) or ADVISOR_COMPANY
-    name = re.sub(r"[\s\-–,.]+$", "", _clean_str(job.get("name", "Customer"))).title() or "Valued Customer"
+    name = _fmt_person_name(job.get("name", "Customer"))
     plan = _clean_str(job.get("product_type", "")) or "Star Health Insurance"
     pol_disp = _display_policy_no(job.get("current_policy_no") or job.get("policy_no") or "")
 
@@ -742,6 +791,9 @@ def build_schedule_message(job: dict, advisor_name: str = "", advisor_company: s
         period_line = f"• *Renewed Date:* {ren_s}\n"
     else:
         period_line = ""
+
+    prem_digits = re.sub(r"[^\d]", "", str(job.get("premium") or ""))
+    prem_line = f"• *Premium Paid:* ₹{_indian_currency(prem_digits)}\n" if prem_digits else ""
 
     sum_val = int(re.sub(r"[^\d]", "", str(job.get("sum_insured") or "0")) or 0)
     bon_val = int(re.sub(r"[^\d]", "", str(job.get("cumulative_bonus") or "0")) or 0)
@@ -760,10 +812,106 @@ def build_schedule_message(job: dict, advisor_name: str = "", advisor_company: s
         f"Thank you for renewing your *{plan}* policy! 🎉 Your renewal is active and your complete *Policy Schedule* is attached.\n\n"
         f"• *Policy No:* {pol_disp}\n"
         f"{period_line}"
+        f"{prem_line}"
         f"{cov_line}\n"
         f"Please keep this document handy for cashless hospitalization & Section 80D records.\n\n"
         f"Warm regards,\n"
         f"*{adv_name}*" + (f"\n{adv_comp}" if adv_comp else "")
+    )
+
+
+def _schedule_policy_title(job: dict, one_person: bool) -> str:
+    plan = _fmt_plan_name(job.get("product_type", ""))
+    if one_person:
+        return plan
+    return f"{_fmt_person_name(job.get('name', 'Customer'))} — {plan}"
+
+
+def build_family_schedule_message(
+    jobs: list,
+    advisor_name: str = "",
+    advisor_company: str = "",
+    part: int = 1,
+    parts: int = 1,
+    total: int = 0,
+) -> str:
+    """One combined caption for 2+ renewed policies sharing a WhatsApp number (<= 1024 chars)."""
+    if len(jobs) == 1:
+        return build_schedule_message(jobs[0], advisor_name, advisor_company)
+
+    adv_name = _clean_str(advisor_name) or ADVISOR_NAME
+    adv_comp = _clean_str(advisor_company) or ADVISOR_COMPANY
+    names = {_fmt_person_name(j.get("name", "Customer")) for j in jobs}
+    one_person = len(names) == 1
+    greeting = f"Namaste *{next(iter(names))}*," if one_person else "Namaste,"
+    total_cnt = total or len(jobs)
+    intro = (
+        f"Thank you for renewing *{total_cnt}* of your health insurance policies! 🎉 Your complete *Policy Schedules* are attached below."
+        if one_person
+        else f"Thank you for renewing *{total_cnt}* health insurance policies on this number! 🎉 Your complete *Policy Schedules* are attached below."
+    )
+
+    for style in ("full", "short", "shortest"):
+        blocks = []
+        for n, job in enumerate(jobs, 1):
+            title = _schedule_policy_title(job, one_person)
+            pol_disp = _display_policy_no(job.get("current_policy_no") or job.get("policy_no") or "")
+            from_s = _fmt_nice_date(job.get("from_date", ""))
+            to_s = _fmt_nice_date(job.get("to_date", ""))
+            ren_s = _fmt_nice_date(job.get("renewed_date", ""))
+            date_disp = f"{from_s} to {to_s}" if (from_s and to_s) else (f"Renewed {ren_s}" if ren_s else "")
+            prem_digits = re.sub(r"[^\d]", "", str(job.get("premium") or ""))
+            prem_disp = f"₹{_indian_currency(prem_digits)}" if prem_digits else ""
+            sum_val = int(re.sub(r"[^\d]", "", str(job.get("sum_insured") or "0")) or 0)
+            bon_val = int(re.sub(r"[^\d]", "", str(job.get("cumulative_bonus") or "0")) or 0)
+            cov_disp = f"₹{_indian_currency(sum_val + bon_val)}" if (sum_val + bon_val) > 0 else ""
+
+            if style == "full":
+                lines = [f"*{_number_emoji(n)} {title}*", f"> 📄 Policy No: *{pol_disp}*"]
+                if date_disp:
+                    lines.append(f"> 📅 {date_disp}")
+                money_parts = []
+                if prem_disp:
+                    money_parts.append(f"Premium: *{prem_disp}*")
+                if cov_disp:
+                    money_parts.append(f"Coverage: *{cov_disp}*")
+                if money_parts:
+                    lines.append("> 💰 " + " · ".join(money_parts))
+            elif style == "short":
+                meta = [f"No. {pol_disp}"]
+                if prem_disp:
+                    meta.append(prem_disp)
+                if date_disp:
+                    meta.append(date_disp)
+                lines = [f"*{_number_emoji(n)} {title}*", "> " + " · ".join(meta)]
+            else:
+                lines = [f"*{_number_emoji(n)} {_fmt_person_name(job.get('name', ''))[:32]}* · {pol_disp}" + (f" · {prem_disp}" if prem_disp else "")]
+            blocks.append("\n".join(lines))
+
+        body = ("\n\n" if style == "full" else "\n").join(blocks)
+        part_note = f"\n\n_Part {part} of {parts} — {total_cnt} policies in all._" if parts > 1 else ""
+        text = (
+            f"{greeting}\n\n"
+            f"{intro}\n\n"
+            f"{body}{part_note}\n\n"
+            f"Please keep these schedules handy for cashless hospitalization & Section 80D records.\n\n"
+            f"Warm regards,\n"
+            f"*{adv_name}*" + (f"\n{adv_comp}" if adv_comp else "")
+        )
+        if len(text) <= 1024:
+            return text
+    return text[:1020] + "…"
+
+
+def build_schedule_attachment_label(n: int, total: int, job: dict, one_person: bool) -> str:
+    """Caption for Policy Schedule #2, #3… sent in the same WhatsApp chat."""
+    pol_disp = _display_policy_no(job.get("current_policy_no") or job.get("policy_no") or "")
+    prem_digits = re.sub(r"[^\d]", "", str(job.get("premium") or ""))
+    prem_part = f" · Premium ₹{_indian_currency(prem_digits)}" if prem_digits else ""
+    return (
+        f"📄 *Policy Schedule {n} of {total}*\n"
+        f"*{_number_emoji(n)} {_schedule_policy_title(job, one_person)}*\n"
+        f"Policy No: {pol_disp}{prem_part}"
     )
 
 
@@ -786,6 +934,29 @@ def send_schedules() -> bool:
     if wa.SAFE_TEST_MODE:
         log(f"🟡 TEST MODE — every Policy Schedule goes to {wa.TEST_NUMBER}; nothing is marked sent.")
 
+    # Filter out jobs missing PDF or valid phone before grouping so counts & captions stay exact
+    ready_jobs = []
+    for job in jobs:
+        pdf_path = _clean_str(job.get("schedule_pdf_path", ""))
+        if not _is_valid_pdf(pdf_path):
+            log(f"  ⏭  {job.get('name', '?')} — missing Policy Schedule PDF, skipping")
+            continue
+        raw_mobile = _clean_str(job.get("mobile", ""))
+        if not wa._valid_phone(wa._normalise_phone(raw_mobile) if raw_mobile else ""):
+            if not wa.SAFE_TEST_MODE:
+                log(f"  ⏭  {job.get('name', '?')} — no valid mobile number, skipping")
+                continue
+        ready_jobs.append(job)
+
+    if not ready_jobs:
+        log("✅ No valid Policy Schedules ready to send.")
+        return True
+
+    max_per_msg = getattr(wa, "MAX_PER_MESSAGE", 5)
+    groups = group_schedule_jobs(ready_jobs, max_per_message=max_per_msg)
+    if len(groups) < len(ready_jobs):
+        log(f"📦 {len(ready_jobs)} Policy Schedule(s) grouped into {len(groups)} WhatsApp conversation(s) — policies sharing a number are sent together.")
+
     log("Starting Chrome for WhatsApp Web (Policy Schedules)…")
     chrome.launch("whatsapp")
     sent = fails = 0
@@ -806,45 +977,76 @@ def send_schedules() -> bool:
 
             conn = book.connect(BOOK_DB)
             try:
-                for i, job in enumerate(jobs):
+                for gi, (part_jobs, part, parts, total_in_grp) in enumerate(groups):
                     if _stop_requested():
                         log("🛑 Stop requested — stopping Policy Schedule sends.")
                         break
-                    pdf_path = _clean_str(job.get("schedule_pdf_path", ""))
-                    if not _is_valid_pdf(pdf_path):
-                        log(f"  ⏭  {job.get('name', '?')} — missing Policy Schedule PDF, skipping")
-                        continue
-                    raw_mobile = _clean_str(job.get("mobile", ""))
-                    if not wa._valid_phone(wa._normalise_phone(raw_mobile) if raw_mobile else ""):
-                        if not wa.SAFE_TEST_MODE:
-                            log(f"  ⏭  {job.get('name', '?')} — no valid mobile number, skipping")
-                            continue
+
+                    first = part_jobs[0]
+                    raw_mobile = _clean_str(first.get("mobile", ""))
                     phone = wa._normalise_phone(wa.TEST_NUMBER if wa.SAFE_TEST_MODE else raw_mobile)
                     if wa.SAFE_TEST_MODE:
-                        log(f"  🟡 [SAFE TEST] Redirecting {job.get('name')} → {wa.TEST_NUMBER}")
-                    msg = build_schedule_message(job)
+                        log(f"  🟡 [SAFE TEST] Redirecting {len(part_jobs)} policy(s) → {wa.TEST_NUMBER}")
+
+                    if len(part_jobs) == 1:
+                        log(f"\n→ [{gi+1}/{len(groups)}] {first.get('name')} ({phone}) — Policy {_display_policy_no(first.get('current_policy_no') or first.get('policy_no') or '')}")
+                        msg = build_schedule_message(first)
+                    else:
+                        log(f"\n→ [{gi+1}/{len(groups)}] {raw_mobile or phone} — {len(part_jobs)} Policy Schedules together (combined chat)")
+                        msg = build_family_schedule_message(part_jobs, part=part, parts=parts, total=total_in_grp)
+
                     wa._dismiss_popups(page)
+                    first_pdf = _clean_str(first.get("schedule_pdf_path", ""))
                     if wa.DRY_RUN_WHATSAPP:
                         status, reason = "Sent", ""
                     else:
                         try:
-                            status, reason = wa._send_whatsapp_message(page, phone, msg, pdf_path)
+                            status, reason = wa._send_whatsapp_message(page, phone, msg, first_pdf)
                         except Exception as e:
                             wa._reset_ui(page)
                             status, reason = "Failed", f"unexpected error ({e})"
-                    if status == "Sent":
-                        sent += 1
-                        fails = 0
-                        if not (wa.SAFE_TEST_MODE or wa.DRY_RUN_WHATSAPP):
-                            book.mark_schedule_sent(conn, job.get("policy_no") or job.get("current_policy_no") or "")
-                        log(f"  ✅ Sent Policy Schedule to {job.get('name')}")
-                    else:
+
+                    if status != "Sent":
                         fails += 1
-                        log(f"  ⚠️  {job.get('name')} — {status}{': ' + reason if reason else ''}")
+                        log(f"  ⚠️  {first.get('name')} — {status}{': ' + reason if reason else ''}")
+                        if len(part_jobs) > 1:
+                            log(f"  ⏭  Skipped remaining {len(part_jobs) - 1} policy schedule(s) in this group since first message did not send.")
                         if fails >= MAX_FAILS_IN_A_ROW:
                             log(f"❌ {MAX_FAILS_IN_A_ROW} sends failed in a row — stopping.")
                             break
-                    if i < len(jobs) - 1:
+                    else:
+                        sent += 1
+                        fails = 0
+                        if not (wa.SAFE_TEST_MODE or wa.DRY_RUN_WHATSAPP):
+                            book.mark_schedule_sent(conn, first.get("policy_no") or first.get("current_policy_no") or "")
+                        log(f"  ✅ Sent Policy Schedule (1/{len(part_jobs)}) to {first.get('name')}")
+
+                        if len(part_jobs) > 1:
+                            one_person = len({_fmt_person_name(j.get("name", "Customer")) for j in part_jobs}) == 1
+                            for n, nxt in enumerate(part_jobs[1:], 2):
+                                if _stop_requested():
+                                    break
+                                time.sleep(random.uniform(1, 2))
+                                nxt_pdf = _clean_str(nxt.get("schedule_pdf_path", ""))
+                                cap = build_schedule_attachment_label(n, len(part_jobs), nxt, one_person)
+                                if wa.DRY_RUN_WHATSAPP:
+                                    s2, r2 = "Sent", ""
+                                else:
+                                    try:
+                                        s2, r2 = wa._send_pdf_with_caption(page, nxt_pdf, cap)
+                                    except Exception as e:
+                                        wa._reset_ui(page)
+                                        s2, r2 = "Failed", f"unexpected error ({e})"
+                                if s2 == "Sent":
+                                    sent += 1
+                                    if not (wa.SAFE_TEST_MODE or wa.DRY_RUN_WHATSAPP):
+                                        book.mark_schedule_sent(conn, nxt.get("policy_no") or nxt.get("current_policy_no") or "")
+                                    log(f"  ✅ Sent Policy Schedule ({n}/{len(part_jobs)}) to {nxt.get('name')}")
+                                else:
+                                    log(f"  ⚠️  Policy Schedule {n}/{len(part_jobs)} ({nxt.get('name')}) failed: {r2 or s2}")
+                                    break
+
+                    if gi < len(groups) - 1:
                         time.sleep(random.uniform(*wa.SEND_DELAY_SECONDS))
             finally:
                 conn.close()
@@ -858,7 +1060,7 @@ def send_schedules() -> bool:
         except Exception:
             pass
 
-    log(f"\n📄 Policy Schedules sent: {sent} / {len(jobs)}")
+    log(f"\n📄 Policy Schedules sent: {sent} / {len(ready_jobs)} across {len(groups)} WhatsApp group(s).")
     return fails < MAX_FAILS_IN_A_ROW
 
 

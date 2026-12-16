@@ -239,6 +239,24 @@ export async function startScheduleFetch(opts: {
   return data
 }
 
+export interface SchedulePreviewResponse {
+  policy_count: number
+  group_count: number
+  has_grouped: boolean
+  groups: { mobile: string; count: number; names: string[]; policies: string[] }[]
+  preview_message: string
+}
+
+export async function previewScheduleSend(policyNos: string[]): Promise<SchedulePreviewResponse> {
+  const res = await apiFetch('/api/schedules/preview', {
+    method: 'POST',
+    body: JSON.stringify({ policy_nos: policyNos }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || 'Could not build send preview')
+  return data
+}
+
 export async function sendScheduleMessages(policyNos: string[]): Promise<{ status: string; count?: number }> {
   const res = await apiFetch('/api/schedules/send', {
     method: 'POST',

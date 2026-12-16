@@ -2730,8 +2730,47 @@ class ScheduleSendRequest(BaseModel):
     policy_nos: list
 
 
+@app.post("/api/schedules/preview")
+def preview_schedules_endpoint(req: ScheduleSendRequest, ws: Workspace = Depends(workspace_for)):
+    import phase4_schedules as p4
+    s = settings(ws)
+    selected = {_clean_str(p) for p in req.policy_nos if _clean_str(p)}
+    all_rows = _schedule_rows(ws)
+    jobs = [
+        r for r in all_rows
+        if (r["policy_no"] in selected or r["current_policy_no"] in selected) and r.get("has_schedule_pdf")
+    ]
+    groups = p4.group_schedule_jobs(jobs)
+    adv_name = s.get("ADVISOR_NAME", "")
+    adv_comp = s.get("ADVISOR_COMPANY", "")
+
+    group_summaries = []
+    sample_family = ""
+    sample_single = ""
+    for part_jobs, part, parts, total in groups:
+        if len(part_jobs) > 1 and not sample_family:
+            sample_family = p4.build_family_schedule_message(part_jobs, adv_name, adv_comp, part, parts, total)
+        elif len(part_jobs) == 1 and not sample_single:
+            sample_single = p4.build_schedule_message(part_jobs[0], adv_name, adv_comp)
+        group_summaries.append({
+            "mobile": part_jobs[0].get("mobile", "") or "Missing",
+            "count": len(part_jobs),
+            "names": [j.get("name", "") for j in part_jobs],
+            "policies": [re.sub(r"_split\d*$", "", _clean_str(j.get("current_policy_no") or j.get("policy_no")), flags=re.IGNORECASE) for j in part_jobs],
+        })
+
+    return {
+        "policy_count": len(jobs),
+        "group_count": len(groups),
+        "has_grouped": any(len(g[0]) > 1 for g in groups),
+        "groups": group_summaries,
+        "preview_message": sample_family or sample_single,
+    }
+
+
 @app.post("/api/schedules/send")
 def send_schedules_endpoint(req: ScheduleSendRequest, ws: Workspace = Depends(workspace_for)):
+    import phase4_schedules as p4
     s = settings(ws)
     if s["SAFE_TEST_MODE"] and not _show_phone(s["TEST_NUMBER"]):
         raise HTTPException(status_code=400, detail="Test mode is on but there's no test number — add it in Settings")
@@ -2746,6 +2785,7 @@ def send_schedules_endpoint(req: ScheduleSendRequest, ws: Workspace = Depends(wo
     if not try_begin(ws, "send", "schedules"):
         raise HTTPException(status_code=409, detail="Already running — wait for it to finish")
 
+    groups = p4.group_schedule_jobs(jobs)
     jobs_path = os.path.join(ws.dir, "schedule_jobs.json")
     with open(jobs_path, "w", encoding="utf-8") as f:
         json.dump(jobs, f, ensure_ascii=False)
@@ -2754,7 +2794,7 @@ def send_schedules_endpoint(req: ScheduleSendRequest, ws: Workspace = Depends(wo
         SCHEDULE_JOBS=jobs_path,
         BOOK_DB=ws.book_db,
     )
-    log_append(ws, f"▶ Sending {len(jobs)} Policy Schedule(s) on WhatsApp…")
+    log_append(ws, f"▶ Sending {len(jobs)} Policy Schedule(s) across {len(groups)} WhatsApp conversation(s)…")
 
     def worker():
         run_sync(ws, "before schedule send")

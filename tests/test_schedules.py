@@ -71,6 +71,8 @@ class TestRenewedSchedules(unittest.TestCase):
         self.assertEqual(r["schedule_sent_at"], "")
         self.assertIn("4750112106015071", r["preview_message"])
         self.assertIn("10,00,000", r["preview_message"])
+        self.assertIn("49,433", r["preview_message"])
+        self.assertIn("Premium Paid", r["preview_message"])
 
         # Mark sent and verify timestamp propagates
         customers.mark_schedule_sent(conn, "6103112105081747", "2026-12-15 20:50")
@@ -226,6 +228,100 @@ class TestRenewedSchedules(unittest.TestCase):
             p4.RENEWED_FILTER = orig_filter
             p4.SCHEDULE_FROM = orig_from
             p4.SCHEDULE_TO = orig_to
+
+    def test_multi_policy_grouping_and_family_schedule_message(self):
+        jobs = [
+            {
+                "policy_no": "3844112105068358",
+                "current_policy_no": "7920112106013369",
+                "name": "J SIDDALINGESHWARA",
+                "product_type": "FAMILY HEALTH OPTIMA",
+                "mobile": "9876543210",
+                "premium": "24,500",
+                "sum_insured": "1000000",
+                "cumulative_bonus": "0",
+                "renewed_date": "15-12-2026",
+            },
+            {
+                "policy_no": "6604112105033223",
+                "current_policy_no": "9652112106037330",
+                "name": "J SIDDALINGESHWARA",
+                "product_type": "SENIOR CITIZENS RED CARPET",
+                "mobile": "9876543210",
+                "premium": "19,200",
+                "sum_insured": "500000",
+                "cumulative_bonus": "0",
+                "renewed_date": "15-12-2026",
+            },
+            {
+                "policy_no": "1042112105046616",
+                "current_policy_no": "5776112106077831",
+                "name": "J GIRIJAMMA",
+                "product_type": "FAMILY HEALTH OPTIMA",
+                "mobile": "+91 9876543210",
+                "premium": "16,206",
+                "sum_insured": "1000000",
+                "cumulative_bonus": "0",
+                "renewed_date": "15-12-2026",
+            },
+            {
+                "policy_no": "6103112105081747",
+                "current_policy_no": "4750112106015071",
+                "name": "K SOMESHWARRAO",
+                "product_type": "STAR COMPREHENSIVE",
+                "mobile": "9999999999",
+                "premium": "49,433",
+                "sum_insured": "500000",
+                "cumulative_bonus": "500000",
+                "renewed_date": "12-12-2026",
+            },
+        ]
+        groups = p4.group_schedule_jobs(jobs, max_per_message=5)
+        self.assertEqual(len(groups), 2)
+        self.assertEqual(len(groups[0][0]), 3)
+        self.assertEqual(len(groups[1][0]), 1)
+
+        fam_msg = p4.build_family_schedule_message(groups[0][0], "N Shiva", "LIC & Star Health")
+        self.assertLessEqual(len(fam_msg), 1024)
+        self.assertIn("7920112106013369", fam_msg)
+        self.assertIn("9652112106037330", fam_msg)
+        self.assertIn("5776112106077831", fam_msg)
+        self.assertIn("24,500", fam_msg)
+        self.assertIn("16,206", fam_msg)
+
+        cap2 = p4.build_schedule_attachment_label(2, 3, groups[0][0][1], one_person=False)
+        self.assertIn("Policy Schedule 2 of 3", cap2)
+        self.assertIn(groups[0][0][1]["current_policy_no"], cap2)
+
+        # Verify preview endpoint computes grouped summary & counts cleanly
+        ws = main.get_workspace("test_sched_preview")
+        os.makedirs(os.path.join(ws.dir, "downloads", "schedules"), exist_ok=True)
+        conn = customers.connect(ws.book_db)
+        for j in jobs[:3]:
+            pdf_p = os.path.join(ws.dir, "downloads", "schedules", f"{j['current_policy_no']}_schedule.pdf")
+            with open(pdf_p, "wb") as f:
+                f.write(b"%PDF-1.4\n%%EOF\n")
+            customers.record_renewed_policy(
+                conn,
+                prev_policy_no=j["policy_no"],
+                current_policy_no=j["current_policy_no"],
+                renewed_date=j["renewed_date"],
+                name=j["name"],
+                product=j["product_type"],
+                sum_insured=j["sum_insured"],
+                premium=j["premium"],
+                mobile=j["mobile"],
+                schedule_pdf_path=pdf_p,
+            )
+        conn.close()
+        prev = main.preview_schedules_endpoint(
+            main.ScheduleSendRequest(policy_nos=[j["policy_no"] for j in jobs[:3]]),
+            ws,
+        )
+        self.assertEqual(prev["policy_count"], 3)
+        self.assertEqual(prev["group_count"], 1)
+        self.assertTrue(prev["has_grouped"])
+        self.assertIn("5776112106077831", prev["preview_message"])
 
 
 if __name__ == "__main__":

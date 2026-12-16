@@ -20,10 +20,12 @@ import {
   fetchScheduleRows,
   generatePortfolio,
   openSchedulePdf,
+  previewScheduleSend,
   sendScheduleMessages,
   startScheduleFetch,
   type PortfolioFormat,
   type RenewedScheduleRow,
+  type SchedulePreviewResponse,
 } from '../utils/api'
 import PortfolioModal from './PortfolioModal'
 import { useBackend } from '../utils/backendState'
@@ -99,6 +101,7 @@ export default function RenewedSchedules() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [reviewOpen, setReviewOpen] = useState(false)
+  const [sendPreview, setSendPreview] = useState<SchedulePreviewResponse | null>(null)
   const [portfolioOpen, setPortfolioOpen] = useState(false)
   const [showLogs, setShowLogs] = useState(false)
   const [busyFallback, setBusyFallback] = useState('')
@@ -249,6 +252,16 @@ export default function RenewedSchedules() {
       'renewed',
     )
     setNotice(`Generated Renewed VIP Portfolio (${format.toUpperCase()}) for ${selectedAllRows.length} renewed policy(s).`)
+  }
+
+  const handleOpenReview = async () => {
+    if (selectedReadyRows.length === 0) return
+    setSendPreview(null)
+    setReviewOpen(true)
+    try {
+      const p = await previewScheduleSend(selectedReadyRows.map(r => r.policy_no))
+      setSendPreview(p)
+    } catch { /* fallback to first row preview_message */ }
   }
 
   const handleConfirmSend = async () => {
@@ -511,7 +524,7 @@ export default function RenewedSchedules() {
             <button
               className="premium-btn success"
               disabled={selectedReadyRows.length === 0 || !!status?.running}
-              onClick={() => setReviewOpen(true)}
+              onClick={handleOpenReview}
               style={{ padding: '0.5rem 1rem', fontSize: '0.84rem', display: 'inline-flex', alignItems: 'center', gap: 7 }}
             >
               <Send size={15} /> Send Schedule ({selectedReadyRows.length})
@@ -536,6 +549,7 @@ export default function RenewedSchedules() {
                 <th>Renewed Date</th>
                 <th>Mobile</th>
                 <th>Total Coverage</th>
+                <th>Premium Paid</th>
                 <th>Policy Schedule</th>
                 <th>WhatsApp</th>
               </tr>
@@ -543,13 +557,13 @@ export default function RenewedSchedules() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={8} style={{ textAlign: 'center', padding: '2.25rem', color: 'var(--text-muted)' }}>
+                  <td colSpan={9} style={{ textAlign: 'center', padding: '2.25rem', color: 'var(--text-muted)' }}>
                     Loading renewed policies…
                   </td>
                 </tr>
               ) : shown.length === 0 ? (
                 <tr>
-                  <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
+                  <td colSpan={9} style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
                     {rows.length > 0 && !showAllSaved ? (
                       <>
                         No renewed policies in <strong>{activeFilterLabel}</strong>. Click <strong>Fetch {activeFilterLabel}</strong> above or click <strong>Show All ({rows.length})</strong> to view older months.
@@ -613,6 +627,9 @@ export default function RenewedSchedules() {
                           )}
                         </div>
                       ) : '—'}
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>
+                      {r.premium ? `₹${r.premium}` : '—'}
                     </td>
                     <td onClick={e => e.stopPropagation()}>
                       {r.has_schedule_pdf ? (
@@ -682,9 +699,39 @@ export default function RenewedSchedules() {
               </div>
             )}
 
-            <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-              Each customer receives their <strong>complete Policy Schedule PDF</strong> along with this short confirmation message:
+            <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+              {sendPreview && sendPreview.group_count < sendPreview.policy_count ? (
+                <>
+                  <strong>{sendPreview.policy_count} policies</strong> will go to{' '}
+                  <strong>{sendPreview.group_count} WhatsApp conversation(s)</strong> — policies sharing the same mobile number are combined into one message + sequential Policy Schedule PDFs so customers aren&apos;t spammed.
+                </>
+              ) : (
+                <>
+                  Each customer receives their <strong>complete Policy Schedule PDF</strong> along with this short confirmation message:
+                </>
+              )}
             </div>
+
+            {sendPreview && sendPreview.groups.some(g => g.count > 1) && (
+              <div style={{
+                padding: '0.65rem 0.85rem',
+                borderRadius: 6,
+                background: 'rgba(88, 101, 242, 0.1)',
+                border: '1px solid rgba(88, 101, 242, 0.3)',
+                fontSize: '0.8rem',
+                color: '#c7d2fe',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}>
+                <strong style={{ color: '#e0e7ff' }}>Combined Family / Multi-Policy Chats:</strong>
+                {sendPreview.groups.filter(g => g.count > 1).map((g, i) => (
+                  <div key={i}>
+                    • <strong>{g.mobile}</strong>: {g.count} schedules together ({Array.from(new Set(g.names)).join(', ')})
+                  </div>
+                ))}
+              </div>
+            )}
 
             <pre style={{
               background: '#1e1f22',
@@ -695,8 +742,10 @@ export default function RenewedSchedules() {
               fontSize: '0.84rem',
               color: '#e2e8f0',
               fontFamily: 'inherit',
+              maxHeight: 280,
+              overflowY: 'auto',
             }}>
-              {selectedReadyRows[0]?.preview_message}
+              {sendPreview?.preview_message || selectedReadyRows[0]?.preview_message}
             </pre>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem' }}>
