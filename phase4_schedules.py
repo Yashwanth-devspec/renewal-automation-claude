@@ -230,14 +230,16 @@ def _wait_for_portal_ready(page) -> None:
 def _in_renewed_window(renewed_date_str: str) -> bool:
     """Python-side date filter matching Today / Last 3 / 7 / 15 / 30 days / Custom Date."""
     dt = _parse_ddmmyyyy(renewed_date_str)
-    if not dt:
-        return True
     today = date.today()
     days_map = {"today": 0, "last3Days": 3, "last7Days": 7, "last15Days": 15, "last30Days": 30}
     if RENEWED_FILTER in days_map:
+        if not dt:
+            return False
         cutoff = today - timedelta(days=days_map[RENEWED_FILTER])
         return cutoff <= dt <= today
     if RENEWED_FILTER == "custom" and SCHEDULE_FROM and SCHEDULE_TO:
+        if not dt:
+            return False
         s_dt = _parse_ddmmyyyy(SCHEDULE_FROM)
         e_dt = _parse_ddmmyyyy(SCHEDULE_TO)
         if s_dt and e_dt:
@@ -255,24 +257,26 @@ def _apply_renewed_filter(page) -> None:
     except Exception as e:
         raise RuntimeError(f"Could not open Renewed tab: {e}")
 
-    label = FILTER_LABELS.get(RENEWED_FILTER, "Last 7 days")
+    label = FILTER_LABELS.get(RENEWED_FILTER, "Last 15 days")
     try:
-        # Open the Filters drawer reliably
-        btn = page.get_by_text("Filters", exact=True).first
-        if not btn.is_visible(timeout=2000):
-            btn = page.get_by_text("Renewed In", exact=False).first
-        btn.click(timeout=5000)
-        time.sleep(0.8)
+        # On wide viewports ATOM Pro already displays the "Renewed In" dropdown directly;
+        # only open "Filters" drawer if "Renewed In" is not already visible.
+        ri = page.get_by_text("Renewed In", exact=False).first
+        if not ri.is_visible(timeout=2000):
+            btn = page.get_by_text("Filters", exact=True).first
+            if btn.is_visible(timeout=2500):
+                btn.click(timeout=5000)
+                time.sleep(0.8)
+            ri = page.get_by_text("Renewed In", exact=False).first
 
-        ri = page.get_by_text("Renewed In", exact=True).first
-        if ri.is_visible(timeout=2000):
+        if ri.is_visible(timeout=2500):
             ri.click(timeout=3000)
-            time.sleep(0.5)
+            time.sleep(0.6)
 
         opt = page.get_by_text(label, exact=True).first
         if opt.is_visible(timeout=3000):
             opt.click(timeout=3000)
-            time.sleep(0.5)
+            time.sleep(0.6)
 
         if RENEWED_FILTER == "custom" and SCHEDULE_FROM and SCHEDULE_TO:
             inputs = page.locator("input[type='date'], input[placeholder*='DD'], input[placeholder*='dd']")
@@ -282,13 +286,14 @@ def _apply_renewed_filter(page) -> None:
                 time.sleep(0.4)
 
         apply_btn = page.get_by_role("button", name="Apply").first
-        if not apply_btn.is_visible(timeout=2000):
+        if not apply_btn.is_visible(timeout=1500):
             apply_btn = page.get_by_text("Apply", exact=True).first
-        apply_btn.click(timeout=5000)
+        if apply_btn.is_visible(timeout=1500):
+            apply_btn.click(timeout=5000)
         time.sleep(2.5)
         log(f"✅ Applied Renewed filter: {label}")
     except Exception as e:
-        log(f"⚠️  Filter drawer click skipped ({e}); Python date window ({label}) will still filter cards.")
+        log(f"⚠️  Portal filter click skipped ({e}); Python date window ({label}) will enforce exact dates.")
 
 
 def _extract_visible_renewed_cards(page) -> list:
@@ -299,6 +304,7 @@ def _extract_visible_renewed_cards(page) -> list:
         const seen = new Set();
         const isVisible = el => el && el.getClientRects().length > 0;
         const multiRx = /Current\\s+Policy\\s+Number/gi;
+        const navSkip = /^(?:Home|New Business|Existing Customers|Renewals|Claims|My Customer|Certificate of In\\.?|Certificate of Insurance|GMC Business|Business Reports|My Centre|Tools|Grow Your Business|Help & Support|More Information|Sell|Upcoming|Grace|Expired|Renewed|Sort|Renewed In|Tag|Product|Star Office|Filters|Search)$/i;
 
         for (const el of document.querySelectorAll('*')) {
             if (!isVisible(el) || el.children.length > 0) continue;
@@ -314,6 +320,7 @@ def _extract_visible_renewed_cards(page) -> list:
                 if (hits.length > 1) break;
                 if (/Prev\\.?\\s*Policy\\s*Number/i.test(ct) && /Total\\s+Premium/i.test(ct)) {
                     card = cur;
+                    break;
                 }
                 cur = cur.parentElement;
             }
@@ -323,7 +330,7 @@ def _extract_visible_renewed_cards(page) -> list:
             const txt = (card.innerText || '').replace(/\\u00a0/g, ' ');
             const currM = txt.match(/Current\\s+Policy\\s+Number\\s*[\\n\\r\\t:]*\\s*([A-Za-z0-9\\/\\-]{8,30})/i);
             const prevM = txt.match(/Prev\\.?\\s*Policy\\s+Number\\s*[\\n\\r\\t:]*\\s*([A-Za-z0-9\\/\\-]{8,30})/i);
-            const dateM = txt.match(/Policy\\s+Renewed\\s+Date\\s*[\\n\\r\\t:]*\\s*(\\d{1,2}[-/]\\d{1,2}[-/]\\d{4})/i);
+            const dateM = txt.match(/Policy\\s+Renewed\\s+Date\\s*[\\n\\r\\t:]*\\s*(\\d{1,2}[-/]\\d{1,2}[-/]\\d{4}|\\d{1,2}\\s+[A-Za-z]{3}\\s+\\d{4})/i);
             const sumM  = txt.match(/Sum\\s+Insured\\s*[\\n\\r\\t:]*\\s*(₹?\\s*[\\d,.]+(?:\\s*(?:Lakh|Lac|Crore|Cr))?)/i);
             const premM = txt.match(/Total\\s+Premium\\s*[\\n\\r\\t:]*\\s*(?:₹|Rs\\.?)?\\s*([0-9,]+(?:\\.\\d{1,2})?)/i);
 
@@ -332,12 +339,14 @@ def _extract_visible_renewed_cards(page) -> list:
             for (let i = 0; i < Math.min(lines.length, 10); i++) {
                 const l = lines[i];
                 if (/^(?:[A-Z]{2}|Full Payment|Active|Current Policy|Prev|Policy Renewed|Sum Insured|Total Premium)$/i.test(l)) continue;
+                if (navSkip.test(l)) continue;
                 if (/^[₹\\d,.\\s]+$/.test(l)) continue;
                 if (!name && /^[A-Za-z]/.test(l) && l.length >= 3) {
                     name = l;
                     for (let j = i + 1; j < Math.min(lines.length, 12); j++) {
                         const nl = lines[j];
                         if (/^(?:Full Payment|Active|Current Policy|Prev)/i.test(nl)) break;
+                        if (navSkip.test(nl)) continue;
                         if (/^[A-Za-z]/.test(nl) && nl.length >= 3) {
                             product = nl;
                             break;
@@ -439,7 +448,7 @@ def _download_from_details_page(detail_page, prev_policy_no: str, final_path: st
 
 
 def _parse_ddmmyyyy(s: str) -> Optional[date]:
-    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d-%b-%Y"):
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d-%b-%Y", "%d %b %Y", "%d %B %Y"):
         try:
             return datetime.strptime(_clean_str(s), fmt).date()
         except ValueError:
@@ -548,6 +557,7 @@ def fetch_schedules() -> bool:
     chrome.launch("portal")
     processed = 0
     downloaded = 0
+    skipped_out_of_window = 0
 
     try:
         with sync_playwright() as p:
@@ -631,7 +641,7 @@ def fetch_schedules() -> bool:
                         added_this_round += 1
 
                         if not _in_renewed_window(c.get("renewed_date", "")):
-                            log(f"  ⏭  Skipping {c.get('name', key)} (renewed {c.get('renewed_date', '')}) — outside {FILTER_LABELS.get(RENEWED_FILTER, RENEWED_FILTER)} window")
+                            skipped_out_of_window += 1
                             continue
 
                         processed += 1
@@ -709,6 +719,8 @@ def fetch_schedules() -> bool:
         except Exception:
             pass
 
+    if skipped_out_of_window:
+        log(f"ℹ️  Skipped {skipped_out_of_window} card(s) outside {FILTER_LABELS.get(RENEWED_FILTER, RENEWED_FILTER)} window.")
     log(f"\n✅ Renewed Schedules complete: {processed} renewed policy card(s) synced, {downloaded} new schedule PDF(s) downloaded.")
     return True
 

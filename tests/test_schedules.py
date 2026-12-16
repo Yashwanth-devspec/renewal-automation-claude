@@ -151,6 +151,55 @@ class TestRenewedSchedules(unittest.TestCase):
         self.assertEqual(cards[1]["prev_policy_no"], "6103112105081747")
         self.assertEqual(p4._parse_sum_digits(cards[0]["sum_insured_raw"]), "500000")
 
+    def test_single_card_with_sidebar_does_not_grab_home_nav(self):
+        from playwright.sync_api import sync_playwright
+        dom = """
+        <div class="layout">
+          <aside><div>Home</div><div>New Business</div><div>Existing Customers</div></aside>
+          <main>
+            <div class="card">
+              <div>KB</div><div>MR.CHV KISHORE BABU</div><div>STAR COMPREHENSIVE</div>
+              <div><span>Full Payment</span><span>Active</span></div>
+              <div><p>Current Policy Number</p><p>4568111611003242</p></div>
+              <div><p>Policy Renewed Date</p><p>06-12-2026</p></div>
+              <div><p>Prev. Policy Number</p><p>6053111610002720</p></div>
+              <div><p>Sum Insured</p><p>&#8377; 5 Lakh</p></div>
+              <div><p>Total Premium</p><p>&#8377;30,706</p></div>
+            </div>
+          </main>
+        </div>
+        """
+        with sync_playwright() as pw:
+            b = pw.chromium.launch()
+            page = b.new_page()
+            page.set_content(dom)
+            cards = p4._extract_visible_renewed_cards(page)
+            b.close()
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["name"], "MR.CHV KISHORE BABU")
+        self.assertEqual(cards[0]["product_type"], "STAR COMPREHENSIVE")
+
+    def test_get_schedules_works_when_pdf_missing(self):
+        ws = main.get_workspace("test_sched_missing")
+        os.makedirs(os.path.join(ws.dir, "downloads", "schedules"), exist_ok=True)
+        conn = customers.connect(ws.book_db)
+        customers.record_renewed_policy(
+            conn,
+            prev_policy_no="1042112105046616",
+            current_policy_no="5776112106077831",
+            renewed_date="15-12-2026",
+            name="J GIRIJAMMA",
+            product="FAMILY HEALTH OPTIMA",
+            sum_insured="1000000",
+            premium="16206",
+            schedule_pdf_path="",
+        )
+        conn.close()
+        res = main.get_schedules(ws)
+        self.assertEqual(len(res["rows"]), 1)
+        self.assertEqual(res["rows"][0]["name"], "J GIRIJAMMA")
+        self.assertFalse(res["rows"][0]["has_schedule_pdf"])
+
     def test_in_renewed_window_filters_out_of_range_dates(self):
         from datetime import date, timedelta
         orig_filter = p4.RENEWED_FILTER
