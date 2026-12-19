@@ -274,8 +274,11 @@ Calling hours: 10:00–19:00 IST, Mon–Sat, configurable. Calls due outside are
 
 The cloud cannot see the portal. Verification happens whenever the operator scrapes (a grace
 scrape counts too, for policies past expiry):
-a policy previously `pending` that no longer appears on the portal's renewal list for its
-expiry window is marked `renewed`, promises marked `kept`, tasks cancelled. A promise whose
+a policy previously `pending` that no longer appears on the portal's renewal list is marked
+**`off_list` ("likely renewed")**, promises marked `kept`, tasks cancelled — **but only if** the
+scrape finished without errors or a stop, and its date range covered that policy's expiry
+date. A partial, stopped or narrower scrape never marks anyone. ("Off the list" can also mean
+renewed through someone else or cancelled; the dashboard says "likely renewed", not "paid".) A promise whose
 date has passed with the policy still pending becomes `broken` and appears at the top of
 "Payments due" and in Dad's next heads-up. The heads-up call says "according to the last
 portal check on <date>" so Dad knows how fresh it is.
@@ -347,6 +350,117 @@ Builder's calls (overrule if wrong):
 - Default first language Kannada when unknown (setting).
 - Sarvam campaigns for dispatch if they fit (§6); Cloud Run + Firestore in Mumbai (§6).
 - Phase 3 ships a smaller first version; automatic retries come in Phase 4 (§14).
+- All edge-case handling in §15, including: "likely renewed" only from complete scrapes;
+  first call 10 days before due; consent gate on by default; monthly budget cap ₹3,000 and
+  4-minute call limit; every transcript reviewed for the first 2 weeks; callbacks to the
+  Sarvam number hear Dad's number (Phase 3); advisor's/operator's own numbers never called;
+  Dad's spoken instructions become operator to-dos; low-confidence outcomes need review.
+
+## 15. Edge cases (full sweep, 2026-12-19)
+
+Everything below is a builder's call unless marked *operator*. Each is overrulable.
+
+### 15.1 On the customer call
+
+| # | Case | Handling |
+|---|---|---|
+| C1 | "I already paid" but the portal still shows pending (payment lag) | `already_paid`: no more agent calls; if still on the list in a scrape ≥ 3 days later, it goes to **Dad** ("Ramesh says paid, portal still pending") — the agent never tells a customer they haven't paid |
+| C2 | Paid this morning, after approval | Opening line plus "if you've already renewed, thank you — please ignore this call"; outcome `already_paid` |
+| C3 | Not renewing / moving to another insurer / unhappy | `not_renewing`: stop calls, **escalate to Dad that day** (retention is his job) |
+| C4 | Policyholder has died | Condolence, end the call, **stop all calls on that number at once**, urgent escalation to Dad. Never ask further questions |
+| C5 | In hospital / claim in progress | Urgent escalation to Dad; no further agent calls until Dad clears it |
+| C6 | Questions about premium increase, coverage, members, sum insured, plan change, tax receipt (80D), instalments | Never answered by the agent. Noted word for word → `question_for_advisor` → Dad's next call |
+| C7 | "Let me talk to Shiva sir" / wants a human | "Shiva sir will call you back" → urgent escalation |
+| C8 | "How do I pay?" / "send the notice" | `send_notice`: added to the operator's WhatsApp list (existing Phase 1/2 automation). The agent gives no links or account details |
+| C9 | Angry, abusive, complains about robot calls | Apologise, end politely, set `do_not_call` (reason "complaint"), tell Dad |
+| C10 | "Are you a robot?" | Always the truth: "Yes, I'm Shiva sir's AI assistant" |
+| C11 | Vague date: "after salary", "end of month", "after Sankranti" | Ask for a day; **always read the date back** ("So 15 January, correct?"). If still vague → promise without date → retry rules |
+| C12 | Wants a call back outside calling hours | Offer only times within hours; nearest allowed slot |
+| C13 | "Call my other number" / "WhatsApp my son" | Saved as a **suggestion for the operator to verify**; the system never calls or messages a number that didn't come from the portal |
+| C14 | Someone else answers (wife, son) | Ask when Ramesh is available → callback; no premium or due date shared (see §8.2). Dad can mark a contact "OK to discuss with family" |
+| C15 | Language Sarvam can't handle, hearing difficulty, call keeps failing to understand | End politely, escalate to Dad; mark `needs_human` |
+| C16 | Call drops mid-way | Counts as an attempt; one retry later the same day if any outcome is missing |
+| C17 | Someone asks about another customer or tries to get data | Agent only knows this contact's policies; never reads out full policy numbers, phone numbers or other customers |
+| C18 | Gender unknown from name | Use the name with a neutral honorific for the language (avare / garu / ji), never guess "sir/madam" |
+| C19 | Several policies, some already renewed | Only pending policies are mentioned, each with its own due date and premium |
+| C20 | "Is this call recorded?" | Truthful answer (calls are transcribed). Wording checked as part of §11 |
+
+New dispositions: `not_renewing`, `deceased`, `medical_or_claim`, `wants_human`, `complaint`,
+`needs_human`, `dropped`, `result_unknown`.
+
+**Low confidence:** if the agent isn't sure of the outcome or date, it is stored as
+**"needs review"** and shown to the operator instead of triggering any automatic action.
+
+### 15.2 Customer callbacks to the Sarvam number
+
+Customers who miss a call will ring the number back. **Phase 3:** the number plays a short
+message (Kannada + English): "This is Shiva sir's assistant line. Please call Shiva sir on
+<advisor number>." The missed-callback is logged against the contact. **Phase 4:** the same
+agent answers inbound calls, recognises the caller by number and continues the conversation.
+
+### 15.3 Data and scraping
+
+| # | Case | Handling |
+|---|---|---|
+| D1 | Partial / stopped / narrower scrape | Never marks anyone renewed (§8.5) |
+| D2 | Policy's mobile is the **advisor's or operator's own number**, or a duplicate across unrelated names | Excluded from calls automatically and flagged |
+| D3 | No mobile, invalid, landline, non-Indian number | Excluded, flagged (same rules as `_cannot_send`) |
+| D4 | Premium changed since a call (new PDF) | Cloud updates; if a customer was told a different amount, flag to Dad |
+| D5 | New policy number next year | Preferences live on the **contact** (phone number), so language, do-not-call and history carry over |
+| D6 | Mobile number changed on the portal | New contact; old contact's do-not-call stays on the old number; history linked through the policy |
+| D7 | Same scrape run twice | Upserts are idempotent; no duplicate customers |
+| D8 | Data older than 3 days when a batch is created | Dashboard warns; dispatcher refuses an approved batch whose data is older than 3 days at call time |
+| D9 | No scrape for 5+ days while promises are open | Dashboard banner, and Dad's morning call says "last portal check was 6 days ago" |
+| D10 | Customer hasn't received the WhatsApp notice yet | Shown in the call list ("no notice sent"); operator decides. Normal order stays notice → reminder → call |
+
+### 15.4 Dad's approval
+
+| # | Case | Handling |
+|---|---|---|
+| A1 | Operator's WhatsApp is logged out / sending fails | Dashboard shows the failure and a **Copy link** button to send it by hand |
+| A2 | Link forwarded or opened by someone else | Unguessable token, 24 h expiry, no phone numbers shown, read-only after approval |
+| A3 | Dad opens the link after it expired or after the operator skipped approval | Page says so ("already approved by <operator>" / "expired") — first decision wins |
+| A4 | A new batch is created while one is waiting | Only one waiting batch at a time; the new one replaces it and the old link stops working |
+| A5 | Dad approves late at night | Calls wait for the next calling window |
+| A6 | Dad unticks everyone | Batch closes; nobody is called |
+
+### 15.5 Calls to Dad
+
+| # | Case | Handling |
+|---|---|---|
+| B1 | Busy, declines, doesn't answer | One retry after 1 h; otherwise the content waits for the next call and stays on the dashboard |
+| B2 | Long day (many customers) | Urgent items first (deceased, medical, wants human, not renewing), then counts, then "shall I go through the rest?" — keep under ~2 minutes |
+| B3 | Dad gives instructions on the call ("don't call Lakshmi") | Recorded as **to-dos for the operator**, not acted on automatically (avoids mishearing) |
+| B4 | Nothing to report | No call |
+| B5 | Sundays and festival holidays | No customer calls; holiday list in Settings (Ugadi, Diwali, Sankranti etc.). Dad's morning call still happens only if a promise is due |
+| B6 | Urgent escalations (C4, C5, C7) during the day | Included in the evening call; **not** a separate call (keeps the 2-a-day limit) |
+
+### 15.6 Failures and money
+
+| # | Case | Handling |
+|---|---|---|
+| F1 | Sarvam down / API error | Batch stays approved; dispatch retried; operator sees the error |
+| F2 | Call result never arrives | After 2 h, outcome `result_unknown`: **no automatic re-call** (avoids double calls); operator decides |
+| F3 | Same result delivered twice | Ignored by `sarvam_attempt_id` |
+| F4 | Cloud unreachable from the Mac | Sync queued and retried; Phase 1/2 work as today |
+| F5 | Sarvam balance low | Checked before each dispatch; operator warned; calls to Dad keep priority |
+| F6 | Runaway cost | **Monthly budget cap** (setting, default ₹3,000): dispatch stops at the cap. **Max call length** 4 minutes |
+| F7 | Agent states a wrong amount or date | Agent reads only the provided values; during the pilot the operator reviews **every transcript** for the first 2 weeks |
+| F8 | Times and dates | Everything in IST |
+
+### 15.7 Consent and privacy
+
+- **Consent gate:** Settings → "Only call customers marked as consented", **on by default**.
+  Dad or the operator marks consent per contact (e.g. after Dad mentions the assistant to them).
+  Turned off only after the §11 check.
+- Indian mobile numbers only; calling hours 10:00–19:00 Mon–Sat; holidays skipped.
+- Transcripts kept for the renewal cycle + 90 days, then deleted; no audio stored by us.
+- Do-not-call is permanent until the operator clears it by hand.
+
+### 15.8 Timing
+
+The first customer call goes out **10 days before the due date** (not 7), so the 3 attempts
+and any "will pay" follow-up still land before expiry.
 
 ## 13. Left to the builder
 
