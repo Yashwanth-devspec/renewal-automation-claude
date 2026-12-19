@@ -1,4 +1,4 @@
-import { cancelBatch, cancelRetry, candidates, createBatch, currentBatch, getSettingsApi, overview, patchContact,
+import { callDetail, cancelBatch, cancelRetry, candidates, createBatch, currentBatch, getSettingsApi, overview, patchContact,
   putSettingsApi, skipDad, syncPolicies, testCall, todoDone, upcoming } from './api';
 import { eveningCall, eveningRetry } from './dadcalls';
 import { approvalPage, approvalSubmit } from './approval';
@@ -34,6 +34,7 @@ route('POST', '/sarvam/webhook', sarvamWebhook, false);
 route('GET', '/api/overview', overview);
 route('POST', '/api/todos/:id/done', todoDone);
 route('GET', '/api/upcoming', upcoming);
+route('GET', '/api/calls/:id', callDetail);
 route('POST', '/api/policies/:policy_no/cancel-retry', cancelRetry);
 
 export default {

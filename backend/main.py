@@ -2071,6 +2071,11 @@ def voice_todo_done(todo_id: str, ws: Workspace = Depends(workspace_for)):
     return voice_relay(ws, "POST", f"/api/todos/{_q(todo_id)}/done")
 
 
+@app.get("/api/voice/calls/{call_id}")
+def voice_call_detail(call_id: str, ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", f"/api/calls/{_q(call_id)}")
+
+
 @app.get("/api/voice/upcoming")
 def voice_upcoming(ws: Workspace = Depends(workspace_for)):
     return voice_relay(ws, "GET", "/api/upcoming")

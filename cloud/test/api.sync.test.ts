@@ -85,7 +85,7 @@ describe('GET /api/candidates', () => {
     const r = await call('/api/candidates?today=2026-12-19');
     const b = await r.json<{ candidates: { policy_no: string }[]; excluded: { policy_no: string; reason: string }[] }>();
     expect(b.candidates.map((c) => c.policy_no)).toEqual(['P/1', 'P/2', 'P/3']);
-    expect(b.excluded).toEqual([{ policy_no: 'P/4', name: 'DONE', reason: 'renewed' }]);
+    expect(b.excluded).toEqual([{ policy_no: 'P/4', name: 'Done', mobile: fakeMobile(4), reason: 'renewed' }]);
   });
 
   it('flags a customer who said paid but still shows unpaid 3 days later', async () => {

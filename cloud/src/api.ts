@@ -98,11 +98,11 @@ export async function loadCandidates(env: Env, todayYmd: string, s: Settings, lo
       ORDER BY to_date, name, policy_no`)
     .bind(addDays(todayYmd, -lookbackDays), addDays(todayYmd, FIRST_CALL_DAYS)).all<PolicyRow>()).results;
   const candidates: CandidateOut[] = [];
-  const excluded: { policy_no: string; name: string; reason: Exclusion }[] = [];
+  const excluded: { policy_no: string; name: string; mobile: string; reason: Exclusion }[] = [];
   for (const { policy: p, contact: c, ctx, last } of await loadPolicyFacts(env.DB, policies)) {
     const reason = callable(p, c, ctx, todayYmd, s);
     if (reason) {
-      excluded.push({ policy_no: p.policy_no, name: p.name, reason });
+      excluded.push({ policy_no: p.policy_no, name: c.display_name || titleCase(p.name), mobile: p.mobile, reason });
       continue;
     }
     candidates.push({
@@ -346,4 +346,13 @@ export async function cancelRetry(_req: Request, env: Env, params: Record<string
   const r = await env.DB.prepare(`UPDATE policies SET next_try_at = NULL, cycle_attempts = MAX(cycle_attempts, ?)
       WHERE policy_no = ?`).bind(MAX_TRIES, params.policy_no).run();
   return r.meta.changes ? json({ ok: true }) : json({ error: 'unknown policy' }, 404);
+}
+
+export async function callDetail(_req: Request, env: Env, params: Record<string, string>): Promise<Response> {
+  const c = await env.DB.prepare(`SELECT cl.*, COALESCE(k.display_name, '') AS name FROM calls cl
+      LEFT JOIN contacts k ON k.mobile = cl.mobile WHERE cl.id = ?`).bind(params.id).first<Record<string, unknown>>();
+  if (!c) return json({ error: 'unknown call' }, 404);
+  let extracted: unknown = null;
+  try { extracted = c.extracted ? JSON.parse(c.extracted as string) : null; } catch { /* keep null */ }
+  return json({ ...c, extracted });
 }

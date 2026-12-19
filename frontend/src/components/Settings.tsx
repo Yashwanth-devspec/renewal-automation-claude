@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { Save, AlertCircle, CheckCircle2, FlaskConical, UserRound, MessageSquareText, Cake } from 'lucide-react'
+import { Save, AlertCircle, CheckCircle2, FlaskConical, UserRound, MessageSquareText, Cake, PhoneCall } from 'lucide-react'
 import { apiFetch } from '../utils/api'
 import PhoneInput from './PhoneInput'
 import UpdatesCard from './UpdatesCard'
@@ -17,12 +17,27 @@ type Config = {
   WHATSAPP_MESSAGE: string
   REMINDER_MESSAGE: string
   BIRTHDAY_SENDER: boolean
+  VOICE_WORKER_URL: string
+  VOICE_TOKEN: string
+  CALL_TEST_MODE: boolean
+  CONSENT_REQUIRED: boolean
+  DAD_PHONE: string
+  DAD_LANG: string
+  OPERATOR_PHONE: string
+  NO_SUNDAY_CALLS: boolean
+  CALL_BUDGET_INR: number
+  CALL_BENEFIT_LINES: string
+  SARVAM_CUSTOMER_AGENT: string
+  SARVAM_DAD_AGENT: string
 }
 type TemplateKey = 'WHATSAPP_MESSAGE' | 'REMINDER_MESSAGE'
 
 const EMPTY: Config = {
   SAFE_TEST_MODE: true, TEST_NUMBER: '', ADVISOR_NAME: '', ADVISOR_TITLE: '', ADVISOR_COMPANY: '',
   ADVISOR_PHONE: '', WHATSAPP_MESSAGE: '', REMINDER_MESSAGE: '', BIRTHDAY_SENDER: false,
+  VOICE_WORKER_URL: '', VOICE_TOKEN: '', CALL_TEST_MODE: true, CONSENT_REQUIRED: true, DAD_PHONE: '', DAD_LANG: 'kn',
+  OPERATOR_PHONE: '', NO_SUNDAY_CALLS: false, CALL_BUDGET_INR: 3000, CALL_BENEFIT_LINES: '',
+  SARVAM_CUSTOMER_AGENT: '', SARVAM_DAD_AGENT: '',
 }
 
 const PLACEHOLDERS = ['name', 'due_in', 'due_date', 'expiry_date', 'premium', 'sum_insured', 'product_type', 'policy_no',
@@ -81,6 +96,12 @@ export default function Settings() {
           ADVISOR_PHONE: toTenDigits(d.ADVISOR_PHONE ?? ''),
           WHATSAPP_MESSAGE: d.WHATSAPP_MESSAGE ?? '', REMINDER_MESSAGE: d.REMINDER_MESSAGE ?? '',
           BIRTHDAY_SENDER: Boolean(d.BIRTHDAY_SENDER),
+          VOICE_WORKER_URL: d.VOICE_WORKER_URL ?? '', VOICE_TOKEN: d.VOICE_TOKEN ?? '',
+          CALL_TEST_MODE: d.CALL_TEST_MODE !== false, CONSENT_REQUIRED: d.CONSENT_REQUIRED !== false,
+          DAD_PHONE: toTenDigits(d.DAD_PHONE ?? ''), DAD_LANG: d.DAD_LANG || 'kn', OPERATOR_PHONE: toTenDigits(d.OPERATOR_PHONE ?? ''),
+          NO_SUNDAY_CALLS: Boolean(d.NO_SUNDAY_CALLS), CALL_BUDGET_INR: Number(d.CALL_BUDGET_INR ?? 3000) || 0,
+          CALL_BENEFIT_LINES: d.CALL_BENEFIT_LINES ?? '',
+          SARVAM_CUSTOMER_AGENT: d.SARVAM_CUSTOMER_AGENT ?? '', SARVAM_DAD_AGENT: d.SARVAM_DAD_AGENT ?? '',
         }
         setConfig(c); setSaved(c); setLoaded(true)
       })
@@ -212,6 +233,86 @@ export default function Settings() {
         </div>
         {template('WHATSAPP_MESSAGE', 'Renewal notice', 'Sent with the renewal notice PDF.')}
         {template('REMINDER_MESSAGE', 'Reminder', 'Sent as text only, a few days before expiry.')}
+      </section>
+
+      <section className="glass-card settings-section">
+        <h3><PhoneCall size={18} color="#a5b0ff" /> Voice calling</h3>
+        <p className="sub">
+          The AI assistant calls customers about their renewal from the batches you and Dad approve (see the Calls tab).
+          While <b>call test mode</b> is on, <b>every</b> call — customers and Dad's evening summary — goes to your test number.
+        </p>
+        <div className="form-grid" style={{ alignItems: 'start' }}>
+          <div>
+            <label className="field-label">Call test mode</label>
+            <label className="switch">
+              <input type="checkbox" checked={config.CALL_TEST_MODE} onChange={e => set('CALL_TEST_MODE', e.target.checked)} />
+              <span className="track" />
+              <span style={{ fontWeight: 600, color: config.CALL_TEST_MODE ? '#fcd34d' : '#5ed48c' }}>
+                {config.CALL_TEST_MODE ? 'On — calls go to the test number' : 'Off — calls go to customers'}
+              </span>
+            </label>
+          </div>
+          <div>
+            <label className="field-label">Only call customers who agreed</label>
+            <label className="switch">
+              <input type="checkbox" checked={config.CONSENT_REQUIRED} onChange={e => set('CONSENT_REQUIRED', e.target.checked)} />
+              <span className="track" />
+              <span>{config.CONSENT_REQUIRED ? 'On — tick "Agreed to calls" per customer' : 'Off — anyone due can be called'}</span>
+            </label>
+          </div>
+          <div>
+            <label className="field-label">Voice service address</label>
+            <input className="input-field" value={config.VOICE_WORKER_URL} placeholder="https://starrenewals-voice.<you>.workers.dev"
+              onChange={e => set('VOICE_WORKER_URL', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Voice service token</label>
+            <input className="input-field" type="password" autoComplete="off" value={config.VOICE_TOKEN}
+              onChange={e => set('VOICE_TOKEN', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Dad's phone for calls (blank: your phone number above)</label>
+            <PhoneInput value={config.DAD_PHONE} onChange={v => set('DAD_PHONE', v)} />
+          </div>
+          <div>
+            <label className="field-label">Dad's language for the evening call</label>
+            <select className="input-field" value={config.DAD_LANG} onChange={e => set('DAD_LANG', e.target.value)}>
+              <option value="kn">Kannada</option><option value="te">Telugu</option><option value="hi">Hindi</option><option value="en">English</option>
+            </select>
+          </div>
+          <div>
+            <label className="field-label">Your own phone (never called as a customer)</label>
+            <PhoneInput value={config.OPERATOR_PHONE} onChange={v => set('OPERATOR_PHONE', v)} />
+          </div>
+          <div>
+            <label className="field-label">Monthly call budget (₹)</label>
+            <input className="input-field" type="number" min={0} value={config.CALL_BUDGET_INR}
+              onChange={e => set('CALL_BUDGET_INR', Math.max(0, Number(e.target.value) || 0))} />
+          </div>
+          <div>
+            <label className="field-label">No calls on Sundays</label>
+            <label className="switch">
+              <input type="checkbox" checked={config.NO_SUNDAY_CALLS} onChange={e => set('NO_SUNDAY_CALLS', e.target.checked)} />
+              <span className="track" />
+              <span>{config.NO_SUNDAY_CALLS ? 'On — no calls on Sundays' : 'Off — calls every day, 10 am–7 pm'}</span>
+            </label>
+          </div>
+          <div>
+            <label className="field-label">Sarvam agent ids (customer / Dad)</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input className="input-field" value={config.SARVAM_CUSTOMER_AGENT} placeholder="customer agent"
+                onChange={e => set('SARVAM_CUSTOMER_AGENT', e.target.value.trim())} />
+              <input className="input-field" value={config.SARVAM_DAD_AGENT} placeholder="Dad agent"
+                onChange={e => set('SARVAM_DAD_AGENT', e.target.value.trim())} />
+            </div>
+          </div>
+        </div>
+        <div style={{ marginTop: '1rem' }}>
+          <label className="field-label">Benefit lines Dad approved (up to 3, one per line — said only if a customer asks)</label>
+          <textarea className="input-field" rows={3} value={config.CALL_BENEFIT_LINES}
+            placeholder={'Cashless treatment at network hospitals\nTax benefit under section 80D'}
+            onChange={e => set('CALL_BENEFIT_LINES', e.target.value)} />
+        </div>
       </section>
 
       <div className="save-bar">

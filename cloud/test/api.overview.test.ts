@@ -44,6 +44,16 @@ describe('GET /api/overview', () => {
   });
 });
 
+describe('GET /api/calls/:id', () => {
+  it('returns one call with its transcript', async () => {
+    await seed();
+    await DB().prepare("UPDATE calls SET transcript = 'agent: hello', extracted = '{\"promisedDateText\":\"Monday\"}'").run();
+    const c = await (await call('/api/calls/c1')).json<Record<string, unknown>>();
+    expect(c).toMatchObject({ id: 'c1', transcript: 'agent: hello', extracted: { promisedDateText: 'Monday' } });
+    expect((await call('/api/calls/nope')).status).toBe(404);
+  });
+});
+
 describe('todos, upcoming retries, cancel retry', () => {
   it('marks a todo done', async () => {
     await seed();
