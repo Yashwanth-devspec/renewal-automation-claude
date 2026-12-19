@@ -92,7 +92,13 @@ The free Workers plan is enough: about 300 cron runs and a few hundred requests 
    Deploy → **Deploy with code** → "Copy prompt" shows the **org id** and **workspace id** for
    `wrangler.toml`.
 2. Rent the phone number (Deploy → Phone Numbers → Add Connection → Rent from Sarvam).
-3. Build the two agents with the prompts in `docs/sarvam-agent-prompt.md`, then **publish** each.
+3. Build the two agents with the prompts in `docs/sarvam-agent-prompt.md`, then **publish** each
+   (version menu → **Commit agent**; a Draft can't be dialled).
+   Sarvam refuses a call (422 "Agent variables … not found") when the Worker sends a variable the
+   agent doesn't declare, so add **all** of these as input variables (empty default, "Include in
+   context" on): customer agent — `name`, `advisor_name`, `today`, `policies`, `policy_facts`,
+   `total_premium`, `due_date`, `last_outcome`, `benefit_lines`, `family_ok`, `try_no`
+   (`language` is built in); Dad agent — `summary`.
 4. Open Deploy with code → **Instant** and pick each agent and the rented number. Note:
    - each agent's **app id** and its published **version** (e.g. v9),
    - the **connection id** and the **agent phone number** (the rented number).
