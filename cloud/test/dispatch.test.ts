@@ -40,7 +40,8 @@ const calls = () => DB().prepare('SELECT * FROM calls ORDER BY placed_at, id').a
 const batchState = (id = 'b1') => DB().prepare('SELECT state FROM batches WHERE id = ?').bind(id).first('state');
 const setting = (k: string, v: unknown) => DB().prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').bind(k, JSON.stringify(v)).run();
 
-beforeEach(async () => { await reset(); placed = []; });
+// These tests describe real calling; test mode has its own block below.
+beforeEach(async () => { await reset(); placed = []; await setting('callTestMode', false); });
 
 describe('dispatchTick — what is called', () => {
   it('places nothing outside the calling window', async () => {
@@ -285,5 +286,31 @@ describe('housekeeping', () => {
     await purgeOldTranscripts(testEnv, MON_1030);
     const t = Object.fromEntries((await calls()).map((c) => [c.id, c.transcript]));
     expect(t).toEqual({ c1: '', c2: 'hello', d1: '', d2: 'hi dad' });
+  });
+});
+
+describe('dispatchTick — test mode is a rehearsal that leaves customers untouched', () => {
+  beforeEach(async () => { await setting('callTestMode', true); await setting('testNumber', '9876543210'); });
+
+  it('rings the test number one call at a time and uses up none of the customer\'s tries', async () => {
+    await contact(1); await contact(2); await policy('A', 1); await policy('B', 2);
+    await batch(['A', 'B']);
+    const r = await tick();
+    expect(r.placed).toBe(1);
+    expect(r.skipped).toMatchObject({ paced: 1 });
+    for (const no of ['A', 'B']) expect(await pol(no)).toMatchObject({ cycle_attempts: 0, next_try_at: null });
+    const [c] = await calls();
+    expect(c).toMatchObject({ dialled_number: '9876543210', try_no: 1 });
+    expect(await batchState()).toBe('calling');
+  });
+
+  it('each customer is rehearsed once per batch; the batch then finishes', async () => {
+    await contact(1); await policy('A', 1); await batch(['A']);
+    await tick();
+    await DB().prepare("UPDATE calls SET result_at = 'x', disposition = 'no_answer'").run();
+    const later = new Date(MON_1030.getTime() + 10 * 60e3);
+    expect((await tick(later)).placed).toBe(0);
+    expect(placed).toHaveLength(1);
+    expect(await batchState()).toBe('done');
   });
 });

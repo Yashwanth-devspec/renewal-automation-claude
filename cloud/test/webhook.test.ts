@@ -10,15 +10,15 @@ const hook = (payload: unknown, key = 'test-webhook-secret') =>
     headers: { 'Content-Type': 'application/json' } }, false);
 const all = (sql: string) => DB().prepare(sql).all<Record<string, unknown>>().then((r) => r.results);
 
-async function seed(kind = 'customer', attempt = 'att_test_0001', placedAt = '2026-12-19T05:00:00.000Z') {
+async function seed(kind = 'customer', attempt = 'att_test_0001', placedAt = '2026-12-19T05:00:00.000Z', dialled = fakeMobile(1)) {
   await DB().batch([
     DB().prepare(`INSERT OR IGNORE INTO contacts (mobile, display_name, preferred_language, call_consent, updated_at)
       VALUES (?, 'Ramesh K', 'kn', 'yes', 'x')`).bind(fakeMobile(1)),
     DB().prepare(`INSERT OR IGNORE INTO policies (policy_no, mobile, name, to_date, cycle_attempts, synced_at, batch_id)
       VALUES ('P/1', ?, 'RAMESH K', '2026-12-25', 1, 'x', 'b1')`).bind(fakeMobile(1)),
     DB().prepare(`INSERT INTO calls (id, batch_id, kind, mobile, policy_nos, sarvam_attempt_id, dialled_number, placed_at, slot, try_no)
-      VALUES (?, 'b1', ?, ?, ?, ?, 'x', ?, 'morning', 1)`)
-      .bind(`call-${attempt}`, kind, fakeMobile(1), kind === 'customer' ? '["P/1"]' : '[]', attempt, placedAt),
+      VALUES (?, 'b1', ?, ?, ?, ?, ?, ?, 'morning', 1)`)
+      .bind(`call-${attempt}`, kind, fakeMobile(1), kind === 'customer' ? '["P/1"]' : '[]', attempt, dialled, placedAt),
   ]);
 }
 
@@ -47,6 +47,21 @@ describe('POST /sarvam/webhook', () => {
     expect(todos[0]).toMatchObject({ mobile: fakeMobile(1), call_id: 'call-att_test_0001' });
     expect(todos[0].detail).toContain('Does it cover my wife?');
     expect((await all('SELECT answered_morning FROM contacts'))[0].answered_morning).toBe(1);
+  });
+
+  it('a test call (rang the test number) keeps its result but changes nothing about the customer', async () => {
+    await seed('customer', 'att_test_0001', '2026-12-19T05:00:00.000Z', '9876543210');
+    expect((await hook(okPayload)).status).toBe(200);
+    expect((await all('SELECT disposition FROM calls'))[0].disposition).toBe('will_pay');
+    expect(await all('SELECT id FROM promises')).toEqual([]);
+    expect(await all('SELECT id FROM todos')).toEqual([]);
+    expect((await all('SELECT answered_morning, preferred_language FROM contacts'))[0]).toEqual({ answered_morning: 0, preferred_language: 'kn' });
+  });
+
+  it('a test no-answer books no retry', async () => {
+    await seed('customer', 'att_test_0002', '2026-12-19T05:00:00.000Z', '9876543210');
+    await hook(noAnswer);
+    expect((await all('SELECT next_try_at FROM policies'))[0].next_try_at).toBeNull();
   });
 
   it('the same payload twice changes nothing more', async () => {

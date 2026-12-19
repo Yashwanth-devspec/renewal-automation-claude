@@ -2,7 +2,7 @@ import { DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPoli
   putSettings, titleCase, uid } from './db';
 import { body, json, webhookUrl } from './http';
 import { monthSpendInr } from './dispatch';
-import { callable, type Exclusion, FIRST_CALL_DAYS, MAX_TRIES, normMobile } from './rules';
+import { callable, type Exclusion, FIRST_CALL_DAYS, isTestCall, MAX_TRIES, normMobile } from './rules';
 import { placeCall } from './sarvam';
 import { addDays, istDate, slotOf } from './time';
 import { type BatchRow, type Env, type Lang, LANGS, type PolicyRow, type Settings } from './types';
@@ -166,8 +166,19 @@ export async function putSettingsApi(req: Request, env: Env): Promise<Response> 
     if (typeof v === 'number' && !(Number.isFinite(v) && v >= 0)) continue;
     clean[k] = v;
   }
+  const before = await getSettings(env.DB);
   await putSettings(env.DB, clean as Partial<Settings>);
+  if (before.callTestMode && clean.callTestMode === false) await stopTestBatches(env.DB);
   return json(await getSettings(env.DB));
+}
+
+/** Batches planned while test mode was on were approved to ring the test number. Once it is off they would ring
+ *  the real customers, which nobody approved: stop them and say so. */
+async function stopTestBatches(db: D1Database): Promise<void> {
+  const r = await db.prepare("UPDATE batches SET state = 'cancelled' WHERE state IN ('awaiting_dad', 'approved', 'calling')").run();
+  if (!r.meta.changes) return;
+  await db.prepare("INSERT INTO todos (id, kind, detail, created_at) VALUES (?, 'review_result', ?, ?)")
+    .bind(uid(), `Test mode was switched off, so the batch planned during the test was stopped and no customer will be called from it. Plan calls again to call customers for real.`, nowIso()).run();
 }
 
 export async function patchContact(req: Request, env: Env, params: Record<string, string>): Promise<Response> {
@@ -296,6 +307,23 @@ export async function cancelBatch(_req: Request, env: Env, params: Record<string
   return json({ id: params.id, state: 'cancelled' });
 }
 
+/** Take one customer out of a batch that has not finished: they are not called, and can go in a later batch. */
+export async function removeFromBatch(req: Request, env: Env, params: Record<string, string>): Promise<Response> {
+  const db = env.DB;
+  const no = str((await body<{ policy_no?: unknown }>(req)).policy_no);
+  const b = await db.prepare('SELECT * FROM batches WHERE id = ?').bind(params.id).first<BatchRow>();
+  if (!b || !['awaiting_dad', 'approved', 'calling'].includes(b.state)) return json({ error: 'batch has finished' }, 409);
+  const nos: string[] = JSON.parse(b.policy_nos);
+  if (!nos.includes(no)) return json({ error: 'not in this batch' }, 404);
+  const left = nos.filter((p) => p !== no);
+  const state = left.length ? b.state : 'cancelled';
+  const r = await db.prepare('UPDATE batches SET policy_nos = ?, state = ? WHERE id = ? AND policy_nos = ? AND state = ?')
+    .bind(JSON.stringify(left), state, b.id, b.policy_nos, b.state).run();
+  if (r.meta.changes !== 1) return json({ error: 'the batch changed meanwhile: try again' }, 409);
+  await db.prepare('UPDATE policies SET batch_id = NULL WHERE policy_no = ? AND batch_id = ?').bind(no, b.id).run();
+  return json({ id: b.id, state, policy_nos: left });
+}
+
 export async function currentBatch(_req: Request, env: Env): Promise<Response> {
   const db = env.DB;
   const b = await db.prepare('SELECT * FROM batches ORDER BY created_at DESC LIMIT 1').first<BatchRow>();
@@ -303,13 +331,18 @@ export async function currentBatch(_req: Request, env: Env): Promise<Response> {
   const nos: string[] = JSON.parse(b.policy_nos);
   const excluded: Record<string, string> = JSON.parse(b.dad_excluded);
   const facts = await loadPolicyFacts(db, await policiesByNo(db, nos));
+  // Test-mode calls for this batch (they rang the test number): shown apart from what the customer said.
+  const tested = new Map((await db.prepare(`SELECT j.value AS policy_no, COALESCE(c.disposition,
+        CASE WHEN c.result_at IS NULL THEN 'test_waiting' ELSE 'test_done' END) AS d
+      FROM calls c, json_each(c.policy_nos) j WHERE c.batch_id = ? AND c.kind = 'customer' AND c.dialled_number != c.mobile
+      ORDER BY c.placed_at`).bind(b.id).all<{ policy_no: string; d: string }>()).results.map((r) => [r.policy_no, r.d]));
   const policies = nos.flatMap((no) => {
     const f = facts.find((x) => x.policy.policy_no === no);
     if (!f) return [];
     const p = f.policy;
     return [{ policy_no: no, name: f.contact.display_name || p.name, premium: p.premium, to_date: p.to_date,
       renewed: p.renewed, cycle_attempts: p.cycle_attempts, next_try_at: p.next_try_at,
-      dad_excluded: no in excluded ? excluded[no] : null, last_outcome: f.last }];
+      dad_excluded: no in excluded ? excluded[no] : null, last_outcome: f.last, test_outcome: tested.get(no) ?? null }];
   });
   const { token, ...rest } = b;
   return json({
@@ -342,8 +375,10 @@ export async function overview(req: Request, env: Env): Promise<Response> {
     .all<Record<string, unknown>>()).results;
   const recent = (await db.prepare(`SELECT cl.id, cl.kind, cl.mobile, COALESCE(c.display_name, '') AS name, cl.policy_nos,
       cl.placed_at, cl.result_at, cl.connected, cl.duration_sec, cl.disposition, cl.summary, cl.language, cl.needs_review,
-      cl.try_no FROM calls cl LEFT JOIN contacts c ON c.mobile = cl.mobile ORDER BY cl.placed_at DESC LIMIT 50`)
-    .all<Record<string, unknown>>()).results;
+      cl.try_no, cl.dialled_number FROM calls cl LEFT JOIN contacts c ON c.mobile = cl.mobile ORDER BY cl.placed_at DESC LIMIT 50`)
+    .all<Record<string, unknown>>()).results
+    .map(({ dialled_number, ...r }) => ({ ...r, test: r.kind === 'customer'
+      && isTestCall({ mobile: String(r.mobile ?? ''), dialled_number: String(dialled_number ?? '') }) }));
   return json({
     payments_due: payments,
     call_back: todos.filter((t) => t.kind === 'call_back_dad')

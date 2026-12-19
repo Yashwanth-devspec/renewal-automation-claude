@@ -161,3 +161,10 @@ button:disabled { cursor: not-allowed; }
 .reason-head .desc { font-size: .8rem; margin-top: 2px; }
 @media (max-width: 900px) { .calls-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 680px) { .calls-steps { grid-template-columns: 1fr; } .reason-head { flex-direction: column; } }
+
+/* Calls: the red stop buttons are also outline buttons, whose white background loads later and hid the text */
+.outline-btn.btn-stop { background: var(--danger); color: #fff; border-color: transparent; }
+.outline-btn.btn-stop:hover:not(:disabled) { filter: brightness(0.92); background: var(--danger); color: #fff; }
+.spinner.spinner-sm { width: 12px; height: 12px; border-width: 2px; vertical-align: -2px; margin-right: 4px; }
+.calls-page .live-note { font-size: 0.8rem; white-space: nowrap; }
+@media (max-width: 680px) { .calls-page .live-note { white-space: normal; } }

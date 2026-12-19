@@ -2025,11 +2025,12 @@ class VoiceBatchAction(BaseModel):
 
 
 @app.post("/api/voice/sync")
-def voice_sync(ws: Workspace = Depends(workspace_for)):
+def voice_sync(force: bool = False, ws: Workspace = Depends(workspace_for)):
+    """Opening Calls skips the upload when nothing changed; Refresh (force=1) always sends everything."""
     try:
         conn = book_conn(ws)
         try:
-            return voice.sync(settings(ws), conn, datetime.now().date())
+            return voice.sync(settings(ws), conn, datetime.now().date(), force=force)
         finally:
             conn.close()
     except voice.VoiceError as e:
@@ -2070,6 +2071,19 @@ def voice_cancel_batch(req: VoiceBatchAction = VoiceBatchAction(), ws: Workspace
 def voice_skip_dad(req: VoiceBatchAction = VoiceBatchAction(), ws: Workspace = Depends(workspace_for)):
     bid = _batch_id(ws, req)
     return bid if isinstance(bid, JSONResponse) else voice_relay(ws, "POST", f"/api/batches/{_q(bid)}/skip-dad")
+
+
+class VoiceBatchRemove(BaseModel):
+    id: str = ""
+    policy_no: str
+
+
+@app.post("/api/voice/batch/remove")
+def voice_remove_from_batch(req: VoiceBatchRemove, ws: Workspace = Depends(workspace_for)):
+    """Take one customer out of the current batch: they are not called."""
+    bid = _batch_id(ws, VoiceBatchAction(id=req.id))
+    return bid if isinstance(bid, JSONResponse) else voice_relay(
+        ws, "POST", f"/api/batches/{_q(bid)}/remove", {"policy_no": req.policy_no})
 
 
 @app.get("/api/voice/overview")

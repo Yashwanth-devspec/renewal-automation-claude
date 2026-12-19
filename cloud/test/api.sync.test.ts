@@ -138,7 +138,7 @@ describe('GET /api/candidates', () => {
     await sync([pol({ to_date: '2026-12-25' })], '2026-12-19T03:00:00.000Z');
     await testEnv.DB.batch([
       testEnv.DB.prepare("UPDATE contacts SET call_consent = 'yes'"),
-      testEnv.DB.prepare("INSERT INTO calls (id, kind, mobile, policy_nos, dialled_number, placed_at, result_at, disposition) VALUES ('c1','customer','9876543210','[\"P/1\"]','x','2026-12-15T05:00:00Z','2026-12-15T05:02:00Z','already_paid')"),
+      testEnv.DB.prepare("INSERT INTO calls (id, kind, mobile, policy_nos, dialled_number, placed_at, result_at, disposition) VALUES ('c1','customer','9876543210','[\"P/1\"]','9876543210','2026-12-15T05:00:00Z','2026-12-15T05:02:00Z','already_paid')"),
     ]);
     const b = await (await call('/api/candidates?today=2026-12-19')).json<{ candidates: Record<string, unknown>[] }>();
     expect(b.candidates[0]).toMatchObject({ policy_no: 'P/1', claimed_paid_but_pending: true,

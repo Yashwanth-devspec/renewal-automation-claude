@@ -85,6 +85,11 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
       WHERE b.state IN ('approved', 'calling')`).all<PolicyRow>()).results;
   const facts = await loadPolicyFacts(db, policies);
   const due: Due[] = [];
+  // Test mode rehearses each customer once per batch on the test number, and leaves their tries alone.
+  const test = s.callTestMode;
+  const rehearsed = test ? new Set((await db.prepare(`SELECT c.batch_id || '|' || j.value AS k FROM calls c, json_each(c.policy_nos) j
+      WHERE c.kind = 'customer' AND c.batch_id IN (SELECT id FROM batches WHERE state IN ('approved', 'calling'))`)
+    .all<{ k: string }>()).results.map((r) => r.k)) : new Set<string>();
   const finished: string[] = [];
   const stale: string[] = [];
 
@@ -101,7 +106,8 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
     for (const f of mine) {
       const p = f.policy;
       if (!inBatch.has(p.policy_no) || p.policy_no in dadExcluded) continue;
-      const first = p.cycle_attempts === 0;
+      if (test && rehearsed.has(`${b.id}|${p.policy_no}`)) continue;
+      const first = test || p.cycle_attempts === 0;
       const retry = !first && p.next_try_at !== null && p.cycle_attempts < MAX_TRIES;
       if (!first && !retry) continue;
       const reason = callable(p, f.contact, f.ctx, today, s, { allowPastDue: first && p.to_date < createdDay });
@@ -133,7 +139,7 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
 
   let placed = 0;
   for (const group of ordered) {
-    if (placed >= MAX_PER_TICK) { skip('paced'); continue; }
+    if (placed >= (test ? 1 : MAX_PER_TICK)) { skip('paced'); continue; }
     const mobile = group[0].f.policy.mobile;
     const nos = group.map((d) => d.f.policy.policy_no);
     const tryNo = Math.max(...group.map((d) => d.tryNo));
@@ -151,9 +157,9 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
     await db.batch([
       db.prepare(`INSERT INTO calls (id, batch_id, kind, mobile, policy_nos, sarvam_attempt_id, dialled_number, placed_at,
           slot, try_no) VALUES (?, ?, 'customer', ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(uid(), batchId, mobile, JSON.stringify(nos), attemptId, s.callTestMode ? s.testNumber : mobile, at, slot, tryNo),
-      db.prepare(`UPDATE policies SET cycle_attempts = cycle_attempts + 1, next_try_at = NULL, last_slot = ?
-          WHERE policy_no IN (SELECT value FROM json_each(?))`).bind(slot, JSON.stringify(nos)),
+        .bind(uid(), batchId, mobile, JSON.stringify(nos), attemptId, test ? s.testNumber : mobile, at, slot, tryNo),
+      ...(test ? [] : [db.prepare(`UPDATE policies SET cycle_attempts = cycle_attempts + 1, next_try_at = NULL, last_slot = ?
+          WHERE policy_no IN (SELECT value FROM json_each(?))`).bind(slot, JSON.stringify(nos))]),
       db.prepare("UPDATE batches SET state = 'calling' WHERE state = 'approved' AND id IN (SELECT value FROM json_each(?))")
         .bind(JSON.stringify([...new Set(group.map((d) => d.batch.id))])),
     ]);

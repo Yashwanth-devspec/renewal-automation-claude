@@ -7,8 +7,10 @@ import okPayload from './fixtures/sarvam-webhook.json';
 import noAnswer from './fixtures/sarvam-webhook-noanswer.json';
 import { call, fakeMobile, reset, testEnv } from './helpers';
 
-// The plan's "End-to-end acceptance" run, test mode, with Sarvam faked: every step a person would see,
+// The plan's "End-to-end acceptance" run, with Sarvam faked: every step a person would see,
 // through the same endpoints the dashboard and Dad's phone use. Real phones (steps 2, 3, 5, 6) are an operator check.
+// Real-calling settings: test mode rings the test number and deliberately changes nothing about customers
+// (dispatch.test.ts and webhook.test.ts cover that), so the effects below only happen for real calls.
 const DB = () => testEnv.DB;
 const today = istDate(new Date());
 const tomorrow = addDays(today, 1);
@@ -34,9 +36,9 @@ beforeEach(async () => {
   placed = [];
 });
 
-describe('end-to-end acceptance (test mode, Sarvam faked)', () => {
+describe('end-to-end acceptance (Sarvam faked)', () => {
   it('plan → Dad approves with one "will pay on" → calls → results → evening summary → renewed', async () => {
-    await call('/api/settings', { method: 'PUT', body: JSON.stringify({ callTestMode: true, testNumber: '9876543210',
+    await call('/api/settings', { method: 'PUT', body: JSON.stringify({ callTestMode: false, testNumber: '9876543210',
       dadPhone: '9999999999', consentRequired: true }) });
     // 1. Operator's laptop syncs; the 3 test policies appear once they agreed to calls; a batch goes to Dad.
     await json('/api/sync', { synced_at: new Date().toISOString(), policies });
@@ -54,11 +56,11 @@ describe('end-to-end acceptance (test mode, Sarvam faked)', () => {
     expect(r.status).toBe(200);
     expect(await DB().prepare('SELECT state FROM batches WHERE id = ?').bind(b.id).first('state')).toBe('approved');
 
-    // 3. Tomorrow 10:30 IST: two calls placed, both to the test number, Kannada first.
+    // 3. Tomorrow 10:30 IST: two calls placed, each to the customer's own number, Kannada first.
     await dispatchTick(testEnv, at(tomorrow, '05:00:00.000'), fakePlace);
     expect(placed.map((p) => p.variables.name).sort()).toEqual(['Anu S', 'Lakshmi P']);
     const dialled = await DB().prepare('SELECT dialled_number FROM calls').all<{ dialled_number: string }>();
-    expect(new Set(dialled.results.map((c) => c.dialled_number))).toEqual(new Set(['9876543210']));
+    expect(new Set(dialled.results.map((c) => c.dialled_number))).toEqual(new Set([fakeMobile(2), fakeMobile(3)]));
     // One answers in Telugu, one does not answer.
     await hook({ ...okPayload, final_agent_variables: { ...okPayload.final_agent_variables, language: 'te', questions: '[]' } });
     await hook(noAnswer);
@@ -76,14 +78,14 @@ describe('end-to-end acceptance (test mode, Sarvam faked)', () => {
     expect(await DB().prepare(`SELECT preferred_language FROM contacts WHERE mobile = ?`).bind(fakeMobile(2))
       .first('preferred_language')).toBe('te');
 
-    // 5. 18:30 IST: Dad's evening summary, also to the test number.
+    // 5. 18:30 IST: Dad's evening summary.
     placed = [];
     const dadPlace = async (_e: unknown, _s: unknown, req: PlaceCall) => { placed.push(req); return { attemptId: 'att_dad_1' }; };
     expect(await eveningCall(testEnv, at(tomorrow, '13:00:00.000'), dadPlace)).toBe(true);
     expect(placed).toHaveLength(1);
     const summary = String(placed[0].variables.summary ?? JSON.stringify(placed[0].variables));
     expect(summary).toContain('Lakshmi P');
-    expect(await DB().prepare("SELECT dialled_number FROM calls WHERE kind = 'dad_evening'").first('dialled_number')).toBe('9876543210');
+    expect(await DB().prepare("SELECT dialled_number FROM calls WHERE kind = 'dad_evening'").first('dialled_number')).toBe('9999999999');
 
     // 7. A later sync showing Ramesh renewed keeps his promise.
     await json('/api/sync', { synced_at: new Date().toISOString(), policies: [pol(1, 'RAMESH K', { renewed: true })] });

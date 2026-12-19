@@ -1,7 +1,7 @@
 import { checkWebhook } from './auth';
 import { policiesByNo, uid } from './db';
 import { json } from './http';
-import { applyResult, normMobile } from './rules';
+import { applyResult, isTestCall, normMobile } from './rules';
 import { parseResult } from './sarvam';
 import { addDays, istDate, slotOf } from './time';
 import type { CallRow, ContactRow, Env, Slot } from './types';
@@ -71,6 +71,9 @@ export async function sarvamWebhook(req: Request, env: Env): Promise<Response> {
     .bind(now, r.connected ? 1 : 0, r.durationSec, r.disposition, r.language, r.summary, JSON.stringify(extracted),
       transcript, 0, c.id).run();
   if (won.meta.changes !== 1) return OK();
+  // A test-mode call rang the operator's own phone: keep the result to look at, but what was said there is
+  // not the customer speaking, so nothing about them changes (no tries, retries, promises, language or opt-out).
+  if (isTestCall(c)) return OK();
 
   // Honour opt-outs even when all policies were renewed during the call.
   const optOut = r.dncRequested || r.disposition === 'do_not_call'

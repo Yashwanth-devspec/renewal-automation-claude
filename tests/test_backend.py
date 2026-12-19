@@ -250,6 +250,15 @@ class BackendRules(unittest.TestCase):
                 self.cfg(VOICE_WORKER_URL="", VOICE_TOKEN="", SARVAM_CUSTOMER_VERSION="", SARVAM_DAD_VERSION="",
                          SARVAM_CONNECTION_ID="", SARVAM_AGENT_NUMBER="")
 
+    def test_voice_refresh_forces_a_full_upload(self):
+        from unittest import mock
+        import voice
+        seen = []
+        with mock.patch.object(voice, "sync", lambda s, conn, today, force=False: seen.append(force) or {}):
+            self.dad.post("/api/voice/sync")
+            self.dad.post("/api/voice/sync?force=1")
+        self.assertEqual(seen, [False, True])
+
     def test_voice_needs_the_cloud_helper(self):
         r = self.dad.get("/api/voice/candidates")
         self.assertEqual(r.status_code, 503)
@@ -269,8 +278,10 @@ class BackendRules(unittest.TestCase):
                 r = self.dad.post("/api/voice/batches", json={"policy_nos": ["1/2"], "skip_dad": False})
                 self.assertEqual(r.json(), {"id": "b1", "state": "awaiting_dad"})
                 self.dad.post("/api/voice/policies/1%2F2/cancel-retry")
+                self.dad.post("/api/voice/batch/remove", json={"id": "b1", "policy_no": "1/2"})
             self.assertEqual(seen[0], ("https://voice.example", "POST", "/api/batches", {"policy_nos": ["1/2"], "skip_dad": False}))
             self.assertEqual(seen[1][1:3], ("POST", "/api/policies/1%2F2/cancel-retry"))
+            self.assertEqual(seen[2][1:], ("POST", "/api/batches/b1/remove", {"policy_no": "1/2"}))
 
             def refused(s, method, path, body=None):
                 raise voice.VoiceError("stale_data", 409, {"error": "stale_data"})

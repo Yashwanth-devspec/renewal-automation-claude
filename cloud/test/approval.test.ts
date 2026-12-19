@@ -110,8 +110,8 @@ describe('POST /api/batches', () => {
 describe("Dad's page", () => {
   it('lists name, premium, due date and last outcome, never a phone number', async () => {
     await seed();
-    await DB().prepare("INSERT INTO calls (id, kind, mobile, policy_nos, dialled_number, placed_at, disposition) VALUES ('c1','customer',?,'[\"P/1\"]','x',?, 'busy')")
-      .bind(fakeMobile(1), new Date(Date.now() - 86400e3).toISOString()).run();
+    await DB().prepare("INSERT INTO calls (id, kind, mobile, policy_nos, dialled_number, placed_at, disposition) VALUES ('c1','customer',?,'[\"P/1\"]',?,?, 'busy')")
+      .bind(fakeMobile(1), fakeMobile(1), new Date(Date.now() - 86400e3).toISOString()).run();
     const b = await (await create(['P/1', 'P/2'])).json<Created>();
     const r = await page(tokenOf(b));
     expect(r.status).toBe(200);

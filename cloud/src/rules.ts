@@ -1,6 +1,6 @@
 import { indianMobile } from './sarvam';
 import { addDays, daysBetween, istDate, parseCallbackAt, resolveSpokenDate, slotOf, slotStart, weekdayLabel } from './time';
-import type { CallResult, ContactRow, Disposition, PolicyRow, PromiseRow, Settings, Slot, TodoRow } from './types';
+import type { CallResult, CallRow, ContactRow, Disposition, PolicyRow, PromiseRow, Settings, Slot, TodoRow } from './types';
 
 export type Exclusion = 'renewed' | 'do_not_call' | 'wrong_number' | 'own_number' | 'invalid_mobile'
   | 'shared_mobile' | 'no_consent' | 'attempts' | 'dad_says_paid' | 'claims_paid' | 'open_promise' | 'past_due' | 'too_early';
@@ -360,3 +360,7 @@ export function totalPremium(ps: PolicyRow[]): string {
 }
 
 const holderName = (p: PolicyRow): string => p.name.toLowerCase().replace(/(^|[\s.])(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase());
+
+/** A customer call placed in test mode: it rang the test number, not the customer. */
+export const isTestCall = (c: Pick<CallRow, 'mobile' | 'dialled_number'>): boolean =>
+  normMobile(c.dialled_number ?? '') !== normMobile(c.mobile);

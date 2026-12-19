@@ -1,5 +1,5 @@
 import { callDetail, cancelBatch, cancelRetry, candidates, createBatch, currentBatch, getSettingsApi, overview, patchContact,
-  putSettingsApi, skipDad, syncPolicies, testCall, todoDone, upcoming } from './api';
+  putSettingsApi, removeFromBatch, skipDad, syncPolicies, testCall, todoDone, upcoming } from './api';
 import { eveningCall, eveningRetry } from './dadcalls';
 import { approvalPage, approvalSubmit } from './approval';
 import { everyFiveMinutes } from './dispatch';
@@ -28,6 +28,7 @@ route('POST', '/api/batches', createBatch);
 route('GET', '/api/batches/current', currentBatch);
 route('POST', '/api/batches/:id/cancel', cancelBatch);
 route('POST', '/api/batches/:id/skip-dad', skipDad);
+route('POST', '/api/batches/:id/remove', removeFromBatch);
 route('GET', '/a/:token', approvalPage, false);
 route('POST', '/a/:token', approvalSubmit, false);
 route('POST', '/sarvam/webhook', sarvamWebhook, false);

@@ -9,7 +9,9 @@ Only these fields ever leave the laptop: policy_no, mobile, name, product, premi
 sum_insured, cumulative_bonus, addon_premium, members (relations only), to_date, renewed.
 No dates of birth, no family members' names, no PDFs.
 """
+import hashlib
 import json
+import time
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
@@ -18,6 +20,8 @@ import customers
 
 TIMEOUT = 15            # seconds for one request to the cloud helper
 SYNC_GROUP = 20         # policies per sync request
+SYNC_MAX_AGE = 6 * 3600  # send unchanged data again after this long, so the cloud helper never thinks it is stale
+_LAST_PUSH: dict = {}    # cloud helper address -> (fingerprint of what was sent, when)
 LOOKBACK_DAYS = 30      # recently lapsed policies still go up, so renewals seen late are recorded
 LANGS = ("kn", "te", "hi", "en")
 MAX_BENEFIT_LINES = 3
@@ -161,17 +165,29 @@ def push_settings(s: dict) -> dict:
     return worker_call(s, "PUT", "/api/settings", settings_payload(s))
 
 
-def sync(s: dict, conn, today: date) -> dict:
-    """Push settings, then policies. Returns the cloud helper's {upserted, renewed_now}."""
+def sync(s: dict, conn, today: date, force: bool = False) -> dict:
+    """Push settings, then policies. Returns the cloud helper's {upserted, renewed_now}.
+
+    Skipped (returns unchanged: True) when exactly the same settings and policies went to the same cloud helper
+    less than SYNC_MAX_AGE ago: opening the Calls page should not upload the whole book every time.
+    force=True (the Refresh button) always sends, e.g. after the cloud helper's database was reset."""
+    policies = policies_payload(conn, today)
+    key = str(s.get("VOICE_WORKER_URL") or "").rstrip("/")
+    fingerprint = hashlib.sha256(json.dumps([settings_payload(s), policies], sort_keys=True, default=str)
+                                 .encode()).hexdigest()
+    last = _LAST_PUSH.get(key)
+    if not force and last and last[0] == fingerprint and time.monotonic() - last[1] < SYNC_MAX_AGE:
+        return {"upserted": 0, "renewed_now": 0, "unchanged": True}
+    _LAST_PUSH.pop(key, None)
     push_settings(s)
     synced_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    policies = policies_payload(conn, today)
     total = {"upserted": 0, "renewed_now": 0}
     # Small groups: each request stays well inside the time limit and the free plan's per-request database limit
     for i in range(0, max(len(policies), 1), SYNC_GROUP):
         r = worker_call(s, "POST", "/api/sync", {"synced_at": synced_at, "policies": policies[i:i + SYNC_GROUP]})
         for k in total:
             total[k] += int(r.get(k) or 0)
+    _LAST_PUSH[key] = (fingerprint, time.monotonic())
     return total
 
 

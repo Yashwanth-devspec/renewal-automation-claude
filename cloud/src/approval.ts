@@ -131,8 +131,8 @@ export async function approvalSubmit(req: Request, env: Env, params: Record<stri
   const now = nowIso();
   const finalState = excluded.length === inBatch.length ? 'done' : 'approved';
   const won = await db.prepare(`UPDATE batches SET state = ?, dad_approval = 'approved', dad_excluded = ?, decided_at = ?
-      WHERE id = ? AND state = 'awaiting_dad' AND expires_at > ?`)
-    .bind(finalState, JSON.stringify(reasons), now, b.id, now).run();
+      WHERE id = ? AND state = 'awaiting_dad' AND expires_at > ? AND policy_nos = ?`)
+    .bind(finalState, JSON.stringify(reasons), now, b.id, now, b.policy_nos).run();
   if (won.meta.changes !== 1) {
     const fresh = await findBatch(env, params.token);
     const fst = fresh ? stateOf(fresh) : 'replaced';

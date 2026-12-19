@@ -161,6 +161,8 @@ class WorkerCall(unittest.TestCase):
 
 
 class SettingsAndSync(unittest.TestCase):
+    def setUp(self):
+        voice._LAST_PUSH.clear()   # every test starts as if the app had just started
     def test_settings_payload(self):
         p = voice.settings_payload({**SETTINGS, "OPERATOR_PHONE": "+91 98765 43210"})
         self.assertEqual(p["ownNumbers"], ["9999999999", "9876543210"])
@@ -222,6 +224,74 @@ class SettingsAndSync(unittest.TestCase):
         self.assertEqual(len({b["synced_at"] for b in pushes}), 1, "one sync, one time stamp")
         self.assertEqual(sorted(x["policy_no"] for b in pushes for x in b["policies"]), [f"P/{i:03d}" for i in range(45)])
         self.assertEqual(out, {"upserted": 45, "renewed_now": 3})
+
+    def _counting_sync(self, conn, s=SETTINGS):
+        calls = []
+
+        def fake(_s, method, path, body=None):
+            calls.append((method, path))
+            return {"upserted": len((body or {}).get("policies") or []), "renewed_now": 0}
+        with mock.patch.object(voice, "worker_call", fake):
+            out = voice.sync(s, conn, TODAY)
+        return calls, out
+
+    def _book(self, n=3):
+        conn = book.connect(os.path.join(tempfile.mkdtemp(prefix="sr_voice_"), "customers.db"))
+        self.addCleanup(conn.close)
+        with conn:
+            for i in range(n):
+                book._upsert(conn, f"P/{i:03d}", {"proposer_name": "RAVI KUMAR", "to_date": "2026-12-25"},
+                             "scrape", f"90000{i:05d}", "portal")
+        return conn
+
+    def test_opening_the_page_again_skips_the_upload_when_nothing_changed(self):
+        """Opening Calls re-sent every policy each time (slow); now only when something changed."""
+        conn = self._book()
+        first, _ = self._counting_sync(conn)
+        again, out = self._counting_sync(conn)
+        self.assertEqual(len(first), 2)
+        self.assertEqual(again, [], "nothing changed: nothing sent")
+        self.assertEqual(out, {"upserted": 0, "renewed_now": 0, "unchanged": True})
+
+    def test_a_change_in_the_book_or_settings_is_sent(self):
+        conn = self._book()
+        self._counting_sync(conn)
+        with conn:
+            conn.execute("UPDATE policies SET manual_status = 'renewed' WHERE policy_no = 'P/001'")
+        calls, _ = self._counting_sync(conn)
+        self.assertIn(("POST", "/api/sync"), calls)
+        calls, _ = self._counting_sync(conn, {**SETTINGS, "CALL_TEST_MODE": False})
+        self.assertIn(("PUT", "/api/settings"), calls)
+
+    def test_unchanged_data_is_still_sent_again_after_a_few_hours(self):
+        """The cloud helper judges freshness by the last upload: keep it fresh even when nothing changes."""
+        conn = self._book()
+        self._counting_sync(conn)
+        url = SETTINGS["VOICE_WORKER_URL"].rstrip("/")
+        voice._LAST_PUSH[url] = (voice._LAST_PUSH[url][0], voice._LAST_PUSH[url][1] - voice.SYNC_MAX_AGE - 1)
+        calls, _ = self._counting_sync(conn)
+        self.assertIn(("POST", "/api/sync"), calls)
+
+    def test_refresh_sends_everything_even_when_unchanged(self):
+        """If the cloud helper lost its copy (database reset), pressing Refresh must restore it."""
+        conn = self._book()
+        self._counting_sync(conn)
+        calls = []
+        with mock.patch.object(voice, "worker_call", lambda s, m, path, body=None: calls.append(path) or {}):
+            voice.sync(SETTINGS, conn, TODAY, force=True)
+        self.assertEqual(calls, ["/api/settings", "/api/sync"])
+
+    def test_a_failed_upload_is_tried_again_next_time(self):
+        conn = self._book()
+
+        def down(*a, **k):
+            raise voice.VoiceError("Can't reach the voice service")
+        with mock.patch.object(voice, "worker_call", down):
+            with self.assertRaises(voice.VoiceError):
+                voice.sync(SETTINGS, conn, TODAY)
+        calls, _ = self._counting_sync(conn)
+        self.assertIn(("POST", "/api/sync"), calls)
+
 
 if __name__ == "__main__":
     unittest.main()

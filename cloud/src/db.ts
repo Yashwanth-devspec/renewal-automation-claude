@@ -79,6 +79,7 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
               WHERE o.key = replace(j.value, ' ', '') AND json_extract(c.extracted, '$.confident') = 1)
         ELSE c.disposition END AS disposition, c.placed_at, c.result_at
       FROM calls c, json_each(c.policy_nos) j WHERE c.kind = 'customer'
+      AND c.dialled_number = c.mobile -- test-mode calls rang the test number: not the customer's answer
       AND j.value IN (SELECT value FROM json_each(?)) ORDER BY c.placed_at DESC`)
     .bind(nos).all<{ policy_no: string; disposition: Disposition | null; placed_at: string; result_at: string | null }>()).results;
   const promises = (await db.prepare(`SELECT policy_no, promised_date FROM promises WHERE state = 'open'

@@ -16,7 +16,8 @@ type Candidate = {
 }
 type Excluded = { policy_no: string, name: string, mobile: string, reason: string, to_date?: string, premium?: string }
 type BatchPolicy = { policy_no: string, name: string, premium: string, to_date: string, renewed: number,
-  cycle_attempts: number, next_try_at: string | null, dad_excluded: string | null, last_outcome: Outcome }
+  cycle_attempts: number, next_try_at: string | null, dad_excluded: string | null, last_outcome: Outcome,
+  test_outcome?: string | null }
 type Batch = { id: string, state: string, dad_approval: string, created_at: string, expires_at: string | null,
   approval_url: string | null, fyi_text: string | null }
 type Payment = { policy_no: string, name: string, mobile: string, premium: string, to_date: string,
@@ -24,7 +25,7 @@ type Payment = { policy_no: string, name: string, mobile: string, premium: strin
 type Todo = { id: string, kind: string, mobile: string | null, name: string, detail: string, created_at: string }
 type RecentCall = { id: string, kind: string, name: string, placed_at: string, connected: number | null,
   duration_sec: number | null, disposition: string | null, summary: string | null, language: string | null,
-  needs_review: number, try_no: number | null }
+  needs_review: number, try_no: number | null, test?: boolean }
 type Overview = { payments_due: Payment[], call_back: Todo[], todos: Todo[], recent_calls: RecentCall[],
   month_spend_inr: number, budget_inr: number, test_mode: boolean, last_sync_at: string | null }
 type Upcoming = { policy_no: string, name: string, try_no: number, next_try_at: string, slot: string }
@@ -63,6 +64,7 @@ const BATCH_STATE: Record<string, [string, string]> = {
   calling: ['Calling', 'badge-blue'], done: ['Done', 'badge-green'], cancelled: ['Cancelled', 'badge-grey'],
   expired: ['Link expired', 'badge-red'], stale: ['Stale — scrape again', 'badge-red'],
 }
+const OPEN_BATCH = ['awaiting_dad', 'approved', 'calling']
 const TODO_KIND: Record<string, string> = { send_notice: 'Send notice', verify_number: 'Check number', review_result: 'Review' }
 
 const rupees = (v: string | number) => {
@@ -73,6 +75,8 @@ const day = (ymd: string | null) => ymd ? new Date(`${ymd}T00:00:00`).toLocaleDa
 const when = (iso: string | null) => iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '—'
 const todayYmd = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 const daysLeft = (ymd: string) => Math.round((new Date(`${ymd}T00:00:00`).getTime() - new Date(`${todayYmd()}T00:00:00`).getTime()) / 86400000)
+const ago = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 10 ? 'just now' : s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago` }
+const testOutcome = (d: string) => d === 'test_waiting' ? 'ringing / waiting for result' : d === 'test_done' ? 'done' : OUTCOME[d] ?? d
 const outcome = (o: Outcome) => (o?.disposition ? `${OUTCOME[o.disposition] ?? o.disposition} (${day(o.at.slice(0, 10))})` : '')
 
 function Section({ id, icon, title, sub, children, right }: { id?: string, icon: React.ReactNode, title: string, sub?: string, children: React.ReactNode, right?: React.ReactNode }) {
@@ -94,6 +98,9 @@ export default function CallsPage() {
   const { status } = useBackend()
   const [notSetUp, setNotSetUp] = useState('')
   const [loading, setLoading] = useState(true)
+  const [syncing, setSyncing] = useState(false)          // portal data going up in the background; lists stay usable
+  const [updatedAt, setUpdatedAt] = useState(0)
+  const [, setTick] = useState(0)                         // re-render "updated N s ago"
   const [message, setMessage] = useState<{ ok: boolean, text: string } | null>(null)
   const [cands, setCands] = useState<Candidate[]>([])
   const [excluded, setExcluded] = useState<Excluded[]>([])
@@ -118,6 +125,7 @@ export default function CallsPage() {
     if (b.ok) setBatch(b.data)
     if (o.ok) setOv(o.data)
     if (u.ok) setUpcoming(u.data.upcoming || [])
+    if (b.ok || o.ok) setUpdatedAt(Date.now())
     return o
   }, [])
 
@@ -135,34 +143,59 @@ export default function CallsPage() {
     return c
   }, [])
 
-  // On open: push fresh policies, then load everything
+  const reloadAll = useCallback(() => Promise.all([loadCandidates(), refresh()]), [loadCandidates, refresh])
+
+  // Send the latest portal data up. Quick when nothing changed (the laptop skips the upload); the lists reload after.
+  const syncNow = useCallback(async (force = false) => {
+    setSyncing(true)
+    const s = await voice<{ unchanged?: boolean }>(force ? '/sync?force=1' : '/sync', 'POST')
+    setSyncing(false)
+    if (!s.ok) {
+      if (s.status === 503) setNotSetUp(s.error)
+      else say(false, `Couldn't send the latest policies: ${s.error}`)
+      return
+    }
+    if (!s.data?.unchanged) await reloadAll()
+  }, [reloadAll])
+
+  // On open: show what the cloud helper has straight away, then bring it up to date in the background
   const openPage = useCallback(async () => {
     setLoading(true)
-    const s = await voice('/sync', 'POST')
-    if (!s.ok && s.status === 503) {
-      setNotSetUp(s.error)
+    const [c] = await reloadAll()
+    if (!c.ok && c.status === 503) {
+      setNotSetUp(c.error)
       setLoading(false)
       return
     }
     setNotSetUp('')
-    if (!s.ok) say(false, `Couldn't send the latest policies: ${s.error}`)
-    await Promise.all([loadCandidates(), refresh()])
     setLoading(false)
-  }, [loadCandidates, refresh])
+    syncNow()
+  }, [reloadAll, syncNow])
 
   useEffect(() => { openPage() }, [openPage])
+
+  // Live updates: every 10 s while a batch is open or calling, else every 30 s; paused while the window is hidden,
+  // and caught up the moment it comes back.
+  const active = OPEN_BATCH.includes(batch.batch?.state ?? '')
   useEffect(() => {
-    if (notSetUp) return
-    const t = setInterval(refresh, 30000)
+    if (notSetUp || loading) return
+    const every = active ? 10000 : 30000
+    const t = setInterval(() => { if (!document.hidden) reloadAll() }, every)
+    const back = () => { if (!document.hidden) reloadAll() }
+    document.addEventListener('visibilitychange', back)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', back) }
+  }, [notSetUp, loading, active, reloadAll])
+  useEffect(() => {
+    const t = setInterval(() => setTick(n => n + 1), 5000)
     return () => clearInterval(t)
-  }, [notSetUp, refresh])
+  }, [])
 
   const linked = status?.connections?.operator_whatsapp?.state === 'linked'
 
   const patchContact = async (mobile: string, body: Record<string, unknown>, who = '') => {
     setShowExcluded(v => v ?? true)   // you are working in the list: keep it open
     const r = await voice(`/contacts/${encodeURIComponent(mobile)}`, 'PATCH', body)
-    if (!r.ok) { say(false, r.error); return }
+    if (!r.ok) { say(false, r.status === 404 ? 'The voice service does not have this customer yet — press Refresh, then try again.' : r.error); return }
     const c = await loadCandidates()
     if (!who || !c.ok) return
     // Say where the customer went, so a row never just disappears
@@ -185,7 +218,7 @@ export default function CallsPage() {
     }
     await loadCandidates()
     setBusy(false)
-    say(!failed, failed ? `${failed} could not be saved — try again.` : `Saved — ${mobiles.length} marked as agreed. They are now in Plan calls.`)
+    say(!failed, failed ? `${failed} could not be saved — press Refresh, then try again.` : `Saved — ${mobiles.length} marked as agreed. They are now in Plan calls.`)
   }
 
   const sendDad = async () => {
@@ -196,6 +229,12 @@ export default function CallsPage() {
   const createBatch = async (skipDad: boolean) => {
     const policy_nos = cands.filter(c => ticked.has(c.policy_no)).map(c => c.policy_no)
     if (!policy_nos.length) { say(false, 'Tick at least one customer.'); return }
+    const n = policy_nos.length
+    const who = `${n} customer${n === 1 ? '' : 's'}`
+    if (ov?.test_mode) {
+      if (!status?.test_number) { say(false, 'Test mode is on but no test number is set — add it in Settings → Test number first.'); return }
+      if (!window.confirm(`TEST MODE: the calls for these ${who} will ring YOUR test number (${status.test_number}), one at a time, in calling hours (10 am – 7 pm).\n\nNo customer is called and nothing about them changes — no tries used.\n\nTip: test with 1 or 2 customers.`)) return
+    } else if (skipDad && !window.confirm(`This calls ${who} for real, in calling hours, without asking Dad.\n\nContinue?`)) return
     setBusy(true)
     const r = await voice<{ rejected: { policy_no: string, reason: string }[] }>('/batches', 'POST', { policy_nos, skip_dad: skipDad })
     if (!r.ok) {
@@ -205,7 +244,7 @@ export default function CallsPage() {
       say(true, (skipDad ? 'Approved — calls start in calling hours. Sending Dad the FYI…' : 'Batch created — sending Dad the link…') + rejected)
       await sendDad()
     }
-    await Promise.all([loadCandidates(), refresh()])
+    await reloadAll()
     setBusy(false)
   }
 
@@ -214,6 +253,23 @@ export default function CallsPage() {
     if (!r.ok) say(false, r.error)
     await refresh()
     return r
+  }
+
+  const stopBatch = async (b: Batch, n: number) => {
+    const text = b.state === 'awaiting_dad'
+      ? 'Cancel this list? Dad\'s link stops working and nobody on it is called.'
+      : `Stop this batch? Nobody on it is called from now on (${n} customer${n === 1 ? '' : 's'}). A call already ringing finishes.`
+    if (!window.confirm(text)) return
+    const r = await act('/batch/cancel', 'POST', { id: b.id })
+    if (r.ok) { say(true, 'Stopped — nobody on that list will be called. They are back in Plan calls if they are still due.'); await loadCandidates() }
+  }
+
+  const removeOne = async (b: Batch, p: BatchPolicy, last: boolean) => {
+    if (!window.confirm(last
+      ? `Remove ${p.name}? They are the last one, so the whole batch is cancelled.`
+      : `Remove ${p.name} from this batch? They will not be called.`)) return
+    const r = await act('/batch/remove', 'POST', { id: b.id, policy_no: p.policy_no })
+    if (r.ok) { say(true, `Removed — ${p.name} will not be called from this batch.`); await loadCandidates() }
   }
 
   const toggleCall = async (id: string) => {
@@ -250,7 +306,7 @@ export default function CallsPage() {
     <motion.div className="stack calls-page" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ gap: '1.25rem' }}>
       {/* 1. Status strip */}
       {ov?.test_mode && (status?.test_number ? (
-        <div className="banner banner-warn"><FlaskConical size={16} /> Call test mode is on — every call, customers and Dad, rings only your test number ({status.test_number}).</div>
+        <div className="banner banner-warn"><FlaskConical size={16} /> Call test mode is on — every call, customers and Dad, rings only your test number ({status.test_number}), one at a time. Customers' records are not changed. Switching test mode off stops any list planned during the test.</div>
       ) : (
         <div className="banner banner-err"><FlaskConical size={16} /> Call test mode is on but no test number is set — no call can be placed. Add it in Settings → Test number.</div>
       ))}
@@ -277,7 +333,10 @@ export default function CallsPage() {
           ? <span className="badge badge-green">linked</span>
           : <button className="outline-btn btn-sm" onClick={() => setScreen(true)}>Link my WhatsApp</button>}</span>
         <span style={{ flex: 1 }} />
-        <button className="outline-btn btn-sm" onClick={openPage}><RefreshCw size={14} /> Refresh</button>
+        <span className="desc live-note" aria-live="polite">{syncing ? <><span className="spinner spinner-sm" /> Sending latest portal data…</>
+          : updatedAt ? `Updated ${ago(Date.now() - updatedAt)} · live${active ? ' (every 10 s)' : ''}` : ''}</span>
+        <button className="outline-btn btn-sm" disabled={syncing} onClick={() => syncNow(true)}>
+          <RefreshCw size={14} className={syncing ? 'spin' : undefined} /> Refresh</button>
       </div>
       {message && (
         <div className={`banner ${message.ok ? 'banner-ok' : 'banner-err'}`}>
@@ -406,14 +465,14 @@ export default function CallsPage() {
                 <button className="outline-btn btn-sm" onClick={sendDad}><Send size={14} /> Send again on WhatsApp</button>
                 <button className="outline-btn btn-sm" onClick={async () => { const r = await act('/batch/skip-dad', 'POST', { id: b.id }); if (r.ok) await sendDad() }}>
                   Approve without Dad</button>
-                <button className="outline-btn btn-sm btn-stop" onClick={() => act('/batch/cancel', 'POST', { id: b.id })}>Cancel</button>
+                <button className="outline-btn btn-sm btn-stop" onClick={() => stopBatch(b, batch.policies.length)}>Cancel this list</button>
               </div>
             )}
             {['approved', 'calling'].includes(b.state) && (
-              <button className="outline-btn btn-sm btn-stop" style={{ marginBottom: 10 }} onClick={() => act('/batch/cancel', 'POST', { id: b.id })}>Stop this batch</button>
+              <button className="outline-btn btn-sm btn-stop" style={{ marginBottom: 10 }} onClick={() => stopBatch(b, batch.policies.length)}>Stop all calls in this batch</button>
             )}
             <table>
-              <thead><tr><th>Customer</th><th>Due</th><th>Tries</th><th>Result</th></tr></thead>
+              <thead><tr><th>Customer</th><th>Due</th><th>Tries</th><th>Result</th>{OPEN_BATCH.includes(b.state) && <th className="col-act" />}</tr></thead>
               <tbody>
                 {batch.policies.map(p => (
                   <tr key={p.policy_no}>
@@ -422,7 +481,13 @@ export default function CallsPage() {
                     <td>{p.cycle_attempts}/3{p.next_try_at && <span className="desc"> · next {when(p.next_try_at)}</span>}</td>
                     <td>{p.renewed ? <span className="badge badge-green">Renewed</span>
                       : p.dad_excluded !== null ? <span className="badge badge-grey">Dad: skip{p.dad_excluded ? ` (${p.dad_excluded})` : ''}</span>
+                      : p.test_outcome ? <span className="badge badge-amber">Test call: {testOutcome(p.test_outcome)}</span>
                       : outcome(p.last_outcome) || <span className="desc">Not called yet</span>}</td>
+                    {OPEN_BATCH.includes(b.state) && (
+                      <td className="col-act">{!p.renewed && p.dad_excluded === null && !p.test_outcome && (
+                        <button className="outline-btn btn-sm" title="Take this customer out: they will not be called"
+                          onClick={() => removeOne(b, p, batch.policies.length === 1)}>Remove</button>)}</td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -518,7 +583,9 @@ export default function CallsPage() {
                 const rows = [
                   <tr key={c.id} style={{ cursor: 'pointer' }} onClick={() => toggleCall(c.id)}>
                     <td>{openCall === c.id ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</td>
-                    <td>{c.kind === 'customer' ? c.name || 'Customer' : 'Dad (evening summary)'}{c.try_no && c.kind === 'customer' ? <span className="desc"> · try {c.try_no}</span> : null}</td>
+                    <td>{c.kind === 'customer' ? c.name || 'Customer' : 'Dad (evening summary)'}
+                      {c.test ? <span className="badge badge-amber" style={{ marginLeft: 6 }} title="Rang your test number, not the customer">Test</span>
+                        : c.try_no && c.kind === 'customer' ? <span className="desc"> · try {c.try_no}</span> : null}</td>
                     <td className="nowrap">{when(c.placed_at)}</td>
                     <td>{c.language ? LANGS[c.language] ?? c.language : ''}</td>
                     <td>{c.disposition ? OUTCOME[c.disposition] ?? c.disposition : c.connected === null ? <span className="desc">waiting…</span> : c.connected ? 'Answered' : 'Not answered'}
