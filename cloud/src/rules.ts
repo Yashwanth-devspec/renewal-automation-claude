@@ -227,3 +227,47 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
   if (e.contact.do_not_call || e.contact.wrong_number) e.nextTry = null;
   return e;
 }
+
+// ---------------------------------------------------------------- what the agent may say when asked
+
+/** Whole rupees with Indian digit grouping: 500000 → '₹5,00,000'. Non-numbers → ''. */
+export function inr(v: string | number): string {
+  const n = typeof v === 'number' ? v : Number(String(v).replace(/[,₹\s]/g, ''));
+  if (String(v).trim() === '' || !Number.isFinite(n)) return '';
+  const digits = String(Math.round(Math.abs(n)));
+  const last3 = digits.slice(-3);
+  const rest = digits.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',');
+  return `${n < 0 ? '-' : ''}₹${rest ? `${rest},` : ''}${last3}`;
+}
+
+const RELATION: Record<string, string> = {
+  SPOUSE: 'spouse', WIFE: 'wife', HUSBAND: 'husband', SON: 'son', DAUGHTER: 'daughter', FATHER: 'father',
+  MOTHER: 'mother', 'FATHER IN LAW': 'father-in-law', 'MOTHER IN LAW': 'mother-in-law', BROTHER: 'brother', SISTER: 'sister',
+};
+const joinAnd = (xs: string[]): string => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+const amount = (v: string): number => Number(String(v).replace(/[,₹\s]/g, '')) || 0;
+
+/** One or two sentences of policy facts, spoken only when the customer asks. */
+export function policyFacts(p: PolicyRow): string {
+  const product = p.product ? p.product.toLowerCase().replace(/(^|\s)(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase()) : 'Your policy';
+  let rels: string[] = [];
+  try { rels = (JSON.parse(p.members) as unknown[]).map((r) => String(r).toUpperCase().replace(/_/g, ' ')); } catch { /* none */ }
+  const self = rels.includes('SELF');
+  const counts = new Map<string, number>();
+  for (const r of rels.filter((x) => x !== 'SELF')) counts.set(r, (counts.get(r) ?? 0) + 1);
+  const others = [...counts].map(([r, n]) => {
+    const word = RELATION[r] ?? r.toLowerCase();
+    return n > 1 ? `${n} ${word}s` : word;
+  });
+  if (others.length) others[0] = `your ${others[0]}`;
+  const who = [...(self ? ['you'] : []), ...others];
+  const parts: string[] = [];
+  if (who.length) parts.push(`covers ${joinAnd(who)}`);
+  const si = amount(p.sum_insured);
+  const bonus = amount(p.cumulative_bonus);
+  if (si) parts.push(bonus ? `sum insured ${inr(si)} + no-claim bonus ${inr(bonus)} = total cover ${inr(si + bonus)}`
+    : `sum insured ${inr(si)}`);
+  let text = parts.length ? `${product}: ${parts.join('; ')}.` : `${product}.`;
+  if (amount(p.addon_premium) > 0) text += ' Includes add-on cover.';
+  return text;
+}

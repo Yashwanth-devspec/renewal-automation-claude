@@ -1,6 +1,7 @@
 import { cancelBatch, candidates, createBatch, currentBatch, getSettingsApi, patchContact, putSettingsApi, skipDad,
   syncPolicies, testCall } from './api';
 import { approvalPage, approvalSubmit } from './approval';
+import { everyFiveMinutes } from './dispatch';
 import { requireOperator } from './auth';
 import type { Env } from './types';
 
@@ -42,5 +43,10 @@ export default {
       return r.handler(req, env, params);
     }
     return new Response('Not found', { status: 404 });
+  },
+
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    const now = new Date(event.scheduledTime);
+    if (event.cron === '*/5 * * * *') ctx.waitUntil(everyFiveMinutes(env, now));
   },
 } satisfies ExportedHandler<Env>;

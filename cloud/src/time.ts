@@ -91,3 +91,10 @@ export function resolveSpokenDate(text: string, callDay: string): string | null 
   }
   return null;
 }
+
+const MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** '2026-12-25' → '25 Dec' (or '25 Dec 2026'). */
+export function dayLabel(ymd: string, withYear = false): string {
+  const label = `${Number(ymd.slice(8, 10))} ${MONTH_ABBR[Number(ymd.slice(5, 7)) - 1] ?? ''}`;
+  return withYear ? `${label} ${ymd.slice(0, 4)}` : label;
+}
