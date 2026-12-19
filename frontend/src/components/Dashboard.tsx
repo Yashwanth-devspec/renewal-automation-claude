@@ -104,7 +104,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
       .then(r => r.json())
       .then(d => setMonths(d.months || []))
       .catch(() => {})
-  }, [lastEvent?.id])
+  }, [lastEvent?.id, status?.sync?.last])   // after a run, and after the other computer's changes arrive
 
   const handleRun = (mode: Mode) => {
     setActionError('')

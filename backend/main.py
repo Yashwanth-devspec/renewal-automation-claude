@@ -1486,6 +1486,8 @@ def set_policy_manual_status(policy_no: str, req: ManualStatusRequest, ws: Works
         conn.close()
     if LAPTOP_MODE and not (ws.running or ws.checking):
         threading.Thread(target=run_sync, args=(ws,), daemon=True).start()
+    # Tell voice calling now, so a customer marked as paid gets no retry call before the next scrape
+    threading.Thread(target=voice_sync_quietly, args=(ws, "after the manual mark"), daemon=True).start()
     return {"status": "ok", "policy_no": pno, "manual_status": req.manual_status or "pending"}
 
 

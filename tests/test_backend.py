@@ -281,6 +281,43 @@ class BackendRules(unittest.TestCase):
         finally:
             self.cfg(VOICE_WORKER_URL="", VOICE_TOKEN="")
 
+    def test_marking_renewed_by_hand_tells_the_voice_helper(self):
+        """A customer Dad marks as paid must not get an automatic retry call before the next scrape."""
+        from unittest import mock
+        import threading
+        import voice
+        ws = main.get_workspace("dad")
+        conn = main.customers.connect(ws.book_db)
+        with conn:
+            main.customers._upsert(conn, "3333000000000001", {"proposer_name": "ASHA", "to_date": "2099-02-01"},
+                                   "scrape", "9000000021", "portal")
+        conn.close()
+
+        def tidy():
+            c = main.customers.connect(ws.book_db)
+            with c:
+                c.execute("DELETE FROM policies WHERE policy_no='3333000000000001'")
+            c.close()
+        self.addCleanup(tidy)
+        synced = threading.Event()
+        sent = []
+
+        def fake_sync(s, c, today):
+            sent.append({r["policy_no"]: voice.is_renewed(r) for r in c.execute("SELECT * FROM policies")})
+            synced.set()
+            return {"upserted": 1, "renewed_now": 1}
+        url = "/api/renewals/policy/3333000000000001/status"
+        with mock.patch.object(voice, "sync", fake_sync):
+            self.assertEqual(self.dad.patch(url, json={"manual_status": "renewed"}).status_code, 200)
+            self.assertFalse(synced.wait(1), "voice calling is not set up: nothing to tell")
+            self.assertEqual(self.cfg(VOICE_WORKER_URL="https://voice.example", VOICE_TOKEN="t")["status"], "ok")
+            try:
+                self.assertEqual(self.dad.patch(url, json={"manual_status": "renewed"}).status_code, 200)
+                self.assertTrue(synced.wait(5), "the voice helper should hear about it straight away")
+            finally:
+                self.cfg(VOICE_WORKER_URL="", VOICE_TOKEN="")
+        self.assertTrue(sent[-1]["3333000000000001"])
+
     def test_dad_link_goes_from_the_operator_whatsapp(self):
         from unittest import mock
         import voice
