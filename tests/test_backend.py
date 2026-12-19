@@ -195,6 +195,38 @@ class BackendRules(unittest.TestCase):
         self.assertEqual(self.cfg(ADVISOR_PHONE="919876543210")["status"], "ok")
         self.assertEqual(self.dad.get("/api/config").json()["ADVISOR_PHONE"], "9876543210")
 
+    # ── voice calling ──
+    def test_voice_needs_the_cloud_helper(self):
+        r = self.dad.get("/api/voice/candidates")
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(r.json(), {"error": "Voice calling is not set up"})
+
+    def test_voice_relays_to_the_cloud_helper(self):
+        from unittest import mock
+        import voice
+        self.assertEqual(self.cfg(VOICE_WORKER_URL="https://voice.example", VOICE_TOKEN="t")["status"], "ok")
+        try:
+            seen = []
+
+            def ok(s, method, path, body=None):
+                seen.append((s["VOICE_WORKER_URL"], method, path, body))
+                return {"id": "b1", "state": "awaiting_dad"}
+            with mock.patch.object(voice, "worker_call", ok):
+                r = self.dad.post("/api/voice/batches", json={"policy_nos": ["1/2"], "skip_dad": False})
+                self.assertEqual(r.json(), {"id": "b1", "state": "awaiting_dad"})
+                self.dad.post("/api/voice/policies/1%2F2/cancel-retry")
+            self.assertEqual(seen[0], ("https://voice.example", "POST", "/api/batches", {"policy_nos": ["1/2"], "skip_dad": False}))
+            self.assertEqual(seen[1][1:3], ("POST", "/api/policies/1%2F2/cancel-retry"))
+
+            def refused(s, method, path, body=None):
+                raise voice.VoiceError("stale_data", 409, {"error": "stale_data"})
+            with mock.patch.object(voice, "worker_call", refused):
+                r = self.dad.post("/api/voice/batches", json={"policy_nos": ["1"], "skip_dad": True})
+            self.assertEqual((r.status_code, r.json()), (409, {"error": "stale_data"}))
+            self.assertEqual(self.uncle.get("/api/voice/candidates").status_code, 503, "the other advisor is not set up")
+        finally:
+            self.cfg(VOICE_WORKER_URL="", VOICE_TOKEN="")
+
     def test_bad_advisor_phone_creates_nothing(self):
         r = self.admin.post("/api/admin/advisors", json={"id": "x1", "name": "X", "password": "xxxxxxxx1", "phone": "123"})
         self.assertEqual(r.status_code, 400)

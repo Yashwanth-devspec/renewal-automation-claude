@@ -46,6 +46,7 @@ import backup                      # noqa: E402  encrypted backups of DATA_DIR
 import customers                   # noqa: E402  the customer book (policies, renewals, mobiles)
 import birthday_card               # noqa: E402  birthday wishes: card designs and captions
 import sync                        # noqa: E402  one customer register on every computer (Google Drive)
+import voice                       # noqa: E402  voice calling: the cloud helper's laptop side
 import updater                     # noqa: E402  automatic updates of the desktop install
 from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
 from bundle_utils import generate_print_bundle, get_bundle_filename
@@ -1780,6 +1781,19 @@ class ConfigUpdate(BaseModel):
     WHATSAPP_MESSAGE: str = ""
     REMINDER_MESSAGE: str = ""
     BIRTHDAY_SENDER: Optional[bool] = None      # left out by an older screen: keep what's saved
+    # voice calling — left out by an older screen: keep what's saved
+    VOICE_WORKER_URL: Optional[str] = None
+    VOICE_TOKEN: Optional[str] = None
+    CALL_TEST_MODE: Optional[bool] = None
+    CONSENT_REQUIRED: Optional[bool] = None
+    DAD_PHONE: Optional[str] = None
+    DAD_LANG: Optional[str] = None
+    OPERATOR_PHONE: Optional[str] = None
+    NO_SUNDAY_CALLS: Optional[bool] = None
+    CALL_BUDGET_INR: Optional[int] = None
+    CALL_BENEFIT_LINES: Optional[str] = None
+    SARVAM_CUSTOMER_AGENT: Optional[str] = None
+    SARVAM_DAD_AGENT: Optional[str] = None
 
 @app.post("/api/config")
 def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
@@ -1788,8 +1802,14 @@ def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
     try:
         values["TEST_NUMBER"] = ten_digits(values["TEST_NUMBER"], "Test number")
         values["ADVISOR_PHONE"] = ten_digits(values["ADVISOR_PHONE"], "Phone number")
+        for key, label in (("DAD_PHONE", "Dad's phone for calls"), ("OPERATOR_PHONE", "Your own phone")):
+            if key in values:
+                values[key] = ten_digits(values[key], label)
     except HTTPException as e:
         return {"status": "error", "errors": [e.detail]}
+    voice_problems = voice_settings_problems(values)
+    if voice_problems:
+        return {"status": "error", "errors": voice_problems}
     problems = [p for p in (
         template_problem(values.get("WHATSAPP_MESSAGE", settings(ws)["WHATSAPP_MESSAGE"]), "Renewal notice", CAPTION_LIMIT),
         template_problem(values.get("REMINDER_MESSAGE", settings(ws)["REMINDER_MESSAGE"]), "Reminder"),
@@ -1803,6 +1823,21 @@ def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
         return {"status": "ok", "errors": []}
     except Exception as e:
         return {"status": "error", "errors": [str(e)]}
+
+
+def voice_settings_problems(values: dict) -> list:
+    problems = []
+    url = str(values.get("VOICE_WORKER_URL") or "").strip()
+    if url and not re.match(r"^https://[^\s/]+(/\S*)?$|^http://(localhost|127\.0\.0\.1)(:\d+)?(/\S*)?$", url):
+        problems.append("Voice service address must start with https://")
+    if values.get("DAD_LANG") not in (None, *voice.LANGS):
+        problems.append("Dad's language must be one of: " + ", ".join(voice.LANGS))
+    if values.get("CALL_BUDGET_INR") is not None and values["CALL_BUDGET_INR"] < 0:
+        problems.append("The monthly call budget can't be negative")
+    lines = [ln for ln in str(values.get("CALL_BENEFIT_LINES") or "").splitlines() if ln.strip()]
+    if len(lines) > voice.MAX_BENEFIT_LINES:
+        problems.append(f"At most {voice.MAX_BENEFIT_LINES} benefit lines")
+    return problems
 
 
 # ── Runs ─────────────────────────────────────────────────────────────────────
@@ -1869,6 +1904,8 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
         p1_ok = run_script(ws, PHASE1_SCRIPT, env)
         if req.mode == "book":
             book = save_to_book(ws, ws.book_csv)
+            if p1_ok and not ws.stop_requested:
+                voice_sync_quietly(ws, "after the book update")
             if ws.stop_requested:
                 log_append(ws, "🛑 Stopped — customers read so far are saved in the book.", "err")
                 finish(ws, "stopped", f"Stopped — {book['read']} customer(s) read so far are saved in the book.")
@@ -1884,6 +1921,8 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
                 finish(ws, "failed", msg)
             return
         save_to_book(ws, ws.csv)       # every notice / reminder / grace scrape feeds the book too
+        if p1_ok and not ws.stop_requested:
+            voice_sync_quietly(ws, "after the scrape")
         if ws.stop_requested:
             log_append(ws, "🛑 Scrape stopped by user.", "err")
             finish(ws, "stopped", "Scrape stopped — customers scraped so far are kept.")
@@ -1920,6 +1959,119 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
 # ── Customer book ────────────────────────────────────────────────────────────
 def book_conn(ws: Workspace):
     return customers.connect(ws.book_db)
+
+
+# ── Voice calling: the dashboard's Calls tab talks to the cloud helper through here ──
+def voice_sync_quietly(ws: Workspace, why: str):
+    """Send fresh policies to the cloud helper after a scrape. Never fails the run."""
+    s = settings(ws)
+    if not str(s.get("VOICE_WORKER_URL") or "").strip():
+        return
+    try:
+        conn = book_conn(ws)
+        try:
+            r = voice.sync(s, conn, datetime.now().date())
+        finally:
+            conn.close()
+        log_append(ws, f"📞 Voice calling updated: {r.get('upserted', 0)} policy(ies) sent"
+                       + (f", {r['renewed_now']} newly renewed" if r.get("renewed_now") else ""), "ok")
+    except Exception as e:
+        log_append(ws, f"⚠  Voice calling not updated {why}: {e}", "warn")
+
+
+def voice_relay(ws: Workspace, method: str, path: str, body: dict = None):
+    try:
+        return voice.worker_call(settings(ws), method, path, body)
+    except voice.VoiceError as e:
+        return JSONResponse(status_code=e.status, content=e.payload or {"error": str(e)})
+
+
+def _q(value: str) -> str:
+    from urllib.parse import quote
+    return quote(str(value), safe="")
+
+
+class VoiceBatchRequest(BaseModel):
+    policy_nos: List[str]
+    skip_dad: bool = False
+
+
+class VoiceBatchAction(BaseModel):
+    id: str = ""
+
+
+@app.post("/api/voice/sync")
+def voice_sync(ws: Workspace = Depends(workspace_for)):
+    try:
+        conn = book_conn(ws)
+        try:
+            return voice.sync(settings(ws), conn, datetime.now().date())
+        finally:
+            conn.close()
+    except voice.VoiceError as e:
+        return JSONResponse(status_code=e.status, content=e.payload or {"error": str(e)})
+
+
+@app.get("/api/voice/candidates")
+def voice_candidates(ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", "/api/candidates")
+
+
+@app.post("/api/voice/batches")
+def voice_create_batch(req: VoiceBatchRequest, ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "POST", "/api/batches", {"policy_nos": req.policy_nos, "skip_dad": req.skip_dad})
+
+
+@app.get("/api/voice/batch")
+def voice_current_batch(ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", "/api/batches/current")
+
+
+def _batch_id(ws: Workspace, req: VoiceBatchAction):
+    if req.id:
+        return req.id
+    cur = voice_relay(ws, "GET", "/api/batches/current")
+    if isinstance(cur, JSONResponse):
+        return cur
+    return ((cur or {}).get("batch") or {}).get("id") or JSONResponse(status_code=404, content={"error": "No batch"})
+
+
+@app.post("/api/voice/batch/cancel")
+def voice_cancel_batch(req: VoiceBatchAction = VoiceBatchAction(), ws: Workspace = Depends(workspace_for)):
+    bid = _batch_id(ws, req)
+    return bid if isinstance(bid, JSONResponse) else voice_relay(ws, "POST", f"/api/batches/{_q(bid)}/cancel")
+
+
+@app.post("/api/voice/batch/skip-dad")
+def voice_skip_dad(req: VoiceBatchAction = VoiceBatchAction(), ws: Workspace = Depends(workspace_for)):
+    bid = _batch_id(ws, req)
+    return bid if isinstance(bid, JSONResponse) else voice_relay(ws, "POST", f"/api/batches/{_q(bid)}/skip-dad")
+
+
+@app.get("/api/voice/overview")
+def voice_overview(ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", "/api/overview")
+
+
+@app.patch("/api/voice/contacts/{mobile}")
+def voice_patch_contact(mobile: str, body: dict, ws: Workspace = Depends(workspace_for)):
+    allowed = {"preferred_language", "call_consent", "do_not_call", "family_ok", "wrong_number"}
+    return voice_relay(ws, "PATCH", f"/api/contacts/{_q(mobile)}", {k: v for k, v in body.items() if k in allowed})
+
+
+@app.post("/api/voice/todos/{todo_id}/done")
+def voice_todo_done(todo_id: str, ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "POST", f"/api/todos/{_q(todo_id)}/done")
+
+
+@app.get("/api/voice/upcoming")
+def voice_upcoming(ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", "/api/upcoming")
+
+
+@app.post("/api/voice/policies/{policy_no:path}/cancel-retry")
+def voice_cancel_retry(policy_no: str, ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "POST", f"/api/policies/{_q(policy_no)}/cancel-retry")
 
 
 @app.get("/api/customers")
@@ -2710,6 +2862,7 @@ def fetch_schedules_endpoint(req: ScheduleFetchRequest, ws: Workspace = Depends(
         ok = run_script(ws, SCHEDULES_SCRIPT, env)
         if ok:
             run_sync(ws, "after schedule fetch")
+            voice_sync_quietly(ws, "after the Renewed fetch")
         ws._caches.clear()
         if ws.stop_requested:
             finish(ws, "stopped", "Policy Schedule fetch stopped — schedules downloaded so far are kept.")

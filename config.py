@@ -108,8 +108,30 @@ SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
 # from two computers — each computer's "already wished" list is its own.
 BIRTHDAY_SENDER = False
 
+# ─────────────────────────────────────────────
+# VOICE CALLING (the cloud helper in cloud/ places the calls)
+# ─────────────────────────────────────────────
+# VOICE_WORKER_URL / VOICE_TOKEN: the helper's address and the operator token you set with
+# `wrangler secret put OPERATOR_TOKEN`. While CALL_TEST_MODE is True every call — customers
+# and Dad — goes to TEST_NUMBER. CONSENT_REQUIRED: only customers marked "agreed to calls".
+VOICE_WORKER_URL   = ""
+VOICE_TOKEN        = ""
+CALL_TEST_MODE     = True
+CONSENT_REQUIRED   = True
+DAD_PHONE          = ""      # blank: ADVISOR_PHONE
+DAD_LANG           = "kn"    # kn / te / hi / en
+OPERATOR_PHONE     = ""      # your own number: never called as a customer
+NO_SUNDAY_CALLS    = False
+CALL_BUDGET_INR    = 3000    # per calendar month
+CALL_BENEFIT_LINES = ""      # up to 3 advisor-approved sentences, one per line
+SARVAM_CUSTOMER_AGENT = ""   # Sarvam agent (app) ids, from the Sarvam console
+SARVAM_DAD_AGENT      = ""
+
 EDITABLE_SETTINGS = ("SAFE_TEST_MODE", "TEST_NUMBER", "ADVISOR_NAME", "ADVISOR_TITLE", "ADVISOR_COMPANY",
-                     "ADVISOR_PHONE", "WHATSAPP_MESSAGE", "REMINDER_MESSAGE", "BIRTHDAY_SENDER")
+                     "ADVISOR_PHONE", "WHATSAPP_MESSAGE", "REMINDER_MESSAGE", "BIRTHDAY_SENDER",
+                     "VOICE_WORKER_URL", "VOICE_TOKEN", "CALL_TEST_MODE", "CONSENT_REQUIRED", "DAD_PHONE", "DAD_LANG",
+                     "OPERATOR_PHONE", "NO_SUNDAY_CALLS", "CALL_BUDGET_INR", "CALL_BENEFIT_LINES",
+                     "SARVAM_CUSTOMER_AGENT", "SARVAM_DAD_AGENT")
 try:
     with open(SETTINGS_PATH, encoding="utf-8") as _f:
         _saved = _json.load(_f)
