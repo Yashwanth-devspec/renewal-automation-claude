@@ -1,4 +1,4 @@
-import { testCall } from './api';
+import { candidates, getSettingsApi, patchContact, putSettingsApi, syncPolicies, testCall } from './api';
 import { requireOperator } from './auth';
 import type { Env } from './types';
 
@@ -14,6 +14,11 @@ function route(method: string, path: string, handler: Handler, operator = true):
 
 route('GET', '/health', async () => Response.json({ ok: true }), false);
 route('POST', '/api/test-call', testCall);
+route('POST', '/api/sync', syncPolicies);
+route('GET', '/api/candidates', candidates);
+route('GET', '/api/settings', getSettingsApi);
+route('PUT', '/api/settings', putSettingsApi);
+route('PATCH', '/api/contacts/:mobile', patchContact);
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
