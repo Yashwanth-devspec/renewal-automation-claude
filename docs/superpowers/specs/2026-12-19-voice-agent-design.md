@@ -129,6 +129,7 @@ holding several policies gets one call covering all of their pending policies, a
 do-not-call / wrong-number belong to the phone number, not the policy.
 
 - **contact** — `mobile` (normalised), `display_name`, `preferred_language`,
+  `language_source` (manual / learned), `language_streak` (new language, count),
   `call_consent` (unknown/yes/no), `do_not_call` (bool + reason + date), `wrong_number`
   (bool).
 
@@ -200,8 +201,18 @@ Script outline (the agent is conversational, not a script reader):
 1. **Opening (decided by the operator):** "Namaskara, I'm the assistant of Shiva sir, your
    insurance advisor. I'm calling on his behalf about your Star Health policy renewal. Is this
    a good time to speak?" — then "Am I speaking with <name>?"
-2. Language: start in `preferred_language` or English/Kannada default; switch on request.
-   Kannada/Telugu wording of the opening to be written by the advisor.
+2. **Language (operator's idea, refined):** never ask "which language?" (costs time, sounds
+   robotic). Open in the contact's saved `preferred_language`, else **Kannada**. If the customer
+   answers in another language (Telugu, Hindi, English) or asks for one, switch immediately.
+   Kannada mixed with English words is normal speech and is **not** a switch; a switch needs a
+   full sentence in the other language or an explicit request. Kannada/Telugu wording of the
+   opening to be written by the advisor. Mid-call switching is verified in Phase 2.
+   - The language the call ended in is saved on the **contact (phone number)**, so it carries to
+     later calls and next year's renewal.
+   - The saved language changes only after **2 calls in a row** in a new language (so one call
+     answered by a family member doesn't overwrite it) — or at once on an explicit request.
+   - Dashboard has a **language column** the operator or Dad can fill in before the first
+     calls; a value set by hand is never overwritten automatically.
 3. **Identity:** confirmation of the name is enough — the agent must **not** ask for date of
    birth, policy number or any other verification (operator's decision: customers won't
    remember them and it feels like a scam check). If someone else answers (builder's call):
