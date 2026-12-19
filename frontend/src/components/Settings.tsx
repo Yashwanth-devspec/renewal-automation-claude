@@ -241,6 +241,35 @@ export default function Settings() {
           The AI assistant calls customers about their renewal from the batches you and Dad approve (see the Calls tab).
           While <b>call test mode</b> is on, <b>every</b> call — customers and Dad's evening summary — goes to your test number.
         </p>
+        <h4 className="subhead">Connection</h4>
+        <p className="hint">
+          Paste these from your Cloudflare Worker and your Sarvam dashboard. The Sarvam API key itself is never typed here —
+          it is stored as a secret in Cloudflare (<code>wrangler secret put SARVAM_API_KEY</code>).
+        </p>
+        <div className="form-grid" style={{ alignItems: 'start' }}>
+          <div>
+            <label className="field-label">Cloudflare Worker URL</label>
+            <input className="input-field" value={config.VOICE_WORKER_URL} placeholder="https://starrenewals-voice.<you>.workers.dev"
+              onChange={e => set('VOICE_WORKER_URL', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Worker token (OPERATOR_TOKEN)</label>
+            <input className="input-field" type="password" autoComplete="off" value={config.VOICE_TOKEN}
+              onChange={e => set('VOICE_TOKEN', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Sarvam customer agent ID</label>
+            <input className="input-field" value={config.SARVAM_CUSTOMER_AGENT} placeholder="from Sarvam → Agents"
+              onChange={e => set('SARVAM_CUSTOMER_AGENT', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Sarvam Dad agent ID</label>
+            <input className="input-field" value={config.SARVAM_DAD_AGENT} placeholder="from Sarvam → Agents"
+              onChange={e => set('SARVAM_DAD_AGENT', e.target.value.trim())} />
+          </div>
+        </div>
+
+        <h4 className="subhead">Safety</h4>
         <div className="form-grid" style={{ alignItems: 'start' }}>
           <div>
             <label className="field-label">Call test mode</label>
@@ -248,7 +277,7 @@ export default function Settings() {
               <input type="checkbox" checked={config.CALL_TEST_MODE} onChange={e => set('CALL_TEST_MODE', e.target.checked)} />
               <span className="track" />
               <span style={{ fontWeight: 600, color: config.CALL_TEST_MODE ? '#fcd34d' : '#5ed48c' }}>
-                {config.CALL_TEST_MODE ? 'On — calls go to the test number' : 'Off — calls go to customers'}
+                {config.CALL_TEST_MODE ? 'On — test number only' : 'Off — real customers'}
               </span>
             </label>
           </div>
@@ -257,21 +286,28 @@ export default function Settings() {
             <label className="switch">
               <input type="checkbox" checked={config.CONSENT_REQUIRED} onChange={e => set('CONSENT_REQUIRED', e.target.checked)} />
               <span className="track" />
-              <span>{config.CONSENT_REQUIRED ? 'On — tick "Agreed to calls" per customer' : 'Off — anyone due can be called'}</span>
+              <span>{config.CONSENT_REQUIRED ? 'On' : 'Off — anyone due'}</span>
             </label>
           </div>
           <div>
-            <label className="field-label">Voice service address</label>
-            <input className="input-field" value={config.VOICE_WORKER_URL} placeholder="https://starrenewals-voice.<you>.workers.dev"
-              onChange={e => set('VOICE_WORKER_URL', e.target.value.trim())} />
+            <label className="field-label">No calls on Sundays</label>
+            <label className="switch">
+              <input type="checkbox" checked={config.NO_SUNDAY_CALLS} onChange={e => set('NO_SUNDAY_CALLS', e.target.checked)} />
+              <span className="track" />
+              <span>{config.NO_SUNDAY_CALLS ? 'On' : 'Off — calls every day'}</span>
+            </label>
           </div>
           <div>
-            <label className="field-label">Voice service token</label>
-            <input className="input-field" type="password" autoComplete="off" value={config.VOICE_TOKEN}
-              onChange={e => set('VOICE_TOKEN', e.target.value.trim())} />
+            <label className="field-label">Monthly call budget (₹)</label>
+            <input className="input-field" type="number" min={0} value={config.CALL_BUDGET_INR}
+              onChange={e => set('CALL_BUDGET_INR', Math.max(0, Number(e.target.value) || 0))} />
           </div>
+        </div>
+
+        <h4 className="subhead">People</h4>
+        <div className="form-grid" style={{ alignItems: 'start' }}>
           <div>
-            <label className="field-label">Dad's phone for calls (blank: your phone number above)</label>
+            <label className="field-label">Dad's phone (blank: advisor phone above)</label>
             <PhoneInput value={config.DAD_PHONE} onChange={v => set('DAD_PHONE', v)} />
           </div>
           <div>
@@ -281,33 +317,11 @@ export default function Settings() {
             </select>
           </div>
           <div>
-            <label className="field-label">Your own phone (never called as a customer)</label>
+            <label className="field-label">Your own phone (never called)</label>
             <PhoneInput value={config.OPERATOR_PHONE} onChange={v => set('OPERATOR_PHONE', v)} />
           </div>
-          <div>
-            <label className="field-label">Monthly call budget (₹)</label>
-            <input className="input-field" type="number" min={0} value={config.CALL_BUDGET_INR}
-              onChange={e => set('CALL_BUDGET_INR', Math.max(0, Number(e.target.value) || 0))} />
-          </div>
-          <div>
-            <label className="field-label">No calls on Sundays</label>
-            <label className="switch">
-              <input type="checkbox" checked={config.NO_SUNDAY_CALLS} onChange={e => set('NO_SUNDAY_CALLS', e.target.checked)} />
-              <span className="track" />
-              <span>{config.NO_SUNDAY_CALLS ? 'On — no calls on Sundays' : 'Off — calls every day, 10 am–7 pm'}</span>
-            </label>
-          </div>
-          <div>
-            <label className="field-label">Sarvam agent ids (customer / Dad)</label>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <input className="input-field" value={config.SARVAM_CUSTOMER_AGENT} placeholder="customer agent"
-                onChange={e => set('SARVAM_CUSTOMER_AGENT', e.target.value.trim())} />
-              <input className="input-field" value={config.SARVAM_DAD_AGENT} placeholder="Dad agent"
-                onChange={e => set('SARVAM_DAD_AGENT', e.target.value.trim())} />
-            </div>
-          </div>
         </div>
-        <div style={{ marginTop: '1rem' }}>
+        <div style={{ marginTop: '1.25rem' }}>
           <label className="field-label">Benefit lines Dad approved (up to 3, one per line — said only if a customer asks)</label>
           <textarea className="input-field" rows={3} value={config.CALL_BENEFIT_LINES}
             placeholder={'Cashless treatment at network hospitals\nTax benefit under section 80D'}

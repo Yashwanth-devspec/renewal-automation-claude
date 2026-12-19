@@ -54,19 +54,19 @@ const rupees = (v: string | number) => {
   return Number.isFinite(n) && String(v) !== '' ? `₹${Math.round(n).toLocaleString('en-IN')}` : String(v || '')
 }
 const day = (ymd: string | null) => ymd ? new Date(`${ymd}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—'
-const when = (iso: string | null) => iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—'
+const when = (iso: string | null) => iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '—'
 const todayYmd = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 const daysLeft = (ymd: string) => Math.round((new Date(`${ymd}T00:00:00`).getTime() - new Date(`${todayYmd()}T00:00:00`).getTime()) / 86400000)
 const outcome = (o: Outcome) => (o?.disposition ? `${OUTCOME[o.disposition] ?? o.disposition} (${day(o.at.slice(0, 10))})` : '')
 
-function Section({ icon, title, sub, children, right }: { icon: React.ReactNode, title: string, sub?: string, children: React.ReactNode, right?: React.ReactNode }) {
+function Section({ id, icon, title, sub, children, right }: { id?: string, icon: React.ReactNode, title: string, sub?: string, children: React.ReactNode, right?: React.ReactNode }) {
   return (
-    <section className="glass-card settings-section">
+    <section id={id} className="glass-card settings-section" style={{ scrollMarginTop: 16 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <h3 style={{ margin: 0 }}>{icon} {title}</h3>
         {right}
       </div>
-      {sub && <p className="sub">{sub}</p>}
+      {sub ? <p className="sub">{sub}</p> : <div style={{ height: '0.75rem' }} />}
       {children}
     </section>
   )
@@ -203,17 +203,27 @@ export default function CallsPage() {
   const bState = b ? BATCH_STATE[b.state] ?? [b.state, 'badge-grey'] : null
 
   return (
-    <motion.div className="stack" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ gap: '1.25rem' }}>
+    <motion.div className="stack calls-page" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ gap: '1.25rem' }}>
       {/* 1. Status strip */}
       {ov?.test_mode && (
         <div className="banner banner-warn"><FlaskConical size={16} /> Call test mode is on — every call, customers and Dad, goes to your test number.</div>
       )}
-      <div className="glass-card" style={{ padding: '0.9rem 1.25rem', display: 'flex', gap: '1.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+      <div className="kpis">
+        {([['plan', 'To call', cands.length, PhoneCall, '#a5b0ff'], ['payments', 'Payments due', payments.length, Wallet, '#f6c445'],
+          ['callback', 'Call back for Dad', ov?.call_back.length ?? 0, PhoneIncoming, '#ff8a8d'],
+          ['todos', 'To-dos', ov?.todos.length ?? 0, ListChecks, '#5ed48c']] as const).map(([id, label, n, Icon, color]) => (
+          <div key={id} className="glass-card kpi" onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' })}>
+            <span className="label"><Icon size={14} color={color} /> {label}</span>
+            <span className="value" style={{ color: n ? undefined : 'var(--text-muted)' }}>{n}</span>
+          </div>
+        ))}
+      </div>
+      <div className="glass-card strip">
         <span><Clock size={14} /> Last sync: <b>{when(ov?.last_sync_at ?? null)}</b></span>
         <span><Wallet size={14} /> This month: <b>{rupees(ov?.month_spend_inr ?? 0)}</b> of {rupees(ov?.budget_inr ?? 0)}</span>
         <span><Smartphone size={14} /> Your WhatsApp: {linked
           ? <span className="badge badge-green">linked</span>
-          : <button className="link-btn" onClick={() => setScreen(true)}>Link my WhatsApp</button>}</span>
+          : <button className="outline-btn btn-sm" onClick={() => setScreen(true)}>Link my WhatsApp</button>}</span>
         <span style={{ flex: 1 }} />
         <button className="outline-btn btn-sm" onClick={openPage}><RefreshCw size={14} /> Refresh</button>
       </div>
@@ -224,7 +234,7 @@ export default function CallsPage() {
       )}
 
       {/* 2. Plan calls */}
-      <Section icon={<PhoneCall size={18} color="#a5b0ff" />} title={`Plan calls (${cands.length})`}
+      <Section id="plan" icon={<PhoneCall size={18} color="#a5b0ff" />} title={`Plan calls (${cands.length})`}
         sub="Customers due in the next 10 days who can be called. Untick anyone you don't want called, then send the list to Dad.">
         {cands.length ? (
           <table>
@@ -241,7 +251,7 @@ export default function CallsPage() {
                     <td><input type="checkbox" checked={ticked.has(c.policy_no)} onChange={e => setTicked(prev => {
                       const next = new Set(prev); if (e.target.checked) next.add(c.policy_no); else next.delete(c.policy_no); return next
                     })} /></td>
-                    <td><b>{c.display_name || c.name}</b><div className="desc">{c.policy_no}</div></td>
+                    <td><b>{c.display_name || c.name}</b><div className="row-sub">{c.policy_no}</div></td>
                     <td>{rupees(c.premium)}</td>
                     <td className="nowrap">{day(c.to_date)} <span className="desc">({left === 0 ? 'today' : `${left} day${left === 1 ? '' : 's'}`})</span></td>
                     <td>
@@ -266,7 +276,7 @@ export default function CallsPage() {
           </table>
         ) : <Empty text="Nobody to call right now." />}
         {excluded.length > 0 && (
-          <div style={{ marginTop: '0.75rem' }}>
+          <div className="excluded">
             <button className="link-btn" onClick={() => setShowExcluded(v => !v)}>
               {showExcluded ? <ChevronDown size={14} /> : <ChevronRight size={14} />} Left out ({excluded.length})
             </button>
@@ -275,9 +285,9 @@ export default function CallsPage() {
                 <tbody>
                   {excluded.map(x => (
                     <tr key={x.policy_no}>
-                      <td>{x.name}</td>
-                      <td>{REASON[x.reason] ?? x.reason}</td>
-                      <td style={{ textAlign: 'right' }}>
+                      <td>{x.name}<div className="row-sub">{x.policy_no}</div></td>
+                      <td className="desc">{REASON[x.reason] ?? x.reason}</td>
+                      <td className="col-act">
                         {x.reason === 'no_consent' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { call_consent: 'yes' })}>Agreed to calls</button>}
                         {x.reason === 'do_not_call' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { do_not_call: false })}>Allow calls again</button>}
                         {x.reason === 'wrong_number' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { wrong_number: false })}>Number is fixed</button>}
@@ -289,7 +299,7 @@ export default function CallsPage() {
             )}
           </div>
         )}
-        <div className="btn-row" style={{ marginTop: '1rem', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <div className="actions">
           <button className="premium-btn" disabled={busy || !ticked.size} onClick={() => createBatch(false)}>
             <Send size={16} /> Send to Dad ({ticked.size})
           </button>
@@ -304,7 +314,7 @@ export default function CallsPage() {
         right={bState && <span className={`badge ${bState[1]}`}>{bState[0]}</span>}>
         {b ? (
           <>
-            <div className="desc" style={{ marginBottom: 8 }}>
+            <div className="meta">
               Created {when(b.created_at)}{b.dad_approval === 'skipped_by_operator' && ' · approved by you (Dad got an FYI)'}
               {b.state === 'awaiting_dad' && b.expires_at && ` · link valid until ${when(b.expires_at)}`}
             </div>
@@ -341,7 +351,7 @@ export default function CallsPage() {
       </Section>
 
       {/* 4. Payments due */}
-      <Section icon={<Wallet size={18} color="#f6c445" />} title={`Payments due (${payments.length})`}
+      <Section id="payments" icon={<Wallet size={18} color="#f6c445" />} title={`Payments due (${payments.length})`}
         sub="What customers promised on calls (or Dad told us). Overdue first.">
         {payments.length ? (
           <table>
@@ -366,14 +376,15 @@ export default function CallsPage() {
       </Section>
 
       {/* 5. Call back (for Dad) */}
-      <Section icon={<PhoneIncoming size={18} color="#ff8a8d" />} title={`Call back — for Dad (${ov?.call_back.length ?? 0})`}>
+      <Section id="callback" icon={<PhoneIncoming size={18} color="#ff8a8d" />} title={`Call back — for Dad (${ov?.call_back.length ?? 0})`}
+        sub="Questions and requests only Dad can answer. Tick Done once he has called.">
         {ov?.call_back.length ? (
           <table><tbody>
             {ov.call_back.map(t => (
               <tr key={t.id}>
                 <td>{t.detail}</td>
-                <td className="desc nowrap">{when(t.created_at)}</td>
-                <td style={{ textAlign: 'right' }}><button className="outline-btn btn-sm" onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
+                <td className="col-time">{when(t.created_at)}</td>
+                <td className="col-act"><button className="outline-btn btn-sm" onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
               </tr>
             ))}
           </tbody></table>
@@ -381,28 +392,33 @@ export default function CallsPage() {
       </Section>
 
       {/* 6. To-dos and upcoming tries */}
-      <Section icon={<ListChecks size={18} color="#a5b0ff" />} title={`To-dos (${ov?.todos.length ?? 0})`}>
+      <Section id="todos" icon={<ListChecks size={18} color="#5ed48c" />} title={`To-dos (${ov?.todos.length ?? 0})`}>
         {ov?.todos.length ? (
           <table><tbody>
             {ov.todos.map(t => (
               <tr key={t.id}>
-                <td><span className="badge badge-grey">{TODO_KIND[t.kind] ?? t.kind}</span></td>
+                <td className="col-tag"><span className="badge badge-grey">{TODO_KIND[t.kind] ?? t.kind}</span></td>
                 <td>{t.detail}</td>
-                <td className="desc nowrap">{when(t.created_at)}</td>
-                <td style={{ textAlign: 'right' }}><button className="outline-btn btn-sm" onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
+                <td className="col-time">{when(t.created_at)}</td>
+                <td className="col-act"><button className="outline-btn btn-sm" onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
               </tr>
             ))}
           </tbody></table>
         ) : <Empty text="Nothing to do." />}
-        <h4 style={{ margin: '1.25rem 0 0.5rem' }}>Upcoming tries ({upcoming.length})</h4>
+      </Section>
+
+      <Section icon={<Clock size={18} color="#a5b0ff" />} title={`Upcoming tries (${upcoming.length})`}
+        sub="Automatic retries for customers who didn't pick up. Cancel to stop calling someone this cycle.">
         {upcoming.length ? (
-          <table><tbody>
+          <table>
+            <thead><tr><th>Customer</th><th>Try</th><th>When</th><th className="col-act" /></tr></thead>
+            <tbody>
             {upcoming.map(u => (
               <tr key={u.policy_no}>
                 <td>{u.name}</td>
-                <td>Try {u.try_no} of 3</td>
-                <td className="nowrap">{when(u.next_try_at)} <span className="desc">({u.slot})</span></td>
-                <td style={{ textAlign: 'right' }}>
+                <td>{u.try_no} of 3</td>
+                <td className="nowrap">{when(u.next_try_at)} <span className="desc">· {u.slot}</span></td>
+                <td className="col-act">
                   <button className="outline-btn btn-sm" onClick={() => act(`/policies/${encodeURIComponent(u.policy_no)}/cancel-retry`)}>Cancel</button>
                 </td>
               </tr>
@@ -431,7 +447,7 @@ export default function CallsPage() {
                 ]
                 if (openCall === c.id) {
                   rows.push(<tr key={`${c.id}-t`}><td /><td colSpan={5}>
-                    <pre style={{ whiteSpace: 'pre-wrap', margin: 0, fontSize: '0.82rem', color: '#b5bac1' }}>{transcripts[c.id] ?? 'Loading…'}</pre>
+                    <pre className="transcript">{transcripts[c.id] ?? 'Loading…'}</pre>
                   </td></tr>)
                 }
                 return rows
