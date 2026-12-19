@@ -8,7 +8,7 @@
 
 **Tech Stack:** Cloudflare Workers + D1 + Cron Triggers, TypeScript, Vitest with `@cloudflare/vitest-pool-workers`, Wrangler; Python 3 stdlib `urllib` client, FastAPI, `unittest`; React + TypeScript (existing frontend); Sarvam voice agents (outbound calls + result webhooks).
 
-**Spec:** `docs/superpowers/specs/2026-12-19-voice-agent-design.md` (read it with this plan). Phase 4 (automatic retries/callbacks, morning call to Dad, history editing beyond language/consent/DNC) is a later plan.
+**Spec:** `docs/superpowers/specs/2026-12-19-voice-agent-design.md` (read it with this plan). Phase 4 (morning call to Dad, history editing beyond language/consent/DNC) is a later plan. Automatic retries are in this plan.
 
 ## Global Constraints
 
@@ -16,7 +16,9 @@
 - Python tests: `python3 -m unittest discover tests` (unittest style, like `tests/test_birthdays.py`). Install `httpx` in the test environment (`pip install httpx`) — `tests/test_backend.py` needs it.
 - Worker tests: `cd cloud && npx vitest run`.
 - All times stored as ISO-8601 UTC; all rules evaluated in IST (UTC+05:30). Cron Triggers run in UTC.
-- Calling window: 10:00–19:00 IST, Monday–Saturday, not on a configured holiday.
+- Calling window: 10:00–19:00 IST **every day** (Sundays and festivals included); optional `noSundayCalls` setting, default off.
+- Time slots (IST): morning 10:00–12:00, lunch 12:00–16:00, evening 16:00–19:00.
+- Retry schedule: try 1 = 10 days before due in the contact's best slot (morning if unknown); try 2 = next day, a different slot; try 3 = 3 days after try 2, the remaining slot. Busy/declined → next day, different slot; switched off → next day; dropped → same day +1 h if before 18:00. Never after the due date (move to the day before due, or drop). After 3 tries unreached → `send_notice` + `call_back_dad` "Couldn't reach <name> after 3 tries".
 - Customer calls: target ~1 minute, hard cut-off 3 minutes (Sarvam agent setting).
 - Opening line (English source, Dad writes Kannada/Telugu): "Namaskara, I'm the assistant of Shiva sir, your insurance advisor. I'm calling on his behalf about your Star Health policy renewal. Is this a good time to speak?" then "Am I speaking with <name>?" No DOB or other verification.
 - Hand-off line: "That's a good question — Shiva sir will call you back about it personally."
@@ -98,7 +100,7 @@ docs/superpowers/notes/sarvam-poc.md findings from Task 2
     whatsappRequested: boolean; questions: string[]; summary: string; dncRequested: boolean;
     explicitLanguageRequest: boolean; confident: boolean; transcript: string; }
   export interface Settings { callTestMode: boolean; testNumber: string; consentRequired: boolean;
-    dadPhone: string; dadLang: Lang; ownNumbers: string[]; holidays: string[];
+    dadPhone: string; dadLang: Lang; ownNumbers: string[]; noSundayCalls: boolean;
     budgetInr: number; costPerMinuteInr: number; customerAgentId: string; dadAgentId: string; }
   export interface Env { DB: D1Database; OPERATOR_TOKEN: string; WEBHOOK_SECRET: string;
     SARVAM_API_KEY: string; SARVAM_BASE_URL: string; PUBLIC_URL: string; }
@@ -117,11 +119,14 @@ docs/superpowers/notes/sarvam-poc.md findings from Task 2
     streak_language TEXT, streak_count INTEGER NOT NULL DEFAULT 0,
     call_consent TEXT NOT NULL DEFAULT 'unknown', do_not_call INTEGER NOT NULL DEFAULT 0,
     dnc_reason TEXT NOT NULL DEFAULT '', dnc_at TEXT, wrong_number INTEGER NOT NULL DEFAULT 0,
-    family_ok INTEGER NOT NULL DEFAULT 0, dad_says_paid_at TEXT, updated_at TEXT NOT NULL);
+    family_ok INTEGER NOT NULL DEFAULT 0, dad_says_paid_at TEXT,
+    answered_morning INTEGER NOT NULL DEFAULT 0, answered_lunch INTEGER NOT NULL DEFAULT 0,
+    answered_evening INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
   CREATE TABLE policies (policy_no TEXT PRIMARY KEY, mobile TEXT NOT NULL, name TEXT NOT NULL,
     product TEXT NOT NULL DEFAULT '', premium TEXT NOT NULL DEFAULT '', sum_insured TEXT NOT NULL DEFAULT '',
     to_date TEXT NOT NULL, renewed INTEGER NOT NULL DEFAULT 0, renewed_seen_at TEXT,
-    cycle_attempts INTEGER NOT NULL DEFAULT 0, synced_at TEXT NOT NULL);
+    cycle_attempts INTEGER NOT NULL DEFAULT 0, next_try_at TEXT, last_slot TEXT,
+    batch_id TEXT, synced_at TEXT NOT NULL);
   CREATE INDEX policies_mobile ON policies(mobile);
   CREATE TABLE batches (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, state TEXT NOT NULL,
     dad_approval TEXT NOT NULL, policy_nos TEXT NOT NULL, dad_excluded TEXT NOT NULL DEFAULT '{}',
@@ -130,16 +135,16 @@ docs/superpowers/notes/sarvam-poc.md findings from Task 2
     policy_nos TEXT NOT NULL DEFAULT '[]', sarvam_attempt_id TEXT UNIQUE, dialled_number TEXT NOT NULL,
     placed_at TEXT NOT NULL, result_at TEXT, connected INTEGER, duration_sec INTEGER,
     disposition TEXT, language TEXT, summary TEXT, extracted TEXT, transcript TEXT,
-    needs_review INTEGER NOT NULL DEFAULT 0, retry_of TEXT);
+    needs_review INTEGER NOT NULL DEFAULT 0, retry_of TEXT, slot TEXT, try_no INTEGER);
   CREATE TABLE promises (id TEXT PRIMARY KEY, policy_no TEXT NOT NULL, promised_date TEXT,
     after_expiry INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL, source_call_id TEXT,
     state TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL);
   CREATE TABLE todos (id TEXT PRIMARY KEY, kind TEXT NOT NULL, mobile TEXT, policy_no TEXT,
     detail TEXT NOT NULL, call_id TEXT, created_at TEXT NOT NULL, done_at TEXT);
   ```
-  `todos.kind` ∈ `call_back_dad` (Dad should call), `send_notice`, `retry`, `callback`, `verify_number`, `review_result`.
+  `todos.kind` ∈ `call_back_dad` (Dad should call), `send_notice`, `verify_number`, `review_result`. Retries and callbacks are scheduled on `policies.next_try_at`, not as to-dos.
 
-- [ ] **Step 3: Write failing tests.** `db.test.ts`: `getSettings` on an empty DB returns defaults `{callTestMode: true, consentRequired: true, dadLang: 'kn', budgetInr: 3000, costPerMinuteInr: 4, holidays: [], ownNumbers: []}`; `putSettings({budgetInr: 500})` then `getSettings` returns 500 and other defaults unchanged. `auth.test.ts`: request without header → 401; wrong token → 401; right token → `null`; `checkWebhook` true only for the exact key.
+- [ ] **Step 3: Write failing tests.** `db.test.ts`: `getSettings` on an empty DB returns defaults `{callTestMode: true, consentRequired: true, dadLang: 'kn', budgetInr: 3000, costPerMinuteInr: 4, noSundayCalls: false, ownNumbers: []}`; `putSettings({budgetInr: 500})` then `getSettings` returns 500 and other defaults unchanged. `auth.test.ts`: request without header → 401; wrong token → 401; right token → `null`; `checkWebhook` true only for the exact key.
 
 - [ ] **Step 4: Run** `cd cloud && npx vitest run` — Expected: FAIL (functions not defined).
 
@@ -213,11 +218,12 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
 **Files:** Create `cloud/src/time.ts`; Test `cloud/test/time.test.ts`
 
 **Interfaces:**
-- Produces: `istDate(now: Date): string` (YYYY-MM-DD in IST), `inCallingWindow(now: Date, holidays: string[]): boolean`, `daysBetween(fromYmd: string, toYmd: string): number`, `istMonth(now: Date): string` (YYYY-MM), `resolveSpokenDate(text: string, callYmd: string): string | null`.
+- Produces: `istDate(now: Date): string` (YYYY-MM-DD in IST), `inCallingWindow(now: Date, noSundayCalls: boolean): boolean`, `slotOf(now: Date): Slot | null` (`type Slot = 'morning' | 'lunch' | 'evening'`), `slotStart(ymd: string, slot: Slot): Date` (UTC instant of the slot's first minute + 30 min, e.g. morning → 10:30 IST), `daysBetween(fromYmd: string, toYmd: string): number`, `addDays(ymd: string, n: number): string`, `istMonth(now: Date): string` (YYYY-MM), `resolveSpokenDate(text: string, callYmd: string): string | null`.
 
 - [ ] **Step 1: Failing tests.**
   - `istDate(new Date('2026-12-19T19:00:00Z'))` → `'2026-12-20'`.
-  - `inCallingWindow`: `2026-12-21T04:30:00Z` (Mon 10:00 IST) → true; `2026-12-21T04:29:00Z` → false; `2026-12-21T13:29:00Z` (18:59 IST) → true; `2026-12-21T13:30:00Z` → false; `2026-12-20T05:00:00Z` (Sunday) → false; Monday 11:00 IST with `holidays: ['2026-12-21']` → false.
+  - `inCallingWindow`: `2026-12-21T04:30:00Z` (Mon 10:00 IST) → true; `2026-12-21T04:29:00Z` → false; `2026-12-21T13:29:00Z` (18:59 IST) → true; `2026-12-21T13:30:00Z` → false; `2026-12-20T05:00:00Z` (Sunday 10:30 IST) → true, and false with `noSundayCalls: true`.
+  - `slotOf`: 10:00 → `'morning'`, 11:59 → `'morning'`, 12:00 → `'lunch'`, 16:00 → `'evening'`, 19:00 → null, 09:59 → null (IST). `slotStart('2026-12-16', 'evening')` → `2026-12-16T11:00:00.000Z` (16:30 IST).
   - `resolveSpokenDate`: callYmd `'2026-12-19'` (Saturday): `'Monday'` → `'2026-12-21'`; `'tomorrow'` → `'2026-12-20'`; `'25th'` → `'2026-12-25'`; `'5th'` → `'2027-01-05'` (day already passed this month → next month); `'next week'` → `null`; `'2027-01-03'` → `'2027-01-03'`; `'15 January'` → `'2027-01-15'`; `'after salary'` → `null`.
 
 - [ ] **Step 2: Run** — FAIL. **Step 3: Implement.** IST = UTC + 330 minutes. `resolveSpokenDate` handles: ISO date; `today`/`tomorrow`/`day after tomorrow`; weekday names (next occurrence strictly after the call date); `<n>th`/`<n>` day of month (this month if still ahead, else next); `<n> <month name>` (this year if ahead, else next year); anything else → null. English only — the Sarvam agent is instructed to return `promised_date_text` in English or ISO. **Step 4: Run** — PASS. **Step 5: Commit.**
@@ -250,7 +256,7 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
   - `dad_says_paid_at` set and `ctx.lastSyncAt` not later than it → `'dad_says_paid'`; a later sync with the policy still not renewed → null (callable again).
   - `ctx.claimsPaidAt` (latest `already_paid` call) within the last 3 days, or with no sync since → `'claims_paid'`; a sync ≥ 3 days after it with the policy still not renewed → null and the candidate is returned with flag `claimed_paid_but_pending: true` (the dashboard shows it for Dad; the agent never contradicts the customer).
   - `ctx.openPromiseDate = '2026-12-22'` → `'open_promise'`; `'2026-12-18'` (passed) → null.
-- [ ] **Step 2: Failing tests** for `/api/sync`: upserting a policy twice keeps one row; a new `to_date` for the same policy resets `cycle_attempts` to 0; `renewed: true` on a policy with an open promise marks the promise `kept` and cancels its open `retry`/`callback` todos; returns `renewed_now: 1`; creates a contact row per new mobile with `display_name` = proposer name in title case; never overwrites `preferred_language`/DNC/consent.
+- [ ] **Step 2: Failing tests** for `/api/sync`: upserting a policy twice keeps one row; a new `to_date` for the same policy resets `cycle_attempts` to 0; `renewed: true` on a policy with an open promise marks the promise `kept` and clears `next_try_at`; returns `renewed_now: 1`; creates a contact row per new mobile with `display_name` = proposer name in title case; never overwrites `preferred_language`/DNC/consent.
 - [ ] **Step 3: Run** — FAIL. **Step 4: Implement.** `/api/candidates` returns policies with `to_date` within the next 10 days plus their exclusion reason; candidates ordered by `to_date` then name. **Step 5: Run** — PASS. **Step 6: Commit.**
 
 ---
@@ -264,24 +270,33 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
 - Produces:
   ```ts
   export interface Effects { contact: Partial<ContactRow>; promises: Omit<PromiseRow, 'id' | 'created_at'>[];
-    todos: { kind: TodoRow['kind']; policy_no: string | null; detail: string }[]; needsReview: boolean; }
-  export function applyResult(r: CallResult, contact: ContactRow, policies: PolicyRow[], callYmd: string): Effects;
+    todos: { kind: TodoRow['kind']; policy_no: string | null; detail: string }[]; needsReview: boolean;
+    nextTry: { at: string; slot: Slot } | null; }
+  export function applyResult(r: CallResult, contact: ContactRow, policies: PolicyRow[],
+    call: { at: Date; slot: Slot; tryNo: number }): Effects;
+  export function bestSlot(c: ContactRow): Slot;   // most answers; ties → morning, lunch, evening order
+  export function nextTry(kind: 'no_answer' | 'busy' | 'switched_off' | 'dropped' | 'vague' | 'callback',
+    call: { at: Date; slot: Slot; tryNo: number }, dueYmd: string, callbackAt?: string | null): { at: string; slot: Slot } | null;
   ```
   Pure function; Task 8 writes `Effects` to D1.
 
 - [ ] **Step 1: Failing tests** (call date `'2026-12-19'`, one policy due `'2026-12-25'`):
   - `will_pay`, text `'Monday'` → promise `{promised_date: '2026-12-21', after_expiry: 0, source: 'call', state: 'open'}`, no todos.
   - `will_pay`, text `'5th'` → promise `'2027-01-05'`, `after_expiry: 1`, todo `call_back_dad` with detail containing `"promised after expiry"`.
-  - `will_pay`, text `'after salary'` → promise with `promised_date: null`; todo `retry` (Phase 3: retries are to-dos).
+  - `will_pay`, text `'after salary'` → promise with `promised_date: null`; `nextTry` 3 days later, same slot.
   - `already_paid` → no promise, no todo, no contact change (the stored call's disposition drives Task 4's `'claims_paid'` exclusion).
   - `send_notice` / `whatsappRequested` → todo `send_notice` per pending policy.
-  - `callback_requested` with `callbackAt` → todo `callback` with the time.
-  - `no_answer` / `busy` / `switched_off` / `dropped` → todo `retry`.
+  - **Retry schedule** (due `'2026-12-25'`, try 1 on `2026-12-15` morning): `no_answer` → try 2 `2026-12-16` evening (`slotStart` 16:30 IST); try 2 evening `no_answer` → try 3 `2026-12-19` lunch; try 3 `no_answer` → `nextTry: null`, todos `send_notice` and `call_back_dad` "Couldn't reach Ramesh K after 3 tries".
+  - Slot choice for every retry: the first slot not yet tried this cycle, in the order evening → lunch → morning; if all were tried, the one tried longest ago. `busy` on try 1 morning → next day `evening`.
+  - `switched_off` on try 1 morning → next day `evening`.
+  - `dropped` at 11:00 IST → same day 12:00 IST (`slot 'lunch'`); `dropped` at 18:10 IST → next day per `no_answer` rule.
+  - A next try that would land after `'2026-12-25'` moves to `'2026-12-24'` in the same slot; if that is before the call date → `null` and the 3-tries-reached todos.
+  - Connected call in `evening` → contact `answered_evening` + 1; `bestSlot` of `{answered_morning: 1, answered_evening: 2}` → `'evening'`; all zero → `'morning'`.
   - `question_for_advisor` with questions `['Does it cover maternity?']` → todo `call_back_dad`, detail includes the question.
   - `wants_human`, `not_renewing`, `complaint`, `needs_human` → todo `call_back_dad`; `complaint` also sets `do_not_call: 1, dnc_reason: 'complaint'`.
   - `do_not_call` or `dncRequested` → `do_not_call: 1, dnc_reason: 'customer'`.
   - `wrong_number` → `wrong_number: 1`, todo `verify_number`.
-  - `not_policyholder` → todo `callback` (time if given, else detail `"ask when policyholder is available"`).
+  - `callback_requested` / `not_policyholder` with `callbackAt` → `nextTry` at that time (clamped into the calling window); without a time → `nextTry` per `no_answer` rule.
   - `confident: false` → `needsReview: true`, and **no** promises or DNC changes are produced (todo `review_result` only).
   - Language learning: contact `preferred_language: null` + result `te` → `preferred_language: 'te'`; contact `kn` (learned) + result `te` once → stays `kn`, `streak_language: 'te', streak_count: 1`; second `te` → `te`, streak reset; `explicitLanguageRequest` → switches at once; `language_source: 'manual'` → never changed.
 - [ ] **Step 2: Run** — FAIL. **Step 3: Implement.** **Step 4: Run** — PASS. **Step 5: Commit.**
@@ -315,6 +330,7 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
 **Interfaces:**
 - Consumes: `placeCall`, `callable`, `inCallingWindow`, `istMonth`.
 - Produces: `dispatchTick(env: Env, now: Date): Promise<{placed: number, skipped: Record<string, number>}>`, `markUnknown(env, now)`, `purgeOldTranscripts(env, now)`.
+- Due work each tick = (a) first tries: policies of `approved` batches with `cycle_attempts = 0`, called only when the current slot is the contact's `bestSlot` or that slot has already passed today; (b) retries: policies with `next_try_at <= now`, `cycle_attempts < 3`, not renewed, belonging to an approved batch of this cycle. Ordered by `to_date` ascending, then name.
 
 - [ ] **Step 1: Failing tests** (mock `placeCall`):
   - Outside the calling window → places nothing.
@@ -322,7 +338,11 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
   - Policy renewed (via sync) after approval → not called, counted in `skipped.renewed`.
   - DNC set after approval → not called.
   - A policy already called in this batch is not called again on the next tick.
-  - Max 5 calls per tick (pacing).
+  - Max 5 calls per tick (pacing); with 7 due, the 5 with the closest `to_date` go first.
+  - First try for a contact whose `bestSlot` is `evening` is not placed at 10:30 IST, and is placed at 16:30 IST.
+  - A retry with `next_try_at` in the past is placed; the call row has `try_no = cycle_attempts + 1` and the current `slot`; `next_try_at` is cleared when placed.
+  - Retries on a Sunday are placed unless `noSundayCalls`.
+  - Policies whose last portal check (`synced_at`) is more than 7 days old get no retries.
   - Month spend (sum of `duration_sec`/60 × `costPerMinuteInr` for calls placed this IST month) ≥ `budgetInr` → places nothing, adds a todo `review_result` "budget reached" once per month.
   - Batch approved but data synced > 3 days ago at dispatch time → nothing placed, batch `state 'stale'`.
   - All policies of a batch handled → batch `done`.
@@ -341,7 +361,7 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
 - Consumes: `checkWebhook`, `parseResult`, `applyResult`.
 - Produces: `POST /sarvam/webhook` → always `200 {"ok":true}` once authenticated (so Sarvam stops retrying); 401 otherwise.
 
-- [ ] **Step 1: Failing tests** with the Task 2 fixture: stored on the matching call (by `sarvam_attempt_id`) with disposition, language, summary, transcript, `result_at`; `Effects` applied (promise, todos, contact changes); the same payload again changes nothing (no second promise); a payload for an unknown attempt id → 200, nothing stored except a log line; a Dad-call payload (kind `dad_evening`) only records `connected`/duration; wrong key → 401; malformed JSON → 200 and a `review_result` todo.
+- [ ] **Step 1: Failing tests** with the Task 2 fixture: stored on the matching call (by `sarvam_attempt_id`) with disposition, language, summary, transcript, `result_at`; `Effects` applied (promise, todos, contact changes); the same payload again changes nothing (no second promise); a payload for an unknown attempt id → 200, nothing stored except a log line; a Dad-call payload (kind `dad_evening`) only records `connected`/duration; an **inbound call** payload from a customer's number (if Task 2 found Sarvam reports them) clears `next_try_at` on all that contact's pending policies and adds todo `call_back_dad` "<name> called back"; wrong key → 401; malformed JSON → 200 and a `review_result` todo.
 - [ ] **Step 2: Run** — FAIL. **Step 3: Implement.** **Step 4: Run** — PASS. **Step 5: Commit.**
 
 ---
@@ -351,14 +371,13 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
 **Files:** Create `cloud/src/dadcalls.ts`; Modify `cloud/src/api.ts`, `cloud/src/index.ts`; Test `cloud/test/dadcalls.test.ts`, `cloud/test/api.overview.test.ts`
 
 **Interfaces:**
-- Produces: `buildEveningSummary(calls: CallRow[], todos: TodoRow[], names: Record<string, string>): string | null`; `eveningCall(env, now)`; `eveningRetry(env, now)`; `GET /api/overview` → `{payments_due: [{policy_no, name, premium, promised_date, after_expiry, source, said}], call_back: [{mobile, name, detail, created_at}], todos: [...open todos], recent_calls: [...last 50 with disposition, summary, language, needs_review], month_spend_inr, last_sync_at}`; `POST /api/todos/:id/done`.
+- Produces: `buildEveningSummary(calls: CallRow[], todos: TodoRow[], names: Record<string, string>): string | null`; `eveningCall(env, now)`; `eveningRetry(env, now)`; `GET /api/overview` → `{payments_due: [{policy_no, name, premium, promised_date, after_expiry, source, said}], call_back: [{mobile, name, detail, created_at}], todos: [...open todos], recent_calls: [...last 50 with disposition, summary, language, needs_review], month_spend_inr, last_sync_at}`; `POST /api/todos/:id/done`; `GET /api/upcoming` → policies with `next_try_at` set (name, try number, time, slot); `POST /api/policies/:policy_no/cancel-retry` clears `next_try_at` (counts as the operator stopping calls this cycle).
 
 - [ ] **Step 1: Failing tests.**
   - No customer calls today (IST) → `buildEveningSummary` returns null and no call is placed.
   - Summary order: call-back items first (each "Name — what they want"), then counts ("I called 6 customers: 3 will pay, 1 asked for you, 2 didn't answer"), then one line per remaining customer; English text (the Dad agent speaks it in `dadLang`).
   - `eveningCall` places a `dad` call to `dadPhone` (test number in test mode) with variables `{summary, language}`; stores `kind 'dad_evening'`.
   - `eveningRetry` re-places it once if the evening call has `connected = 0` or no result; never a third time.
-  - Sundays and holidays: still call if there were calls that day (there won't be); otherwise nothing.
   - Overview: payments due sorted overdue (promised_date < today, open) → today → upcoming; promises with null date listed last; `month_spend_inr` matches Task 7's formula.
 - [ ] **Step 2: Run** — FAIL. **Step 3: Implement.** Cron `0 13 * * *` → `eveningCall`; `0 14 * * *` → `eveningRetry`. **Step 4: Run** — PASS. **Step 5: Deploy** (`npx wrangler deploy`) and **Commit**.
 
@@ -379,13 +398,13 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
   def sync(s: dict, conn, today: date) -> dict
   def settings_payload(s: dict) -> dict
   ```
-  `config.EDITABLE_SETTINGS` gains: `VOICE_WORKER_URL` (default `""`), `VOICE_TOKEN` (`""`), `CALL_TEST_MODE` (`True`), `CONSENT_REQUIRED` (`True`), `DAD_PHONE` (`""`), `DAD_LANG` (`"kn"`), `OPERATOR_PHONE` (`""`), `CALL_HOLIDAYS` (`""`, comma-separated `YYYY-MM-DD`), `CALL_BUDGET_INR` (`3000`).
-  Backend endpoints (workspace-scoped, same auth as existing ones): `POST /api/voice/sync`, `GET /api/voice/candidates`, `POST /api/voice/batches`, `GET /api/voice/batch`, `POST /api/voice/batch/cancel`, `GET /api/voice/overview`, `PATCH /api/voice/contacts/{mobile}`, `POST /api/voice/todos/{id}/done`, `POST /api/voice/send-dad-link` (Task 11). Each returns `{"error": "..."}` with 503 when `VOICE_WORKER_URL` is empty or the Worker is unreachable; existing endpoints are unaffected.
+  `config.EDITABLE_SETTINGS` gains: `VOICE_WORKER_URL` (default `""`), `VOICE_TOKEN` (`""`), `CALL_TEST_MODE` (`True`), `CONSENT_REQUIRED` (`True`), `DAD_PHONE` (`""`), `DAD_LANG` (`"kn"`), `OPERATOR_PHONE` (`""`), `NO_SUNDAY_CALLS` (`False`), `CALL_BUDGET_INR` (`3000`).
+  Backend endpoints (workspace-scoped, same auth as existing ones): `POST /api/voice/sync`, `GET /api/voice/candidates`, `POST /api/voice/batches`, `GET /api/voice/batch`, `POST /api/voice/batch/cancel`, `GET /api/voice/overview`, `PATCH /api/voice/contacts/{mobile}`, `POST /api/voice/todos/{id}/done`, `GET /api/voice/upcoming`, `POST /api/voice/policies/{policy_no}/cancel-retry`, `POST /api/voice/send-dad-link` (Task 11). Each returns `{"error": "..."}` with 503 when `VOICE_WORKER_URL` is empty or the Worker is unreachable; existing endpoints are unaffected.
 
 - [ ] **Step 1: Failing tests** `tests/test_voice.py` (temp `customers.db` via `customers._upsert`, as in `test_birthdays.py`):
   - `policies_payload` includes only policies with `to_date` from 30 days ago to `horizon_days` ahead and a 10-digit mobile; keys exactly `policy_no, mobile, name, product, premium, sum_insured, to_date, renewed`; **no** `dob`; `renewed` true when `renewed_by` set or `manual_status == 'renewed'`.
   - `worker_call` sends `Authorization: Bearer <VOICE_TOKEN>` (patch `urllib.request.urlopen`), raises `VoiceError` on non-2xx and on connection errors, times out after 15 s.
-  - `settings_payload` maps the config keys to Worker `Settings` names; `ownNumbers` = `[ADVISOR_PHONE, OPERATOR_PHONE]` non-empty; holidays split and trimmed; `testNumber` from `TEST_NUMBER`.
+  - `settings_payload` maps the config keys to Worker `Settings` names; `ownNumbers` = `[ADVISOR_PHONE, OPERATOR_PHONE]` non-empty; `noSundayCalls` from `NO_SUNDAY_CALLS`; `testNumber` from `TEST_NUMBER`.
   - `sync` calls `PUT /api/settings` then `POST /api/sync`.
   - `tests/test_backend.py`: `/api/voice/candidates` with no Worker URL → 503 `{"error": "Voice calling is not set up"}`.
 - [ ] **Step 2: Run** `python3 -m unittest tests.test_voice -v` — FAIL. **Step 3: Implement**; also call `voice.sync` quietly (log, never raise) at the end of a successful Renewed-schedule fetch run and a reminder/grace scrape, when the Worker URL is set. **Step 4: Run** `python3 -m unittest discover tests` — PASS (apart from the known environment-only errors). **Step 5: Commit.**
@@ -418,7 +437,7 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
   3. **Current batch:** state (waiting for Dad / approved / calling / done / expired / stale), approval link with **Copy link** and **Send again on WhatsApp**, per-policy result as results arrive.
   4. **Payments due:** overdue (red) → today → upcoming; "after expiry" badge; source (call / Dad).
   5. **Call back (for Dad):** items with **Done** buttons.
-  6. **To-dos:** send notice, retries, callbacks, verify number, review result — each with **Done**.
+  6. **To-dos:** send notice, verify number, review result — each with **Done**. **Upcoming tries:** next try time per customer with a **Cancel** button.
   7. **Recent calls:** name, time, language, outcome, summary; transcript in an expandable row; "needs review" badge.
 - [ ] **Step 2: Settings:** fields for every Task 10 key; `VOICE_TOKEN` as a password input; `CALL_TEST_MODE` toggle with the same warning as `SAFE_TEST_MODE`.
 - [ ] **Step 3: Verify:** `cd frontend && npm run build` — Expected: build succeeds with no type errors. Run the app, open Calls with the Worker URL empty (shows "Voice calling is not set up" and nothing else breaks), then with the deployed Worker in test mode: plan → Send to Dad → approve on a phone → test call arrives → result appears → evening summary call arrives on the test number.
@@ -431,7 +450,7 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
 1. Operator scrapes, opens Calls, sends a batch of 3 test policies to Dad (test number).
 2. Link arrives on WhatsApp from the operator's account; unticking one with "Will pay on…" creates a Dad promise.
 3. Two calls arrive on the test number within the calling window; one answered in Telugu after a Kannada opening, one not answered.
-4. Results show in Recent calls; Payments due shows the promise; To-dos show the retry.
+4. Results show in Recent calls; Payments due shows the promise; the unanswered customer gets try 2 the next day in a different slot.
 5. At 18:30 IST the evening summary call arrives on the test number.
 6. Calling the Sarvam number back is forwarded (or plays Dad's number).
 7. A Renewed-schedule fetch that includes one of the policies marks its promise kept.
