@@ -1,0 +1,22 @@
+name = "starrenewals-voice"
+main = "src/index.ts"
+compatibility_date = "2026-08-15"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "starrenewals"
+# Replace with the id printed by: npx wrangler d1 create starrenewals --location apac
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[triggers]
+# */5: dispatch tick · 13:00 UTC = 18:30 IST evening call to Dad · 14:00 UTC = 19:30 IST retry
+crons = ["*/5 * * * *", "0 13 * * *", "0 14 * * *"]
+
+[vars]
+SARVAM_BASE_URL = "https://apps.sarvam.ai"
+# From the Sarvam console (not secret)
+SARVAM_ORG_ID = ""
+SARVAM_WORKSPACE_ID = ""
+# Set to this Worker's address after the first deploy
+PUBLIC_URL = "https://starrenewals-voice.example.workers.dev"

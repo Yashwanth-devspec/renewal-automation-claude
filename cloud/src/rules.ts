@@ -1,0 +1,362 @@
+import { indianMobile } from './sarvam';
+import { addDays, daysBetween, istDate, parseCallbackAt, resolveSpokenDate, slotOf, slotStart, weekdayLabel } from './time';
+import type { CallResult, ContactRow, Disposition, PolicyRow, PromiseRow, Settings, Slot, TodoRow } from './types';
+
+export type Exclusion = 'renewed' | 'do_not_call' | 'wrong_number' | 'own_number' | 'invalid_mobile'
+  | 'shared_mobile' | 'no_consent' | 'attempts' | 'dad_says_paid' | 'claims_paid' | 'open_promise' | 'past_due' | 'too_early';
+
+export interface CallableCtx {
+  /** Promised date (YYYY-MM-DD) of the policy's latest open promise. */
+  openPromiseDate: string | null;
+  /** When the customer last said "already paid" on a call (ISO). */
+  claimsPaidAt: string | null;
+  /** When the portal last showed this policy (ISO). */
+  lastSyncAt: string;
+  /** Policies on this mobile belong to different people (a broker's or office number): never call it. */
+  sharedMobile?: boolean;
+}
+
+const nameWords = (n: string): Set<string> => new Set(n.toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean));
+
+/** True when the names can't be one person: neither name's words are all contained in the other's. */
+export function differentPeople(names: string[]): boolean {
+  const sets = names.map(nameWords).filter((w) => w.size);
+  const within = (a: Set<string>, b: Set<string>) => [...a].every((w) => b.has(w));
+  return sets.some((a, i) => sets.slice(i + 1).some((b) => !within(a, b) && !within(b, a)));
+}
+
+export const MAX_TRIES = 3;
+export const FIRST_CALL_DAYS = 10;
+/** A "paid" claim is believed until a sync this many days later still shows the policy unpaid. */
+const CLAIM_GRACE_DAYS = 3;
+const DAY_MS = 86_400_000;
+
+/** 10-digit form of a valid Indian mobile; otherwise the bare digits, so bad numbers stay visible. */
+export function normMobile(raw: string): string {
+  const m = indianMobile(raw);
+  return m ? m.slice(2) : (raw || '').replace(/\D/g, '');
+}
+
+/** Why this policy must not be called today, or null when it may be. Checks run in Exclusion order. */
+export function callable(p: PolicyRow, c: ContactRow, ctx: CallableCtx, todayYmd: string,
+  s: Settings, opts: { allowPastDue?: boolean } = {}): Exclusion | null {
+  if (p.renewed) return 'renewed';
+  if (c.do_not_call) return 'do_not_call';
+  if (c.wrong_number) return 'wrong_number';
+  const mobile = indianMobile(p.mobile);
+  if (mobile && s.ownNumbers.some((n) => indianMobile(n) === mobile)) return 'own_number';
+  if (!mobile) return 'invalid_mobile';
+  if (ctx.sharedMobile && !c.family_ok) return 'shared_mobile';   // unless marked "same family"
+  if (s.consentRequired && c.call_consent !== 'yes') return 'no_consent';
+  if (p.cycle_attempts >= MAX_TRIES) return 'attempts';
+  const synced = Date.parse(ctx.lastSyncAt) || 0;
+  if (c.dad_says_paid_at && !(synced > Date.parse(c.dad_says_paid_at))) return 'dad_says_paid';
+  if (ctx.claimsPaidAt && synced < Date.parse(ctx.claimsPaidAt) + CLAIM_GRACE_DAYS * DAY_MS) return 'claims_paid';
+  if (ctx.openPromiseDate && ctx.openPromiseDate >= todayYmd) return 'open_promise';
+  const days = daysBetween(todayYmd, p.to_date);
+  if (days < 0 && !opts.allowPastDue) return 'past_due';
+  if (days > FIRST_CALL_DAYS) return 'too_early';
+  return null;
+}
+
+// ---------------------------------------------------------------- applying a call result
+
+export interface Effects {
+  contact: Partial<ContactRow>;
+  promises: Omit<PromiseRow, 'id' | 'created_at'>[];
+  todos: { kind: TodoRow['kind']; policy_no: string | null; detail: string }[];
+  needsReview: boolean;
+  nextTry: { at: string; slot: Slot } | null;
+}
+
+export interface CallMoment {
+  at: Date;
+  slot: Slot;
+  tryNo: number;
+  /** Slots of this cycle's earlier tries, oldest first (not counting this one). */
+  tried?: Slot[];
+}
+
+export type RetryKind = 'no_answer' | 'busy' | 'switched_off' | 'dropped' | 'vague' | 'callback';
+
+const RETRY_ORDER: readonly Slot[] = ['evening', 'lunch', 'morning'];
+const BEST_ORDER: readonly Slot[] = ['morning', 'lunch', 'evening'];
+const WINDOW_OPEN_MIN = 10 * 60;
+const WINDOW_CLOSE_MIN = 19 * 60;
+const DROPPED_CUTOFF_MIN = 18 * 60;
+const MIN_MS = 60_000;
+
+const answeredKey = (s: Slot) => `answered_${s}` as const;
+
+export function bestSlot(c: ContactRow): Slot {
+  let best: Slot = 'morning';
+  for (const s of BEST_ORDER) if (c[answeredKey(s)] > c[answeredKey(best)]) best = s;
+  return best;
+}
+
+/** First slot not yet tried this cycle (evening → lunch → morning); if all were, the one tried longest ago. */
+function pickSlot(call: CallMoment): Slot {
+  const history = [...(call.tried ?? []), call.slot];
+  const untried = RETRY_ORDER.find((s) => !history.includes(s));
+  if (untried) return untried;
+  return [...BEST_ORDER].sort((a, b) => history.lastIndexOf(a) - history.lastIndexOf(b))[0];
+}
+
+const istMinutesOf = (d: Date): number => {
+  const s = new Date(d.getTime() + 330 * MIN_MS);
+  return s.getUTCHours() * 60 + s.getUTCMinutes();
+};
+
+/** A requested time moved into the calling window: early → 10:00 that day, late → 10:00 the next day. */
+function clampToWindow(d: Date): Date {
+  const m = istMinutesOf(d);
+  const day = istDate(d);
+  const opening = (ymd: string) => new Date(slotStart(ymd, 'morning').getTime() - 30 * MIN_MS);
+  if (m < WINDOW_OPEN_MIN) return opening(day);
+  if (m >= WINDOW_CLOSE_MIN) return opening(addDays(day, 1));
+  return d;
+}
+
+/** When to try again, or null when the cycle has no try left before the due date. */
+export function nextTry(kind: RetryKind, call: CallMoment, dueYmd: string,
+  callbackAt?: string | null): { at: string; slot: Slot } | null {
+  if (call.tryNo >= MAX_TRIES) return null;
+  const today = istDate(call.at);
+  let day: string;
+  let slot: Slot;
+  const asked = kind === 'callback' && callbackAt ? parseCallbackAt(callbackAt, call.at) : null;
+  if (asked) {
+    const when = clampToWindow(asked);
+    if (when.getTime() <= call.at.getTime() || istDate(when) > dueYmd) return null;
+    return { at: when.toISOString(), slot: slotOf(when) ?? 'morning' };
+  }
+  if (kind === 'dropped' && istMinutesOf(call.at) < DROPPED_CUTOFF_MIN) {
+    const when = new Date(call.at.getTime() + 60 * MIN_MS);
+    return { at: when.toISOString(), slot: slotOf(when) ?? call.slot };
+  }
+  if (kind === 'vague') {
+    day = addDays(today, 3);
+    slot = call.slot;
+  } else {
+    // no_answer, busy, switched_off, a late drop, or a callback without a time
+    day = addDays(today, call.tryNo === 1 ? 1 : 3);
+    slot = pickSlot(call);
+  }
+  if (day > dueYmd) day = addDays(dueYmd, -1);
+  const when = slotStart(day, slot);
+  if (when.getTime() <= call.at.getTime()) return null;
+  return { at: when.toISOString(), slot };
+}
+
+const UNREACHED: ReadonlySet<Disposition> = new Set(['no_answer', 'busy', 'switched_off', 'dropped']);
+const TO_DAD: Partial<Record<Disposition, string>> = {
+  wants_human: 'wants to speak to you',
+  not_renewing: 'says they will not renew',
+  complaint: 'has a complaint',
+  needs_human: 'needs you to call',
+  question_for_advisor: 'has a question',
+};
+
+function learnLanguage(r: CallResult, c: ContactRow): Partial<ContactRow> {
+  const heard = r.language;
+  if (!heard || c.language_source === 'manual') return {};
+  const reset = { streak_language: null, streak_count: 0 };
+  if (!c.preferred_language || r.explicitLanguageRequest) {
+    return c.preferred_language === heard && !c.streak_count ? {} : { preferred_language: heard, ...reset };
+  }
+  if (heard === c.preferred_language) return c.streak_count ? reset : {};
+  const count = c.streak_language === heard ? c.streak_count + 1 : 1;
+  return count >= 2 ? { preferred_language: heard, ...reset } : { streak_language: heard, streak_count: count };
+}
+
+/** What one call result changes. Pure: Task 8 writes the effects to D1. */
+export function applyResult(r: CallResult, contact: ContactRow, policies: PolicyRow[], call: CallMoment): Effects {
+  const e: Effects = { contact: {}, promises: [], todos: [], needsReview: false, nextTry: null };
+  const name = contact.display_name || policies[0]?.name || contact.mobile;
+  const onePolicy = policies.length === 1 ? policies[0].policy_no : null;
+  const due = policies.map((p) => p.to_date).sort()[0] ?? istDate(call.at);
+  const toDad = (detail: string, policyNo: string | null = onePolicy) =>
+    e.todos.push({ kind: 'call_back_dad', policy_no: policyNo, detail });
+  const notices = () => {
+    for (const p of policies) {
+      if (!e.todos.some((t) => t.kind === 'send_notice' && t.policy_no === p.policy_no)) {
+        e.todos.push({ kind: 'send_notice', policy_no: p.policy_no, detail: `Send the renewal notice to ${name}` });
+      }
+    }
+  };
+
+  const optedOut = r.dncRequested || r.disposition === 'do_not_call'
+    || Object.values(r.policyDispositions ?? {}).includes('do_not_call');
+  if (optedOut) Object.assign(e.contact, { do_not_call: 1, dnc_reason: 'customer' });
+  if (!r.confident) {
+    e.needsReview = true;
+    e.todos.push({ kind: 'review_result', policy_no: onePolicy, detail: `Check the call with ${name}: ${r.summary}`.trim() });
+    return e;
+  }
+
+  if (optedOut) return e;
+  if (r.connected) {
+    e.contact[answeredKey(call.slot)] = contact[answeredKey(call.slot)] + 1;
+    Object.assign(e.contact, learnLanguage(r, contact));
+  }
+
+  const d = r.disposition;
+  const retry = (kind: RetryKind) => {
+    e.nextTry = nextTry(kind, call, due, r.callbackAt);
+    if (e.nextTry) return;
+    if (UNREACHED.has(d)) {
+      notices();
+      toDad(`Couldn't reach ${name} after ${call.tryNo} ${call.tryNo === 1 ? 'try' : 'tries'}`);
+    } else if (kind === 'callback') {
+      toDad(`${name} asked to be called back${r.callbackAt ? ` at ${r.callbackAt}` : ''} — no try left before the due date`);
+    }
+  };
+
+  const perPolicy = r.policyDispositions;
+  if (perPolicy && (d === 'will_pay' || d === 'already_paid' || policies.length > 1)
+      && !UNREACHED.has(d) && !['complaint', 'wrong_number', 'not_policyholder'].includes(d)) {
+    // A mixed call cannot safely use a single date or retry for every policy.
+    const callDay = istDate(call.at);
+    const allPromised = policies.every(p => perPolicy[p.policy_no.replace(/\s+/g, '')] === 'will_pay');
+    for (const p of policies) {
+      const key = p.policy_no.replace(/\s+/g, '');
+      const outcome = perPolicy[key];
+      if (outcome === 'already_paid') continue; // loadPolicyFacts checks this claim until the next verification
+      if (outcome === 'send_notice') {
+        e.todos.push({ kind: 'send_notice', policy_no: p.policy_no, detail: 'Send renewal notice to ' + name });
+        continue;
+      }
+      if (outcome === 'will_pay') {
+        const spoken = r.promisedDates[key] || (allPromised ? r.promisedDateText : null);
+        const date = spoken ? resolveSpokenDate(spoken, callDay) : null;
+        if (date) {
+          const after = date > p.to_date ? 1 : 0;
+          e.promises.push({ policy_no: p.policy_no, promised_date: date, after_expiry: after,
+            source: 'call', source_call_id: null, state: 'open' });
+          if (after) toDad(name + ' promised after expiry: ' + date, p.policy_no);
+          continue;
+        }
+      }
+      e.needsReview = true;
+      e.todos.push({ kind: 'review_result', policy_no: p.policy_no,
+        detail: 'Check ' + (outcome || 'missing outcome') + ' for ' + p.policy_no + ': ' + r.summary });
+    }
+    if (r.questions.length || d === 'callback_requested' || TO_DAD[d]) toDad(r.questions.join(' / ') || r.summary);
+    if (r.whatsappRequested && !Object.values(perPolicy).includes('send_notice')) notices();
+    return e;
+  }
+  if (d === 'will_pay') {
+    const callDay = istDate(call.at);
+    const common = r.promisedDate ?? (r.promisedDateText ? resolveSpokenDate(r.promisedDateText, callDay) : null);
+    let anyDate = false;
+    for (const p of policies) {
+      const own = r.promisedDates?.[p.policy_no.replace(/\s+/g, '')];
+      const date = (own ? resolveSpokenDate(own, callDay) : null) ?? common;
+      if (date) anyDate = true;
+      const after = date !== null && date > p.to_date ? 1 : 0;
+      e.promises.push({ policy_no: p.policy_no, promised_date: date, after_expiry: after, source: 'call',
+        source_call_id: null, state: 'open' });
+      if (after) toDad(`${name} promised after expiry: will pay on ${date}, due ${p.to_date}`, p.policy_no);
+    }
+    if (!anyDate) retry('vague');
+  } else if (d === 'send_notice') {
+    notices();
+  } else if (d === 'callback_requested' || d === 'not_policyholder') {
+    retry('callback');
+  } else if (UNREACHED.has(d)) {
+    retry(d as RetryKind);
+  } else if (TO_DAD[d]) {
+    const qs = r.questions.length ? `: ${r.questions.join(' / ')}` : r.summary ? ` — ${r.summary}` : '';
+    toDad(`${name} ${TO_DAD[d]}${qs}`);
+    if (d === 'complaint') Object.assign(e.contact, { do_not_call: 1, dnc_reason: 'complaint' });
+  } else if (d === 'wrong_number') {
+    e.contact.wrong_number = 1;
+    e.todos.push({ kind: 'verify_number', policy_no: onePolicy, detail: `Wrong number for ${name}: check the mobile` });
+  }
+
+  if (r.questions.length && !TO_DAD[d]) toDad(`${name} asked: ${r.questions.join(' / ')}`);
+  if (r.whatsappRequested) notices();
+  if (e.contact.do_not_call || e.contact.wrong_number) e.nextTry = null;
+  return e;
+}
+
+// ---------------------------------------------------------------- what the agent may say when asked
+
+/** Whole rupees with Indian digit grouping: 500000 → '₹5,00,000'. Non-numbers → ''. */
+export function inr(v: string | number): string {
+  const n = typeof v === 'number' ? v : Number(String(v).replace(/[,₹\s]/g, ''));
+  if (String(v).trim() === '' || !Number.isFinite(n)) return '';
+  const digits = String(Math.round(Math.abs(n)));
+  const last3 = digits.slice(-3);
+  const rest = digits.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',');
+  return `${n < 0 ? '-' : ''}₹${rest ? `${rest},` : ''}${last3}`;
+}
+
+const RELATION: Record<string, string> = {
+  SPOUSE: 'spouse', WIFE: 'wife', HUSBAND: 'husband', SON: 'son', DAUGHTER: 'daughter', FATHER: 'father',
+  MOTHER: 'mother', 'FATHER IN LAW': 'father-in-law', 'MOTHER IN LAW': 'mother-in-law', BROTHER: 'brother', SISTER: 'sister',
+};
+const joinAnd = (xs: string[]): string => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+const amount = (v: string): number => Number(String(v).replace(/[,₹\s]/g, '')) || 0;
+
+const productName = (p: PolicyRow): string => (p.product
+  ? p.product.toLowerCase().replace(/(^|\s)(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase()) : 'Policy');
+
+/** Who is covered and for how much: "covers you and your spouse; sum insured ₹5,00,000". `self` = the
+ * policyholder is the person on the phone; otherwise no "you"/"your" and no relationship to the caller is implied. */
+function coverage(p: PolicyRow, self: boolean): string {
+  let rels: string[] = [];
+  try { rels = (JSON.parse(p.members) as unknown[]).map((r) => String(r).toUpperCase().replace(/_/g, ' ')); } catch { /* none */ }
+  const holder = rels.includes('SELF');
+  const counts = new Map<string, number>();
+  for (const r of rels.filter((x) => x !== 'SELF')) counts.set(r, (counts.get(r) ?? 0) + 1);
+  const others = [...counts].map(([r, n]) => {
+    const word = RELATION[r] ?? r.toLowerCase();
+    return n > 1 ? `${n} ${word}s` : word;
+  });
+  if (others.length && self) others[0] = `your ${others[0]}`;
+  else if (others.length && !holder) others[0] = `the policyholder's ${others[0]}`;
+  const who = [...(holder ? [self ? 'you' : 'the policyholder'] : []), ...others];
+  const parts: string[] = [];
+  if (who.length) parts.push(`covers ${joinAnd(who)}`);
+  const si = amount(p.sum_insured);
+  const bonus = amount(p.cumulative_bonus);
+  if (si) parts.push(bonus ? `sum insured ${inr(si)} + no-claim bonus ${inr(bonus)} = total cover ${inr(si + bonus)}`
+    : `sum insured ${inr(si)}`);
+  let text = parts.join('; ');
+  if (amount(p.addon_premium) > 0) text += `${text ? '. ' : ''}Includes add-on cover`;
+  return text;
+}
+
+/** One or two sentences of policy facts, spoken only when the customer asks. */
+export function policyFacts(p: PolicyRow, self = true): string {
+  const c = coverage(p, self);
+  return c ? `${productName(p)}: ${c}.` : `${productName(p)}.`;
+}
+
+const relativeDay = (todayYmd: string, ymd: string): string => {
+  const d = daysBetween(todayYmd, ymd);
+  return d === 0 ? 'today' : d === 1 ? 'tomorrow' : d === -1 ? 'yesterday' : d > 1 ? `in ${d} days` : `${-d} days ago`;
+};
+
+/** {{policies}} line: holder, product, number, renewal date and premium. */
+export function policyLine(p: PolicyRow): string {
+  return `${holderName(p)} — ${productName(p)}, policy no. ${p.policy_no}, renewal date ${weekdayLabel(p.to_date)}, `
+    + `premium ${inr(p.premium) || p.premium}`;
+}
+
+/** {{policy_facts}} line: the verified renewal facts, then what the policy covers. */
+export function factLine(p: PolicyRow, self: boolean, todayYmd: string): string {
+  const c = coverage(p, self);
+  const facts = `${holderName(p)} — ${productName(p)}: renewal date ${weekdayLabel(p.to_date)} (${relativeDay(todayYmd, p.to_date)}), `
+    + `premium ${inr(p.premium) || p.premium}.`;
+  return c ? `${facts} ${c.charAt(0).toUpperCase()}${c.slice(1)}.` : facts;
+}
+
+/** Sum of the premiums, or '' when any premium is not a number (never guessed). */
+export function totalPremium(ps: PolicyRow[]): string {
+  const nums = ps.map((p) => Number(String(p.premium).replace(/[,₹\s]/g, '')));
+  return ps.length && nums.every((n) => String(n) !== '' && Number.isFinite(n) && n > 0) ? inr(nums.reduce((a, b) => a + b, 0)) : '';
+}
+
+const holderName = (p: PolicyRow): string => p.name.toLowerCase().replace(/(^|[\s.])(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase());

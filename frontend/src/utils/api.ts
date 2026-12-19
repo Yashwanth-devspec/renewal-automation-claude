@@ -284,3 +284,16 @@ export async function openSchedulePdf(policyNo: string): Promise<void> {
   window.open(url, '_blank', 'noopener')
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
+
+/** Voice calling: the backend relays /api/voice/* to the cloud helper. Never throws. */
+export type VoiceReply<T> = { ok: boolean, status: number, data: T, error: string }
+export async function voice<T = Record<string, unknown>>(path: string, method = 'GET', body?: unknown): Promise<VoiceReply<T>> {
+  try {
+    const res = await apiFetch(`/api/voice${path}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) })
+    const data = await res.json().catch(() => ({}))
+    const error = res.ok ? '' : String(data?.error || data?.detail || `Failed (${res.status})`)
+    return { ok: res.ok, status: res.status, data: data as T, error }
+  } catch {
+    return { ok: false, status: 0, data: {} as T, error: 'Could not reach the app' }
+  }
+}

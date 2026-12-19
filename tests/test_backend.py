@@ -5,6 +5,7 @@ Backend rules that must never break — run before every deploy:
 
 Uses a throwaway data folder and fake phase scripts: no Chrome, no portal, no WhatsApp.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -82,6 +83,12 @@ def wait_idle(client, advisor=None, timeout=15):
 class BackendRules(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from unittest import mock
+        import voice
+        cls.real_push = staticmethod(voice.push_settings)   # tests that check the push put it back
+        cls.no_push = mock.patch.object(voice, "push_settings", lambda s: {})
+        cls.no_push.start()
+        cls.addClassCleanup(cls.no_push.stop)
         cls.client = TestClient(main.app)
         cls.client.__enter__()                      # runs startup: creates the admin account
         cls.admin = login("boss", "boss-password-1")
@@ -194,6 +201,118 @@ class BackendRules(unittest.TestCase):
         self.assertEqual(self.cfg(ADVISOR_PHONE="98454")["status"], "error")
         self.assertEqual(self.cfg(ADVISOR_PHONE="919876543210")["status"], "ok")
         self.assertEqual(self.dad.get("/api/config").json()["ADVISOR_PHONE"], "9876543210")
+
+    # ── voice calling ──
+    def test_saving_settings_reaches_the_cloud_helper_at_once(self):
+        """Turning call test mode back on must stop real calls now, not at the next Calls-tab open (I1)."""
+        from unittest import mock
+        import voice
+        pushed = []
+        real = mock.patch.object(voice, "push_settings", self.real_push)
+        real.start()
+        self.addCleanup(real.stop)
+        with mock.patch.object(voice, "worker_call", lambda s, m, path, body=None: pushed.append((m, path, body)) or {}):
+            r = self.cfg(VOICE_WORKER_URL="https://voice.example", VOICE_TOKEN="t", CALL_TEST_MODE=True)
+        try:
+            self.assertEqual(r["status"], "ok")
+            self.assertEqual([(m, p) for m, p, _ in pushed], [("PUT", "/api/settings")])
+            self.assertIs(pushed[0][2]["callTestMode"], True)
+
+            def down(s, m, path, body=None):
+                raise voice.VoiceError("Can't reach the voice service (timed out)")
+            with mock.patch.object(voice, "worker_call", down):
+                r = self.cfg(CALL_TEST_MODE=True)
+            self.assertEqual(r["status"], "ok", "saved locally all the same")
+            self.assertIn("voice service", r["warning"])
+        finally:
+            with mock.patch.object(voice, "worker_call", lambda *a, **k: {}):
+                self.cfg(VOICE_WORKER_URL="", VOICE_TOKEN="")
+
+    def test_sarvam_connection_settings_are_saved_and_pushed(self):
+        from unittest import mock
+        import voice
+        pushed = []
+        real = mock.patch.object(voice, "push_settings", self.real_push)
+        real.start()
+        self.addCleanup(real.stop)
+        self.assertEqual(self.cfg(SARVAM_CUSTOMER_VERSION="nine")["status"], "error")
+        try:
+            with mock.patch.object(voice, "worker_call", lambda s, m, path, body=None: pushed.append(body) or {}):
+                r = self.cfg(VOICE_WORKER_URL="https://voice.example", VOICE_TOKEN="t", SARVAM_CUSTOMER_VERSION="v9",
+                             SARVAM_DAD_VERSION="2", SARVAM_CONNECTION_ID="conn-1", SARVAM_AGENT_NUMBER="08000000123")
+            self.assertEqual(r["status"], "ok")
+            saved = self.dad.get("/api/config").json()
+            self.assertEqual((saved["SARVAM_CUSTOMER_VERSION"], saved["SARVAM_CONNECTION_ID"]), ("v9", "conn-1"))
+            self.assertEqual((pushed[0]["customerAgentVersion"], pushed[0]["dadAgentVersion"]), (9, 2))
+            self.assertEqual((pushed[0]["connectionId"], pushed[0]["agentNumber"]), ("conn-1", "08000000123"))
+        finally:
+            with mock.patch.object(voice, "worker_call", lambda *a, **k: {}):
+                self.cfg(VOICE_WORKER_URL="", VOICE_TOKEN="", SARVAM_CUSTOMER_VERSION="", SARVAM_DAD_VERSION="",
+                         SARVAM_CONNECTION_ID="", SARVAM_AGENT_NUMBER="")
+
+    def test_voice_needs_the_cloud_helper(self):
+        r = self.dad.get("/api/voice/candidates")
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(r.json(), {"error": "Voice calling is not set up"})
+
+    def test_voice_relays_to_the_cloud_helper(self):
+        from unittest import mock
+        import voice
+        self.assertEqual(self.cfg(VOICE_WORKER_URL="https://voice.example", VOICE_TOKEN="t")["status"], "ok")
+        try:
+            seen = []
+
+            def ok(s, method, path, body=None):
+                seen.append((s["VOICE_WORKER_URL"], method, path, body))
+                return {"id": "b1", "state": "awaiting_dad"}
+            with mock.patch.object(voice, "worker_call", ok):
+                r = self.dad.post("/api/voice/batches", json={"policy_nos": ["1/2"], "skip_dad": False})
+                self.assertEqual(r.json(), {"id": "b1", "state": "awaiting_dad"})
+                self.dad.post("/api/voice/policies/1%2F2/cancel-retry")
+            self.assertEqual(seen[0], ("https://voice.example", "POST", "/api/batches", {"policy_nos": ["1/2"], "skip_dad": False}))
+            self.assertEqual(seen[1][1:3], ("POST", "/api/policies/1%2F2/cancel-retry"))
+
+            def refused(s, method, path, body=None):
+                raise voice.VoiceError("stale_data", 409, {"error": "stale_data"})
+            with mock.patch.object(voice, "worker_call", refused):
+                r = self.dad.post("/api/voice/batches", json={"policy_nos": ["1"], "skip_dad": True})
+            self.assertEqual((r.status_code, r.json()), (409, {"error": "stale_data"}))
+            self.assertEqual(self.uncle.get("/api/voice/candidates").status_code, 503, "the other advisor is not set up")
+        finally:
+            self.cfg(VOICE_WORKER_URL="", VOICE_TOKEN="")
+
+    def test_dad_link_goes_from_the_operator_whatsapp(self):
+        from unittest import mock
+        import voice
+        ws = main.get_workspace("dad")
+        self.assertNotIn(ws.port("operator_whatsapp"), (ws.port("portal"), ws.port("whatsapp")))
+        self.assertEqual(ws.script_env()["OPERATOR_WHATSAPP_PROFILE_DIR"], os.path.join(ws.dir, "profiles", "operator_whatsapp"))
+        self.assertEqual(self.cfg(VOICE_WORKER_URL="https://voice.example", SAFE_TEST_MODE=True)["status"], "ok")
+        try:
+            batch = {"batch": {"id": "b1", "state": "awaiting_dad", "dad_approval": "pending",
+                               "approval_url": "https://voice.example/a/T"},
+                     "policies": [{"name": "Ramesh K", "dad_excluded": None}, {"name": "Anu S", "dad_excluded": None}]}
+            ran = {}
+
+            def fake_run(ws_, path, env):
+                with open(env["DAD_LINK_JOB"], encoding="utf-8") as f:
+                    ran.update(script=os.path.basename(path), job=json.load(f), phase=ws_.phase)
+                return True
+            with mock.patch.object(voice, "worker_call", lambda *a, **k: batch), mock.patch.object(main, "run_script", fake_run):
+                r = self.dad.post("/api/voice/send-dad-link")
+                self.assertEqual(r.json()["status"], "started", r.text)
+                for _ in range(50):
+                    if ran and not ws.running:
+                        break
+                    time.sleep(0.05)
+            self.assertEqual(ran, {"script": "phase5_dad_link.py", "phase": "dadlink",
+                                   "job": {"to": "9876543210", "text": voice.dad_link_text("https://voice.example/a/T", 2)}})
+
+            done = {"batch": {"id": "b1", "state": "done", "dad_approval": "approved"}, "policies": []}
+            with mock.patch.object(voice, "worker_call", lambda *a, **k: done):
+                self.assertEqual(self.dad.post("/api/voice/send-dad-link").status_code, 409)
+        finally:
+            self.cfg(VOICE_WORKER_URL="")
 
     def test_bad_advisor_phone_creates_nothing(self):
         r = self.admin.post("/api/admin/advisors", json={"id": "x1", "name": "X", "password": "xxxxxxxx1", "phone": "123"})

@@ -1,0 +1,467 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { motion } from 'framer-motion'
+import {
+  PhoneCall, RefreshCw, Send, CheckCircle2, AlertCircle, Copy, Wallet, PhoneIncoming, ListChecks, Clock,
+  History, ChevronDown, ChevronRight, Smartphone, FlaskConical,
+} from 'lucide-react'
+import { voice } from '../utils/api'
+import { useBackend } from '../utils/backendState'
+import RemoteScreen from './RemoteScreen'
+
+// ── what the cloud helper sends (see cloud/src/api.ts) ──
+type Outcome = { disposition: string | null, at: string } | null
+type Candidate = {
+  policy_no: string, mobile: string, name: string, display_name: string, premium: string, to_date: string,
+  preferred_language: string | null, call_consent: string, last_outcome: Outcome, claimed_paid_but_pending: boolean,
+}
+type Excluded = { policy_no: string, name: string, mobile: string, reason: string }
+type BatchPolicy = { policy_no: string, name: string, premium: string, to_date: string, renewed: number,
+  cycle_attempts: number, next_try_at: string | null, dad_excluded: string | null, last_outcome: Outcome }
+type Batch = { id: string, state: string, dad_approval: string, created_at: string, expires_at: string | null,
+  approval_url: string | null, fyi_text: string | null }
+type Payment = { policy_no: string, name: string, mobile: string, premium: string, to_date: string,
+  promised_date: string | null, after_expiry: number, source: string, said: string, overdue: boolean }
+type Todo = { id: string, kind: string, mobile: string | null, name: string, detail: string, created_at: string }
+type RecentCall = { id: string, kind: string, name: string, placed_at: string, connected: number | null,
+  duration_sec: number | null, disposition: string | null, summary: string | null, language: string | null,
+  needs_review: number, try_no: number | null }
+type Overview = { payments_due: Payment[], call_back: Todo[], todos: Todo[], recent_calls: RecentCall[],
+  month_spend_inr: number, budget_inr: number, test_mode: boolean, last_sync_at: string | null }
+type Upcoming = { policy_no: string, name: string, try_no: number, next_try_at: string, slot: string }
+
+const LANGS: Record<string, string> = { kn: 'Kannada', te: 'Telugu', hi: 'Hindi', en: 'English' }
+const OUTCOME: Record<string, string> = {
+  will_pay: 'Will pay', already_paid: 'Says paid', send_notice: 'Wants the notice', callback_requested: 'Call back later',
+  no_answer: 'No answer', busy: 'Busy', switched_off: 'Switched off', dropped: 'Call dropped',
+  question_for_advisor: 'Question for Dad', wants_human: 'Wants Dad', not_renewing: 'Not renewing', complaint: 'Complaint',
+  needs_human: 'Needs Dad', wrong_number: 'Wrong number', do_not_call: 'Do not call', not_policyholder: 'Family member',
+  result_unknown: 'Unclear',
+}
+const REASON: Record<string, string> = {
+  renewed: 'Already renewed', do_not_call: 'Do not call', wrong_number: 'Wrong number', own_number: 'Our own number',
+  invalid_mobile: 'No valid mobile', no_consent: 'Not agreed to calls yet', attempts: '3 tries used', dad_says_paid: 'Dad says paid',
+  claims_paid: 'Said they paid', open_promise: 'Promised to pay', past_due: 'Due date passed', too_early: 'Not due yet',
+  retry_scheduled: 'Retry already booked (see Upcoming tries)', shared_mobile: 'One number, different names',
+}
+const BATCH_STATE: Record<string, [string, string]> = {
+  awaiting_dad: ['Waiting for Dad', 'badge-amber'], approved: ['Approved — calls start in calling hours', 'badge-blue'],
+  calling: ['Calling', 'badge-blue'], done: ['Done', 'badge-green'], cancelled: ['Cancelled', 'badge-grey'],
+  expired: ['Link expired', 'badge-red'], stale: ['Stale — scrape again', 'badge-red'],
+}
+const TODO_KIND: Record<string, string> = { send_notice: 'Send notice', verify_number: 'Check number', review_result: 'Review' }
+
+const rupees = (v: string | number) => {
+  const n = Number(String(v).replace(/[,₹\s]/g, ''))
+  return Number.isFinite(n) && String(v) !== '' ? `₹${Math.round(n).toLocaleString('en-IN')}` : String(v || '')
+}
+const day = (ymd: string | null) => ymd ? new Date(`${ymd}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—'
+const when = (iso: string | null) => iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '—'
+const todayYmd = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+const daysLeft = (ymd: string) => Math.round((new Date(`${ymd}T00:00:00`).getTime() - new Date(`${todayYmd()}T00:00:00`).getTime()) / 86400000)
+const outcome = (o: Outcome) => (o?.disposition ? `${OUTCOME[o.disposition] ?? o.disposition} (${day(o.at.slice(0, 10))})` : '')
+
+function Section({ id, icon, title, sub, children, right }: { id?: string, icon: React.ReactNode, title: string, sub?: string, children: React.ReactNode, right?: React.ReactNode }) {
+  return (
+    <section id={id} className="glass-card settings-section" style={{ scrollMarginTop: 16 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <h3 style={{ margin: 0 }}>{icon} {title}</h3>
+        {right}
+      </div>
+      {sub ? <p className="sub">{sub}</p> : <div style={{ height: '0.75rem' }} />}
+      {children}
+    </section>
+  )
+}
+
+const Empty = ({ text }: { text: string }) => <p className="desc" style={{ margin: '0.5rem 0 0' }}>{text}</p>
+
+export default function CallsPage() {
+  const { status } = useBackend()
+  const [notSetUp, setNotSetUp] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [message, setMessage] = useState<{ ok: boolean, text: string } | null>(null)
+  const [cands, setCands] = useState<Candidate[]>([])
+  const [excluded, setExcluded] = useState<Excluded[]>([])
+  const [ticked, setTicked] = useState<Set<string>>(new Set())
+  const [showExcluded, setShowExcluded] = useState(false)
+  const [batch, setBatch] = useState<{ batch: Batch | null, policies: BatchPolicy[] }>({ batch: null, policies: [] })
+  const [ov, setOv] = useState<Overview | null>(null)
+  const [upcoming, setUpcoming] = useState<Upcoming[]>([])
+  const [busy, setBusy] = useState(false)
+  const [screen, setScreen] = useState(false)
+  const [openCall, setOpenCall] = useState<string | null>(null)
+  const [transcripts, setTranscripts] = useState<Record<string, string>>({})
+
+  const say = (ok: boolean, text: string) => setMessage({ ok, text })
+
+  const refresh = useCallback(async () => {
+    const [b, o, u] = await Promise.all([
+      voice<{ batch: Batch | null, policies: BatchPolicy[] }>('/batch'),
+      voice<Overview>('/overview'),
+      voice<{ upcoming: Upcoming[] }>('/upcoming'),
+    ])
+    if (b.ok) setBatch(b.data)
+    if (o.ok) setOv(o.data)
+    if (u.ok) setUpcoming(u.data.upcoming || [])
+    return o
+  }, [])
+
+  const loadCandidates = useCallback(async () => {
+    const c = await voice<{ candidates: Candidate[], excluded: Excluded[] }>('/candidates')
+    if (!c.ok) return c
+    setCands(c.data.candidates || [])
+    setExcluded(c.data.excluded || [])
+    setTicked(new Set((c.data.candidates || []).map(x => x.policy_no)))
+    return c
+  }, [])
+
+  // On open: push fresh policies, then load everything
+  const openPage = useCallback(async () => {
+    setLoading(true)
+    const s = await voice('/sync', 'POST')
+    if (!s.ok && s.status === 503) {
+      setNotSetUp(s.error)
+      setLoading(false)
+      return
+    }
+    setNotSetUp('')
+    if (!s.ok) say(false, `Couldn't send the latest policies: ${s.error}`)
+    await Promise.all([loadCandidates(), refresh()])
+    setLoading(false)
+  }, [loadCandidates, refresh])
+
+  useEffect(() => { openPage() }, [openPage])
+  useEffect(() => {
+    if (notSetUp) return
+    const t = setInterval(refresh, 30000)
+    return () => clearInterval(t)
+  }, [notSetUp, refresh])
+
+  const linked = status?.connections?.operator_whatsapp?.state === 'linked'
+
+  const patchContact = async (mobile: string, body: Record<string, unknown>) => {
+    const r = await voice(`/contacts/${encodeURIComponent(mobile)}`, 'PATCH', body)
+    if (!r.ok) say(false, r.error)
+    await loadCandidates()
+  }
+
+  const sendDad = async () => {
+    const r = await voice<{ status: string }>('/send-dad-link', 'POST')
+    say(r.ok, r.ok ? 'Sending it to Dad from your WhatsApp — watch the log on the Dashboard.' : `${r.error} — use Copy link instead.`)
+  }
+
+  const createBatch = async (skipDad: boolean) => {
+    const policy_nos = cands.filter(c => ticked.has(c.policy_no)).map(c => c.policy_no)
+    if (!policy_nos.length) { say(false, 'Tick at least one customer.'); return }
+    setBusy(true)
+    const r = await voice<{ rejected: { policy_no: string, reason: string }[] }>('/batches', 'POST', { policy_nos, skip_dad: skipDad })
+    if (!r.ok) {
+      say(false, r.error === 'stale_data' ? 'The data is more than 3 days old — run a scrape first.' : r.error)
+    } else {
+      const rejected = r.data.rejected?.length ? ` ${r.data.rejected.length} left out (${r.data.rejected.map(x => REASON[x.reason] ?? x.reason).join(', ')}).` : ''
+      say(true, (skipDad ? 'Approved — calls start in calling hours. Sending Dad the FYI…' : 'Batch created — sending Dad the link…') + rejected)
+      await sendDad()
+    }
+    await Promise.all([loadCandidates(), refresh()])
+    setBusy(false)
+  }
+
+  const act = async (path: string, method = 'POST', body?: unknown) => {
+    const r = await voice(path, method, body)
+    if (!r.ok) say(false, r.error)
+    await refresh()
+    return r
+  }
+
+  const toggleCall = async (id: string) => {
+    if (openCall === id) { setOpenCall(null); return }
+    setOpenCall(id)
+    if (!(id in transcripts)) {
+      const r = await voice<{ transcript: string | null }>(`/calls/${encodeURIComponent(id)}`)
+      setTranscripts(t => ({ ...t, [id]: r.ok ? (r.data.transcript || 'No transcript (kept 90 days after the due date).') : r.error }))
+    }
+  }
+
+  const payments = useMemo(() => ov?.payments_due ?? [], [ov])
+  const today = todayYmd()
+
+  if (loading) return <div className="glass-card" style={{ padding: '1.5rem' }}><span className="spinner" /> Loading calls…</div>
+
+  if (notSetUp) {
+    return (
+      <div className="glass-card settings-section">
+        <h3><PhoneCall size={18} /> {notSetUp}</h3>
+        <p className="sub">{notSetUp === 'Voice calling is not set up'
+          ? 'Add the voice service address and token in Settings → Voice calling, then come back here.'
+          : 'Check the internet connection and the voice service address and token in Settings → Voice calling, then try again.'}
+          {' '}The rest of the app works as before.</p>
+        <button className="outline-btn btn-sm" onClick={openPage}><RefreshCw size={14} /> Try again</button>
+      </div>
+    )
+  }
+
+  const b = batch.batch
+  const bState = b ? BATCH_STATE[b.state] ?? [b.state, 'badge-grey'] : null
+
+  return (
+    <motion.div className="stack calls-page" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ gap: '1.25rem' }}>
+      {/* 1. Status strip */}
+      {ov?.test_mode && (
+        <div className="banner banner-warn"><FlaskConical size={16} /> Call test mode is on — every call, customers and Dad, goes to your test number.</div>
+      )}
+      <div className="kpis">
+        {([['plan', 'To call', cands.length, PhoneCall, '#a5b0ff'], ['payments', 'Payments due', payments.length, Wallet, '#f6c445'],
+          ['callback', 'Call back for Dad', ov?.call_back.length ?? 0, PhoneIncoming, '#ff8a8d'],
+          ['todos', 'To-dos', ov?.todos.length ?? 0, ListChecks, '#5ed48c']] as const).map(([id, label, n, Icon, color]) => (
+          <div key={id} className="glass-card kpi" onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' })}>
+            <span className="label"><Icon size={14} color={color} /> {label}</span>
+            <span className="value" style={{ color: n ? undefined : 'var(--text-muted)' }}>{n}</span>
+          </div>
+        ))}
+      </div>
+      <div className="glass-card strip">
+        <span><Clock size={14} /> Portal data from: <b>{when(ov?.last_sync_at ?? null)}</b></span>
+        <span><Wallet size={14} /> This month: <b>{rupees(ov?.month_spend_inr ?? 0)}</b> of {rupees(ov?.budget_inr ?? 0)}</span>
+        <span><Smartphone size={14} /> Your WhatsApp: {linked
+          ? <span className="badge badge-green">linked</span>
+          : <button className="outline-btn btn-sm" onClick={() => setScreen(true)}>Link my WhatsApp</button>}</span>
+        <span style={{ flex: 1 }} />
+        <button className="outline-btn btn-sm" onClick={openPage}><RefreshCw size={14} /> Refresh</button>
+      </div>
+      {message && (
+        <div className={`banner ${message.ok ? 'banner-ok' : 'banner-err'}`}>
+          {message.ok ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />} {message.text}
+        </div>
+      )}
+
+      {/* 2. Plan calls */}
+      <Section id="plan" icon={<PhoneCall size={18} color="#a5b0ff" />} title={`Plan calls (${cands.length})`}
+        sub="Customers due in the next 10 days who can be called. Untick anyone you don't want called, then send the list to Dad.">
+        {cands.length ? (
+          <table>
+            <thead><tr>
+              <th style={{ width: 36 }}><input type="checkbox" checked={ticked.size === cands.length}
+                onChange={e => setTicked(e.target.checked ? new Set(cands.map(c => c.policy_no)) : new Set())} /></th>
+              <th>Customer</th><th>Premium</th><th>Due</th><th>Language</th><th>Agreed to calls</th><th>Last outcome</th>
+            </tr></thead>
+            <tbody>
+              {cands.map(c => {
+                const left = daysLeft(c.to_date)
+                return (
+                  <tr key={c.policy_no}>
+                    <td><input type="checkbox" checked={ticked.has(c.policy_no)} onChange={e => setTicked(prev => {
+                      const next = new Set(prev); if (e.target.checked) next.add(c.policy_no); else next.delete(c.policy_no); return next
+                    })} /></td>
+                    <td><b>{c.display_name || c.name}</b><div className="row-sub">{c.policy_no}</div></td>
+                    <td>{rupees(c.premium)}</td>
+                    <td className="nowrap">{day(c.to_date)} <span className="desc">({left === 0 ? 'today' : `${left} day${left === 1 ? '' : 's'}`})</span></td>
+                    <td>
+                      <select className="input-field" style={{ padding: '0.25rem 0.4rem' }} value={c.preferred_language ?? ''}
+                        onChange={e => patchContact(c.mobile, { preferred_language: e.target.value || null })}>
+                        <option value="">Auto (Kannada first)</option>
+                        {Object.entries(LANGS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                      </select>
+                    </td>
+                    <td>
+                      <label className="switch">
+                        <input type="checkbox" checked={c.call_consent === 'yes'}
+                          onChange={e => patchContact(c.mobile, { call_consent: e.target.checked ? 'yes' : 'unknown' })} />
+                        <span className="track" />
+                      </label>
+                    </td>
+                    <td>{outcome(c.last_outcome)}{c.claimed_paid_but_pending && <span className="badge badge-amber" style={{ marginLeft: 6 }}>said paid — not renewed yet</span>}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        ) : <Empty text="Nobody to call right now." />}
+        {excluded.length > 0 && (
+          <div className="excluded">
+            <button className="link-btn" onClick={() => setShowExcluded(v => !v)}>
+              {showExcluded ? <ChevronDown size={14} /> : <ChevronRight size={14} />} Left out ({excluded.length})
+            </button>
+            {showExcluded && (
+              <table style={{ marginTop: 6 }}>
+                <tbody>
+                  {excluded.map(x => (
+                    <tr key={x.policy_no}>
+                      <td>{x.name}<div className="row-sub">{x.policy_no}</div></td>
+                      <td className="desc">{REASON[x.reason] ?? x.reason}</td>
+                      <td className="col-act">
+                        {x.reason === 'no_consent' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { call_consent: 'yes' })}>Agreed to calls</button>}
+                        {x.reason === 'do_not_call' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { do_not_call: false })}>Allow calls again</button>}
+                        {x.reason === 'wrong_number' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { wrong_number: false })}>Number is fixed</button>}
+                        {x.reason === 'shared_mobile' && <button className="outline-btn btn-sm" title="Only if everyone on this number is one family who can hear each other's renewal details"
+                          onClick={() => patchContact(x.mobile, { family_ok: true })}>Same family — call together</button>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+        <div className="actions">
+          <button className="premium-btn" disabled={busy || !ticked.size} onClick={() => createBatch(false)}>
+            <Send size={16} /> Send to Dad ({ticked.size})
+          </button>
+          <button className="outline-btn" disabled={busy || !ticked.size} onClick={() => createBatch(true)}>
+            Approve &amp; call now — skip Dad
+          </button>
+        </div>
+      </Section>
+
+      {/* 3. Current batch */}
+      <Section icon={<ListChecks size={18} color="#5ed48c" />} title="Current batch"
+        right={bState && <span className={`badge ${bState[1]}`}>{bState[0]}</span>}>
+        {b ? (
+          <>
+            <div className="meta">
+              Created {when(b.created_at)}{b.dad_approval === 'skipped_by_operator' && ' · approved by you (Dad got an FYI)'}
+              {b.state === 'awaiting_dad' && b.expires_at && ` · link valid until ${when(b.expires_at)}`}
+            </div>
+            {b.state === 'awaiting_dad' && b.approval_url && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                <button className="outline-btn btn-sm" onClick={() => navigator.clipboard.writeText(b.approval_url ?? '').then(() => say(true, 'Link copied.'))}>
+                  <Copy size={14} /> Copy link</button>
+                <button className="outline-btn btn-sm" onClick={sendDad}><Send size={14} /> Send again on WhatsApp</button>
+                <button className="outline-btn btn-sm" onClick={async () => { const r = await act('/batch/skip-dad', 'POST', { id: b.id }); if (r.ok) await sendDad() }}>
+                  Approve without Dad</button>
+                <button className="outline-btn btn-sm btn-stop" onClick={() => act('/batch/cancel', 'POST', { id: b.id })}>Cancel</button>
+              </div>
+            )}
+            {['approved', 'calling'].includes(b.state) && (
+              <button className="outline-btn btn-sm btn-stop" style={{ marginBottom: 10 }} onClick={() => act('/batch/cancel', 'POST', { id: b.id })}>Stop this batch</button>
+            )}
+            <table>
+              <thead><tr><th>Customer</th><th>Due</th><th>Tries</th><th>Result</th></tr></thead>
+              <tbody>
+                {batch.policies.map(p => (
+                  <tr key={p.policy_no}>
+                    <td>{p.name}</td>
+                    <td>{day(p.to_date)}</td>
+                    <td>{p.cycle_attempts}/3{p.next_try_at && <span className="desc"> · next {when(p.next_try_at)}</span>}</td>
+                    <td>{p.renewed ? <span className="badge badge-green">Renewed</span>
+                      : p.dad_excluded !== null ? <span className="badge badge-grey">Dad: skip{p.dad_excluded ? ` (${p.dad_excluded})` : ''}</span>
+                      : outcome(p.last_outcome) || <span className="desc">Not called yet</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        ) : <Empty text="No batch yet." />}
+      </Section>
+
+      {/* 4. Payments due */}
+      <Section id="payments" icon={<Wallet size={18} color="#f6c445" />} title={`Payments due (${payments.length})`}
+        sub="What customers promised on calls (or Dad told us). Overdue first.">
+        {payments.length ? (
+          <table>
+            <thead><tr><th>Customer</th><th>Premium</th><th>Will pay</th><th>Due date</th><th>From</th><th>What they said</th></tr></thead>
+            <tbody>
+              {payments.map(p => (
+                <tr key={p.policy_no}>
+                  <td><b>{p.name}</b></td>
+                  <td>{rupees(p.premium)}</td>
+                  <td className="nowrap" style={{ color: p.overdue ? '#ff8a8d' : p.promised_date === today ? '#fcd34d' : undefined }}>
+                    {p.promised_date ? day(p.promised_date) : 'No date'}{p.overdue && ' (overdue)'}
+                    {p.after_expiry ? <span className="badge badge-red" style={{ marginLeft: 6 }}>after expiry</span> : null}
+                  </td>
+                  <td>{day(p.to_date)}</td>
+                  <td>{p.source === 'dad' ? 'Dad' : 'Call'}</td>
+                  <td className="desc">{p.said}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : <Empty text="No open promises." />}
+      </Section>
+
+      {/* 5. Call back (for Dad) */}
+      <Section id="callback" icon={<PhoneIncoming size={18} color="#ff8a8d" />} title={`Call back — for Dad (${ov?.call_back.length ?? 0})`}
+        sub="Questions and requests only Dad can answer. Tick Done once he has called.">
+        {ov?.call_back.length ? (
+          <table><tbody>
+            {ov.call_back.map(t => (
+              <tr key={t.id}>
+                <td>{t.detail}</td>
+                <td className="col-time">{when(t.created_at)}</td>
+                <td className="col-act"><button className="outline-btn btn-sm" onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
+              </tr>
+            ))}
+          </tbody></table>
+        ) : <Empty text="Nobody is waiting for Dad." />}
+      </Section>
+
+      {/* 6. To-dos and upcoming tries */}
+      <Section id="todos" icon={<ListChecks size={18} color="#5ed48c" />} title={`To-dos (${ov?.todos.length ?? 0})`}>
+        {ov?.todos.length ? (
+          <table><tbody>
+            {ov.todos.map(t => (
+              <tr key={t.id}>
+                <td className="col-tag"><span className="badge badge-grey">{TODO_KIND[t.kind] ?? t.kind}</span></td>
+                <td>{t.detail}</td>
+                <td className="col-time">{when(t.created_at)}</td>
+                <td className="col-act"><button className="outline-btn btn-sm" onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
+              </tr>
+            ))}
+          </tbody></table>
+        ) : <Empty text="Nothing to do." />}
+      </Section>
+
+      <Section icon={<Clock size={18} color="#a5b0ff" />} title={`Upcoming tries (${upcoming.length})`}
+        sub="Automatic retries for customers who didn't pick up. Cancel to stop calling someone this cycle.">
+        {upcoming.length ? (
+          <table>
+            <thead><tr><th>Customer</th><th>Try</th><th>When</th><th className="col-act" /></tr></thead>
+            <tbody>
+            {upcoming.map(u => (
+              <tr key={u.policy_no}>
+                <td>{u.name}</td>
+                <td>{u.try_no} of 3</td>
+                <td className="nowrap">{when(u.next_try_at)} <span className="desc">· {u.slot}</span></td>
+                <td className="col-act">
+                  <button className="outline-btn btn-sm" onClick={() => act(`/policies/${encodeURIComponent(u.policy_no)}/cancel-retry`)}>Cancel</button>
+                </td>
+              </tr>
+            ))}
+          </tbody></table>
+        ) : <Empty text="No retries scheduled." />}
+      </Section>
+
+      {/* 7. Recent calls */}
+      <Section icon={<History size={18} color="#b5bac1" />} title="Recent calls">
+        {ov?.recent_calls.length ? (
+          <table>
+            <thead><tr><th /><th>Who</th><th>When</th><th>Language</th><th>Outcome</th><th>Summary</th></tr></thead>
+            <tbody>
+              {ov.recent_calls.flatMap(c => {
+                const rows = [
+                  <tr key={c.id} style={{ cursor: 'pointer' }} onClick={() => toggleCall(c.id)}>
+                    <td>{openCall === c.id ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</td>
+                    <td>{c.kind === 'customer' ? c.name || 'Customer' : 'Dad (evening summary)'}{c.try_no && c.kind === 'customer' ? <span className="desc"> · try {c.try_no}</span> : null}</td>
+                    <td className="nowrap">{when(c.placed_at)}</td>
+                    <td>{c.language ? LANGS[c.language] ?? c.language : ''}</td>
+                    <td>{c.disposition ? OUTCOME[c.disposition] ?? c.disposition : c.connected === null ? <span className="desc">waiting…</span> : c.connected ? 'Answered' : 'Not answered'}
+                      {c.needs_review ? <span className="badge badge-amber" style={{ marginLeft: 6 }}>needs review</span> : null}</td>
+                    <td className="desc">{c.summary}</td>
+                  </tr>,
+                ]
+                if (openCall === c.id) {
+                  rows.push(<tr key={`${c.id}-t`}><td /><td colSpan={5}>
+                    <pre className="transcript">{transcripts[c.id] ?? 'Loading…'}</pre>
+                  </td></tr>)
+                }
+                return rows
+              })}
+            </tbody>
+          </table>
+        ) : <Empty text="No calls yet." />}
+      </Section>
+
+      {screen && <RemoteScreen name="operator_whatsapp" onClose={() => setScreen(false)}
+        closeBrowserOnExit={!status?.running} interactive={!status?.running} />}
+    </motion.div>
+  )
+}

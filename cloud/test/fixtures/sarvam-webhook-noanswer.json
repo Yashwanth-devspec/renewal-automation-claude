@@ -1,0 +1,9 @@
+{
+  "_note": "PROVISIONAL: replace with a real no-answer payload from the Phase 2 test calls.",
+  "attempt_id": "att_test_0002",
+  "call_status": "no_answer",
+  "connected": false,
+  "duration_seconds": 0,
+  "final_agent_variables": {},
+  "interaction_transcript": []
+}
