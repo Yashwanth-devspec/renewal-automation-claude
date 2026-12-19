@@ -99,6 +99,14 @@ export function dayLabel(ymd: string, withYear = false): string {
   return withYear ? `${label} ${ymd.slice(0, 4)}` : label;
 }
 
+const WEEKDAY_ABBR = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** "Mon, 21 Dec 2026" — how a date is said aloud, with its weekday. */
+export function weekdayLabel(ymd: string): string {
+  const wd = WEEKDAY_ABBR[new Date(`${ymd}T00:00:00Z`).getUTCDay()] ?? '';
+  return `${wd}, ${dayLabel(ymd, true)}`;
+}
+
 /**
  * A callback time from the agent. A zone-less date-time is IST (customers speak IST); a bare
  * "17:00" / "5 pm" / "5:30pm" is that time on the call's IST day. Null when unreadable.

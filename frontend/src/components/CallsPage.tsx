@@ -41,7 +41,7 @@ const REASON: Record<string, string> = {
   renewed: 'Already renewed', do_not_call: 'Do not call', wrong_number: 'Wrong number', own_number: 'Our own number',
   invalid_mobile: 'No valid mobile', no_consent: 'Not agreed to calls yet', attempts: '3 tries used', dad_says_paid: 'Dad says paid',
   claims_paid: 'Said they paid', open_promise: 'Promised to pay', past_due: 'Due date passed', too_early: 'Not due yet',
-  retry_scheduled: 'Retry already booked (see Upcoming tries)', shared_mobile: 'Number shared by different names — check it',
+  retry_scheduled: 'Retry already booked (see Upcoming tries)', shared_mobile: 'One number, different names',
 }
 const BATCH_STATE: Record<string, [string, string]> = {
   awaiting_dad: ['Waiting for Dad', 'badge-amber'], approved: ['Approved — calls start in calling hours', 'badge-blue'],
@@ -292,6 +292,8 @@ export default function CallsPage() {
                         {x.reason === 'no_consent' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { call_consent: 'yes' })}>Agreed to calls</button>}
                         {x.reason === 'do_not_call' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { do_not_call: false })}>Allow calls again</button>}
                         {x.reason === 'wrong_number' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { wrong_number: false })}>Number is fixed</button>}
+                        {x.reason === 'shared_mobile' && <button className="outline-btn btn-sm" title="Only if everyone on this number is one family who can hear each other's renewal details"
+                          onClick={() => patchContact(x.mobile, { family_ok: true })}>Same family — call together</button>}
                       </td>
                     </tr>
                   ))}

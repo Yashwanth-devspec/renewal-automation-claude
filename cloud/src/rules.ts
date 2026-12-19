@@ -1,5 +1,5 @@
 import { indianMobile } from './sarvam';
-import { addDays, daysBetween, istDate, parseCallbackAt, resolveSpokenDate, slotOf, slotStart } from './time';
+import { addDays, daysBetween, istDate, parseCallbackAt, resolveSpokenDate, slotOf, slotStart, weekdayLabel } from './time';
 import type { CallResult, ContactRow, Disposition, PolicyRow, PromiseRow, Settings, Slot, TodoRow } from './types';
 
 export type Exclusion = 'renewed' | 'do_not_call' | 'wrong_number' | 'own_number' | 'invalid_mobile'
@@ -46,7 +46,7 @@ export function callable(p: PolicyRow, c: ContactRow, ctx: CallableCtx, todayYmd
   const mobile = indianMobile(p.mobile);
   if (mobile && s.ownNumbers.some((n) => indianMobile(n) === mobile)) return 'own_number';
   if (!mobile) return 'invalid_mobile';
-  if (ctx.sharedMobile) return 'shared_mobile';
+  if (ctx.sharedMobile && !c.family_ok) return 'shared_mobile';   // unless marked "same family"
   if (s.consentRequired && c.call_consent !== 'yes') return 'no_consent';
   if (p.cycle_attempts >= MAX_TRIES) return 'attempts';
   const synced = Date.parse(ctx.lastSyncAt) || 0;
@@ -261,27 +261,64 @@ const RELATION: Record<string, string> = {
 const joinAnd = (xs: string[]): string => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 const amount = (v: string): number => Number(String(v).replace(/[,₹\s]/g, '')) || 0;
 
-/** One or two sentences of policy facts, spoken only when the customer asks. */
-export function policyFacts(p: PolicyRow): string {
-  const product = p.product ? p.product.toLowerCase().replace(/(^|\s)(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase()) : 'Your policy';
+const productName = (p: PolicyRow): string => (p.product
+  ? p.product.toLowerCase().replace(/(^|\s)(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase()) : 'Policy');
+
+/** Who is covered and for how much: "covers you and your spouse; sum insured ₹5,00,000". `self` = the
+ * policyholder is the person on the phone; otherwise no "you"/"your" and no relationship to the caller is implied. */
+function coverage(p: PolicyRow, self: boolean): string {
   let rels: string[] = [];
   try { rels = (JSON.parse(p.members) as unknown[]).map((r) => String(r).toUpperCase().replace(/_/g, ' ')); } catch { /* none */ }
-  const self = rels.includes('SELF');
+  const holder = rels.includes('SELF');
   const counts = new Map<string, number>();
   for (const r of rels.filter((x) => x !== 'SELF')) counts.set(r, (counts.get(r) ?? 0) + 1);
   const others = [...counts].map(([r, n]) => {
     const word = RELATION[r] ?? r.toLowerCase();
     return n > 1 ? `${n} ${word}s` : word;
   });
-  if (others.length) others[0] = `your ${others[0]}`;
-  const who = [...(self ? ['you'] : []), ...others];
+  if (others.length && self) others[0] = `your ${others[0]}`;
+  else if (others.length && !holder) others[0] = `the policyholder's ${others[0]}`;
+  const who = [...(holder ? [self ? 'you' : 'the policyholder'] : []), ...others];
   const parts: string[] = [];
   if (who.length) parts.push(`covers ${joinAnd(who)}`);
   const si = amount(p.sum_insured);
   const bonus = amount(p.cumulative_bonus);
   if (si) parts.push(bonus ? `sum insured ${inr(si)} + no-claim bonus ${inr(bonus)} = total cover ${inr(si + bonus)}`
     : `sum insured ${inr(si)}`);
-  let text = parts.length ? `${product}: ${parts.join('; ')}.` : `${product}.`;
-  if (amount(p.addon_premium) > 0) text += ' Includes add-on cover.';
+  let text = parts.join('; ');
+  if (amount(p.addon_premium) > 0) text += `${text ? '. ' : ''}Includes add-on cover`;
   return text;
 }
+
+/** One or two sentences of policy facts, spoken only when the customer asks. */
+export function policyFacts(p: PolicyRow, self = true): string {
+  const c = coverage(p, self);
+  return c ? `${productName(p)}: ${c}.` : `${productName(p)}.`;
+}
+
+const relativeDay = (todayYmd: string, ymd: string): string => {
+  const d = daysBetween(todayYmd, ymd);
+  return d === 0 ? 'today' : d === 1 ? 'tomorrow' : d === -1 ? 'yesterday' : d > 1 ? `in ${d} days` : `${-d} days ago`;
+};
+
+/** {{policies}} line: holder, product, number, renewal date and premium. */
+export function policyLine(p: PolicyRow): string {
+  return `${holderName(p)} — ${productName(p)}, policy no. ${p.policy_no}, renewal date ${weekdayLabel(p.to_date)}, `
+    + `premium ${inr(p.premium) || p.premium}`;
+}
+
+/** {{policy_facts}} line: the verified renewal facts, then what the policy covers. */
+export function factLine(p: PolicyRow, self: boolean, todayYmd: string): string {
+  const c = coverage(p, self);
+  const facts = `${holderName(p)} — ${productName(p)}: renewal date ${weekdayLabel(p.to_date)} (${relativeDay(todayYmd, p.to_date)}), `
+    + `premium ${inr(p.premium) || p.premium}.`;
+  return c ? `${facts} ${c.charAt(0).toUpperCase()}${c.slice(1)}.` : facts;
+}
+
+/** Sum of the premiums, or '' when any premium is not a number (never guessed). */
+export function totalPremium(ps: PolicyRow[]): string {
+  const nums = ps.map((p) => Number(String(p.premium).replace(/[,₹\s]/g, '')));
+  return ps.length && nums.every((n) => String(n) !== '' && Number.isFinite(n) && n > 0) ? inr(nums.reduce((a, b) => a + b, 0)) : '';
+}
+
+const holderName = (p: PolicyRow): string => p.name.toLowerCase().replace(/(^|[\s.])(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase());

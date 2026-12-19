@@ -10,7 +10,14 @@ Status: **to do** (needs the operator's Sarvam account). The Worker's Sarvam ada
   - Opening: "Namaskara, I'm the assistant of Shiva sir, your insurance advisor. I'm calling on
     his behalf about your Star Health policy renewal. Is this a good time to speak?" then
     "Am I speaking with {name}?" (Dad writes the Kannada/Telugu wording.)
-  - Variables: `name`, `policies`, `policy_facts`, `benefit_lines`, `language`, `advisor_name`.
+  - Input variables the Worker fills on every call (use these exact names in the prompt):
+    `name`, `language` (kn/te/hi/en), `advisor_name`, `today` ("Mon, 21 Dec 2026"),
+    `policies` (one line per policy: holder — product, policy no., renewal date, premium),
+    `policy_facts` (one line per policy: holder — product: renewal date (in N days / today / N days ago),
+    premium. Covers …), `total_premium` ("₹20,500", blank if any premium is unknown), `benefit_lines`,
+    plus `due_date`, `last_outcome`, `family_ok` (yes/no), `try_no` for the prompt to use if wanted.
+  - A number with policies under different names is only called after the operator marks it
+    "Same family" in the Calls tab; then `policies` lists every policyholder on it.
   - Languages kn/te/hi/en; start in `language`; switch when the customer speaks a full sentence
     in another language or asks. Kannada with English words is not a switch.
   - Rules: max 3 minutes, aim for 1; never mention a grace period; one nudge if the promised

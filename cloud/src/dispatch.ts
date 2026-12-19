@@ -1,8 +1,8 @@
 import { getSettings, loadPolicyFacts, type PolicyFacts, titleCase, uid } from './db';
 import { webhookUrl } from './http';
-import { bestSlot, callable, inr, MAX_TRIES, policyFacts } from './rules';
+import { bestSlot, callable, differentPeople, factLine, inr, MAX_TRIES, policyLine, totalPremium } from './rules';
 import { type PlaceCall, placeCall } from './sarvam';
-import { addDays, dayLabel, inCallingWindow, istDate, istMonth, slotOf } from './time';
+import { addDays, dayLabel, inCallingWindow, istDate, istMonth, slotOf, weekdayLabel } from './time';
 import type { BatchRow, Env, PolicyRow, Settings, Slot } from './types';
 
 export type Placer = (env: Env, s: Settings, req: PlaceCall) => Promise<{ attemptId: string }>;
@@ -42,17 +42,21 @@ async function budgetTodo(db: D1Database, now: Date, s: Settings): Promise<void>
 
 interface Due { f: PolicyFacts; batch: BatchRow; tryNo: number }
 
-function variables(group: Due[], s: Settings): Record<string, string> {
+function variables(group: Due[], s: Settings, now: Date): Record<string, string> {
   const c = group[0].f.contact;
-  const ps = group.map((d) => d.f.policy);
+  const ps = group.map((d) => d.f.policy).sort((a, b) => a.to_date.localeCompare(b.to_date) || a.name.localeCompare(b.name));
   const last = group.map((d) => d.f.last).filter((l) => l).sort((a, b) => (a!.at < b!.at ? 1 : -1))[0];
+  const name = c.display_name || titleCase(ps[0].name);
+  const today = istDate(now);
   return {
-    name: c.display_name || titleCase(ps[0].name),
+    name,
     language: c.preferred_language ?? 'kn',
     advisor_name: ADVISOR_NAME,
-    policies: ps.map((p) => `${titleCase(p.product || 'Policy')} — premium ${inr(p.premium) || p.premium}, due ${dayLabel(p.to_date, true)}`).join('\n'),
-    policy_facts: ps.map(policyFacts).join('\n'),
-    due_date: dayLabel(ps.map((p) => p.to_date).sort()[0], true),
+    today: weekdayLabel(today),
+    policies: ps.map(policyLine).join('\n'),
+    policy_facts: ps.map((p) => factLine(p, !differentPeople([name, p.name]), today)).join('\n'),
+    total_premium: totalPremium(ps),
+    due_date: dayLabel(ps[0].to_date, true),
     last_outcome: last?.disposition ?? '',
     benefit_lines: s.benefitLines.join('\n'),
     family_ok: c.family_ok ? 'yes' : 'no',
@@ -135,7 +139,7 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
     const tryNo = Math.max(...group.map((d) => d.tryNo));
     let attemptId: string;
     try {
-      ({ attemptId } = await place(env, s, { to: mobile, agent: 'customer', variables: variables(group, s),
+      ({ attemptId } = await place(env, s, { to: mobile, agent: 'customer', variables: variables(group, s, now),
         webhookUrl: webhookUrl(env.PUBLIC_URL, env.WEBHOOK_SECRET) }));
     } catch (e) {
       console.error('placeCall failed', (e as Error).message);

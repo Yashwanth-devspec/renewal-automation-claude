@@ -203,16 +203,50 @@ describe('dispatchTick — guards and batch state', () => {
 describe('call variables', () => {
   it('name, language, advisor, benefit lines and policy facts', async () => {
     await contact(1, { display_name: 'Ramesh K', preferred_language: 'te' }); await contact(2, { display_name: 'Anu' });
-    await policy('A', 1, { members: '["SELF","SPOUSE"]' }); await policy('B', 2);
+    await policy('A', 1, { name: 'RAMESH K', members: '["SELF","SPOUSE"]' }); await policy('B', 2, { name: 'ANU' });
     await batch(['A', 'B']);
     await setting('benefitLines', ['Cashless at 14,000+ hospitals', 'Tax benefit under 80D']);
     await tick();
     const v = placed.find((p) => p.to === fakeMobile(1))?.variables;
     expect(v).toMatchObject({ name: 'Ramesh K', language: 'te', advisor_name: 'Shiva',
       benefit_lines: 'Cashless at 14,000+ hospitals\nTax benefit under 80D' });
-    expect(v?.policy_facts).toContain('covers you and your spouse');
-    expect(v?.policies).toContain('due 28 Dec 2026');
+    expect(v?.policy_facts).toContain('Covers you and your spouse');
+    expect(v?.policies).toContain('renewal date Mon, 28 Dec 2026');
     expect(placed.find((p) => p.to === fakeMobile(2))?.variables.language).toBe('kn');
+  });
+
+  it('matches the agent prompt: policies with holder and number, facts with date and premium, total, today', async () => {
+    // Monday 21 Dec 2026, 10:30 IST. Two policyholders of one family on one number.
+    await contact(1, { display_name: 'Ramesh K', family_ok: 1 });
+    await policy('1111000000000001', 1, { name: 'RAMESH K', premium: '12500', to_date: '2026-12-28', members: '["SELF","SPOUSE"]' });
+    await policy('1111000000000002', 1, { name: 'LAKSHMI R', premium: '8000', to_date: '2026-12-21', members: '["SELF"]' });
+    await batch(['1111000000000001', '1111000000000002']);
+    await tick();
+    expect(placed).toHaveLength(1);
+    const v = placed[0].variables;
+    expect(v.today).toBe('Mon, 21 Dec 2026');
+    expect(v.total_premium).toBe('₹20,500');
+    expect(v.policies.split('\n')).toEqual([
+      'Lakshmi R — Family Health Optima, policy no. 1111000000000002, renewal date Mon, 21 Dec 2026, premium ₹8,000',
+      'Ramesh K — Family Health Optima, policy no. 1111000000000001, renewal date Mon, 28 Dec 2026, premium ₹12,500',
+    ]);
+    const facts = v.policy_facts.split('\n');
+    expect(facts[0]).toBe('Lakshmi R — Family Health Optima: renewal date Mon, 21 Dec 2026 (today), premium ₹8,000. '
+      + 'Covers the policyholder; sum insured ₹5,00,000.');
+    expect(facts[1]).toBe('Ramesh K — Family Health Optima: renewal date Mon, 28 Dec 2026 (in 7 days), premium ₹12,500. '
+      + 'Covers you and your spouse; sum insured ₹5,00,000.');
+  });
+
+  it('a number shared by different names is called only once marked "same family"', async () => {
+    await contact(1, { display_name: 'Ramesh K' });
+    await policy('A', 1, { name: 'RAMESH K' }); await policy('B', 1, { name: 'LAKSHMI R' });
+    await batch(['A', 'B']);
+    await tick();
+    expect(placed).toHaveLength(0);
+    // The operator ticks "Same family" in Left out and plans the calls again.
+    await DB().batch([DB().prepare('UPDATE contacts SET family_ok = 1'), DB().prepare("UPDATE batches SET state = 'approved'")]);
+    await tick();
+    expect(placed).toHaveLength(1);
   });
 
   it('policyFacts', () => {
