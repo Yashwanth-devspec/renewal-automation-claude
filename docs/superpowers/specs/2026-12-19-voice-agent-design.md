@@ -344,6 +344,9 @@ agent's service calls — newer rules push regulated businesses' service calls o
 series), DPDP Act notice, and a pilot with consenting customers (roadmap Phase 6). The
 design supports this via `call_consent`, DNC, calling hours and India-region storage.
 
+Recommended, not a blocker (operator's view: this is a small reminder assistant for Dad's own
+customers): Dad mentions the AI reminder assistant to his Star Health sales manager in passing.
+
 ## 12. Decisions
 
 Made by the operator:
