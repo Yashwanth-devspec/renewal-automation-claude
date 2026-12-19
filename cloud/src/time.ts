@@ -1,0 +1,93 @@
+import type { Slot } from './types';
+
+const IST_MIN = 330; // UTC+05:30
+const DAY_MS = 86_400_000;
+
+/** A Date shifted so its UTC fields read as IST wall-clock time. */
+const shifted = (now: Date): Date => new Date(now.getTime() + IST_MIN * 60_000);
+const ymd = (d: Date): string => d.toISOString().slice(0, 10);
+const parseYmd = (s: string): Date => new Date(`${s}T00:00:00Z`);
+
+export const istDate = (now: Date): string => ymd(shifted(now));
+export const istMonth = (now: Date): string => istDate(now).slice(0, 7);
+export const daysBetween = (from: string, to: string): number =>
+  Math.round((parseYmd(to).getTime() - parseYmd(from).getTime()) / DAY_MS);
+export const addDays = (day: string, n: number): string => ymd(new Date(parseYmd(day).getTime() + n * DAY_MS));
+
+/** IST minutes since midnight. */
+const istMinutes = (now: Date): number => {
+  const s = shifted(now);
+  return s.getUTCHours() * 60 + s.getUTCMinutes();
+};
+
+export function inCallingWindow(now: Date, noSundayCalls: boolean): boolean {
+  const m = istMinutes(now);
+  if (m < 10 * 60 || m >= 19 * 60) return false;
+  return !(noSundayCalls && shifted(now).getUTCDay() === 0);
+}
+
+export const SLOTS: readonly Slot[] = ['morning', 'lunch', 'evening'];
+const SLOT_START_MIN: Record<Slot, number> = { morning: 10 * 60, lunch: 12 * 60, evening: 16 * 60 };
+
+export function slotOf(now: Date): Slot | null {
+  const m = istMinutes(now);
+  if (m < 10 * 60 || m >= 19 * 60) return null;
+  if (m < 12 * 60) return 'morning';
+  if (m < 16 * 60) return 'lunch';
+  return 'evening';
+}
+
+/** The instant 30 minutes into the slot on an IST day. */
+export function slotStart(day: string, slot: Slot): Date {
+  return new Date(parseYmd(day).getTime() + (SLOT_START_MIN[slot] + 30 - IST_MIN) * 60_000);
+}
+
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+  'september', 'october', 'november', 'december'];
+
+function monthIndex(word: string): number {
+  const w = word.toLowerCase();
+  return MONTHS.findIndex((m) => m === w || (w.length >= 3 && m.startsWith(w)));
+}
+
+function validDay(y: number, m: number, d: number): string | null {
+  const dt = new Date(Date.UTC(y, m, d));
+  return dt.getUTCMonth() === m && dt.getUTCDate() === d ? ymd(dt) : null;
+}
+
+/** English date phrases as the agent returns them → YYYY-MM-DD relative to the call day; else null. */
+export function resolveSpokenDate(text: string, callDay: string): string | null {
+  const t = (text || '').trim().toLowerCase().replace(/[,.]/g, '').replace(/\s+/g, ' ');
+  if (!t) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+  if (t === 'today') return callDay;
+  if (t === 'tomorrow') return addDays(callDay, 1);
+  if (t === 'day after tomorrow') return addDays(callDay, 2);
+
+  const wd = WEEKDAYS.indexOf(t);
+  if (wd >= 0) {
+    const today = parseYmd(callDay).getUTCDay();
+    return addDays(callDay, ((wd - today + 7) % 7) || 7);
+  }
+
+  const [y, mo, d] = callDay.split('-').map(Number);
+  const nth = /^(\d{1,2})(st|nd|rd|th)?$/.exec(t);
+  if (nth) {
+    const day = Number(nth[1]);
+    const thisMonth = validDay(y, mo - 1, day);
+    if (thisMonth && day >= d) return thisMonth;
+    return validDay(mo === 12 ? y + 1 : y, mo % 12, day);
+  }
+
+  const dm = /^(\d{1,2})(?:st|nd|rd|th)? ([a-z]+)$/.exec(t) ?? null;
+  const md = /^([a-z]+) (\d{1,2})(?:st|nd|rd|th)?$/.exec(t) ?? null;
+  const dayNum = dm ? Number(dm[1]) : md ? Number(md[2]) : 0;
+  const mIdx = dm ? monthIndex(dm[2]) : md ? monthIndex(md[1]) : -1;
+  if (mIdx >= 0 && dayNum) {
+    const thisYear = validDay(y, mIdx, dayNum);
+    if (thisYear && thisYear >= callDay) return thisYear;
+    return validDay(y + 1, mIdx, dayNum);
+  }
+  return null;
+}
