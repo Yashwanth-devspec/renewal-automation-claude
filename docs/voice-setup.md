@@ -97,8 +97,8 @@ The free Workers plan is enough: about 300 cron runs and a few hundred requests 
    Sarvam refuses a call (422 "Agent variables … not found") when the Worker sends a variable the
    agent doesn't declare, so add **all** of these as input variables (empty default, "Include in
    context" on): customer agent — `name`, `advisor_name`, `today`, `policies`, `policy_facts`,
-   `total_premium`, `due_date`, `last_outcome`, `benefit_lines`, `family_ok`, `try_no`
-   (`language` is built in); Dad agent — `summary`.
+   `total_premium`, `due_date`, `last_outcome`, `benefit_lines`, `family_ok`, `try_no`, `language`;
+   Dad agent — `summary`, `language`.
 4. Open Deploy with code → **Instant** and pick each agent and the rented number. Note:
    - each agent's **app id** and its published **version** (e.g. v9),
    - the **connection id** and the **agent phone number** (the rented number).

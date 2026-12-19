@@ -2,7 +2,7 @@
 
 Status: **first real test call worked (19 Dec 2026)** with the documented request format.
 Learned: every variable sent must be declared on the agent, else 422 "Agent variables … not found"
-(`language` was accepted without being declared). Webhook payload still to confirm from a call log. Agent prompts: `docs/sarvam-agent-prompt.md`.
+(`language` too: the Dad agent refused it until it was declared). Webhook payload still to confirm from a call log. Agent prompts: `docs/sarvam-agent-prompt.md`.
 
 ## 0. Sarvam's documented format (voice-agents/api/instant-outbound)
 
