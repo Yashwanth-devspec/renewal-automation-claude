@@ -55,6 +55,8 @@ export interface Env {
   WEBHOOK_SECRET: string;
   SARVAM_API_KEY: string;
   SARVAM_BASE_URL: string;
+  SARVAM_ORG_ID: string;
+  SARVAM_WORKSPACE_ID: string;
   PUBLIC_URL: string;
 }
 

@@ -1,0 +1,56 @@
+# Sarvam proof of concept (Phase 2) — checklist and findings
+
+Status: **to do** (needs the operator's Sarvam account). The Worker's Sarvam adapter
+(`cloud/src/sarvam.ts`) and its test fixtures are **provisional** until this is filled in.
+
+## 1. Set up in Sarvam's console
+
+- Rent the number (Vobiz). Note the caller ID customers will see.
+- **Customer agent**
+  - Opening: "Namaskara, I'm the assistant of Shiva sir, your insurance advisor. I'm calling on
+    his behalf about your Star Health policy renewal. Is this a good time to speak?" then
+    "Am I speaking with {name}?" (Dad writes the Kannada/Telugu wording.)
+  - Variables: `name`, `policies`, `policy_facts`, `benefit_lines`, `language`, `advisor_name`.
+  - Languages kn/te/hi/en; start in `language`; switch when the customer speaks a full sentence
+    in another language or asks. Kannada with English words is not a switch.
+  - Rules: max 3 minutes, aim for 1; never mention a grace period; one nudge if the promised
+    date is after the due date; read promised dates back; say `policy_facts` only if asked
+    (max two sentences, optionally one `benefit_lines` sentence); never give links, discounts or
+    claim promises; say it is an AI assistant if asked; tell nothing to anyone but `{name}`;
+    hand-off line: "That's a good question — Shiva sir will call you back about it personally."
+  - Outputs: `disposition` (one of: will_pay, already_paid, send_notice, callback_requested,
+    question_for_advisor, wants_human, not_renewing, complaint, needs_human, wrong_number,
+    do_not_call, not_policyholder), `promised_date_text` (English or YYYY-MM-DD),
+    `callback_at` (ISO time), `whatsapp_requested`, `questions` (JSON list), `summary`
+    (one sentence for Dad), `dnc_requested`, `name_confirmed`, `language` (kn/te/hi/en),
+    `explicit_language_request`, `confident`.
+- **Dad agent**: speaks `summary` in `language`; max 3 minutes.
+- Note the org id, workspace id and both agent ids → `wrangler.toml` vars and the dashboard
+  Settings. Put the API key in the Worker: `npx wrangler secret put SARVAM_API_KEY`.
+
+## 2. Test calls (all to the test number)
+
+Use the dashboard's test call, or:
+
+```bash
+curl -X POST "$WORKER/api/test-call" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"agent":"customer","variables":{"name":"Test","policies":"Family Health Optima, ₹12,500, due 25 Dec","language":"kn","advisor_name":"Shiva"}}'
+```
+
+1. Kannada, "I'll pay Monday".
+2. Reply in Telugu after the Kannada opening (language switch).
+3. "Send the notice on WhatsApp".
+4. Don't answer.
+5. Ask "what benefits do I get?" (policy facts only when asked).
+6. Call the Sarvam number back from a phone (forwarding to Dad?).
+
+## 3. Findings to record here
+
+- Create-call endpoint, auth header and body that worked:
+- Webhook payload shape (paste one anonymised connected and one no-answer payload into
+  `cloud/test/fixtures/`); is it signed? (if yes, switch `checkWebhook` to the signature):
+- Do campaigns support per-contact variables, retries and calling windows?
+- Language switch quality (kn → te):
+- Caller ID seen by the customer:
+- Inbound: can calls to the number be forwarded to Dad? Does Sarvam report inbound calls
+  (to cancel retries)?
+- Real cost per minute (update the `costPerMinuteInr` setting if not ₹4):

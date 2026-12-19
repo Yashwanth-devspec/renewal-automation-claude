@@ -1,8 +1,10 @@
 import { env } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { reset } from './helpers';
 import { getSettings, putSettings } from '../src/db';
 
 describe('settings', () => {
+  beforeEach(reset);
   it('returns safe defaults on an empty database', async () => {
     const s = await getSettings(env.DB);
     expect(s).toMatchObject({
