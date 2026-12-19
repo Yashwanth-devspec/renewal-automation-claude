@@ -1,6 +1,6 @@
 # StarRenewals — AI Voice Calling & Follow-up Design
 
-Date: 2026-12-19 · Status: draft for review · Covers roadmap Phases 2–4
+Date: 2026-12-19 · Status: awaiting operator approval · Covers roadmap Phases 2–4
 
 ## 1. Intent
 
@@ -110,6 +110,11 @@ preferences, calls, promises, batches). The Mac's `renewals.csv` stays the per-s
 list. The Mac never needs to be on for cloud jobs to run; when it opens, the dashboard reads
 CRM data from the cloud.
 
+**Dispatching calls (builder's call):** prefer Sarvam's **campaigns** (per-contact variables,
+retries, calling windows, per-call result webhooks) over placing each call individually, if
+they support what §8.3 needs — this keeps the cloud helper small. Use instant outbound calls
+for Dad's calls and for one-off callbacks. Verify against Sarvam's docs before planning.
+
 **Builder's call / proposed stack (operator did not specify the how):** Python FastAPI (same as
 the Mac backend, shared models) on Google Cloud Run in `asia-south1` (Mumbai), Firestore for
 storage, Cloud Scheduler hitting a `/tick` endpoint every 5 minutes, Secret Manager for the
@@ -133,13 +138,14 @@ do-not-call / wrong-number belong to the phone number, not the policy.
   Only fields needed for calling are uploaded — no DOB, no PDFs.
 - **batch** — `id`, `created_at`, `created_by` (operator), `customer_ids`, `state`
   (draft → awaiting_dad → approved → calling → done | cancelled), `dad_approval`
-  (pending / approved / skipped_by_operator), `dad_excluded_ids`, `approved_at`,
+  (pending / approved / skipped_by_operator), `dad_excluded` (policy → optional reason), `approved_at`,
   `approval_link_token`, `expires_at`.
 - **call** — `id`, `batch_id` (null for Dad calls), `kind` (customer / dad_summary /
   dad_heads_up / dad_approval_request), `policy_no`, `attempt_no`, `sarvam_attempt_id`,
   `scheduled_for`, `started_at`, `ended_at`, `connected`, `disposition`, `language`,
   `transcript`, `extracted` (see §9), `summary` (one line), `raw_payload`.
-- **promise** — `policy_no`, `promised_date`, `after_expiry` (bool), `source_call_id`, `state`
+- **promise** — `policy_no`, `promised_date`, `after_expiry` (bool), `source` (call / Dad),
+  `source_call_id`, `state`
   (open / kept / broken / superseded), `dad_notified_at`.
 - **task** — scheduled next actions: `type` (retry_call / callback / dad_heads_up /
   send_whatsapp_notice / escalate_to_dad), `policy_no`, `due_at`, `state`, `reason`.
@@ -172,6 +178,12 @@ do-not-call / wrong-number belong to the phone number, not the policy.
                       [ Approve 7 calls ]
    ```
    Dad unticks and approves → batch `approved` → calls dispatched (within calling hours).
+   **Untick reasons are optional** (operator's decision). A plain untick skips the customer
+   for this batch only. If Dad also taps a reason, it is remembered:
+   - *Paid* → customer marked "Dad says paid", left out of new batches until the next scrape
+     confirms renewal (if still pending after that scrape, they reappear, flagged).
+   - *Will pay on…* (date picker) → creates a promise (source = Dad), same lifecycle as §8.5.
+   - *Don't call* → sets `do_not_call` (reason "Dad"); operator can clear it in the dashboard.
    The dashboard shows "Waiting for Dad" until then; the operator can still switch to
    skip-approval at any time.
 5. **Skip Dad's approval:** batch goes straight to `approved` with
@@ -309,18 +321,32 @@ from the transcript (docs.sarvam.ai could not be read while writing this).
 ## 11. Before calling real customers (not built here)
 
 Customer consent for automated calls, the Sarvam/Vobiz number's registration and TRAI
-compliance, DPDP Act notice, and a pilot with consenting customers (roadmap Phase 6). The
+compliance (ask Sarvam/Vobiz which number series and rules apply to an individual insurance
+agent's service calls — newer rules push regulated businesses' service calls onto special
+series), DPDP Act notice, and a pilot with consenting customers (roadmap Phase 6). The
 design supports this via `call_consent`, DNC, calling hours and India-region storage.
 
-## 12. Open questions
+## 12. Decisions
 
-1. ~~Approval link delivery~~ — settled by the operator: sent from the operator's own
-   WhatsApp via the Mac automation (§8.1).
-2. Do automatic retries/callbacks need Dad's approval again, or does the original approval
-   cover them? (Assumed: covered.)
-3. ~~Identity check~~ — settled by the operator in §8.2 (name confirmation only, no DOB).
-4. Default language for the first sentence when unknown?
-5. Heads-up timing: morning of the promised date, day before, or both?
+Made by the operator:
+- Approval link reaches Dad from the operator's own WhatsApp via the Mac (§8.1).
+- Operator can skip Dad's approval; Dad then gets an FYI (§8.1).
+- Opening line and name-only confirmation, no DOB or other checks (§8.2).
+- Payment before the due date; never mention grace; grace calls manual only (§8.2).
+- Untick reasons optional (§8.1).
+- No payment link during the call and no WhatsApp warning before the call: notices and links
+  stay with the existing Phase 1/2 automation.
+- Dad is informed by phone calls from the agent, not the dashboard (§8.4).
+
+Builder's calls (overrule if wrong):
+- Calls per phone number, not per policy (§7).
+- Retries/callbacks covered by the original approval within the renewal cycle; max 3 attempts
+  per cycle (§8.3).
+- Dad gets at most 2 scheduled calls a day: 09:30 morning, 18:30 evening summary (§8.4).
+- Unapproved batches expire after 24 h without calling anyone (§8.4).
+- Default first language Kannada when unknown (setting).
+- Sarvam campaigns for dispatch if they fit (§6); Cloud Run + Firestore in Mumbai (§6).
+- Phase 3 ships a smaller first version; automatic retries come in Phase 4 (§14).
 
 ## 13. Left to the builder
 
@@ -328,10 +354,14 @@ Exact cloud stack within §6's requirements; sync protocol details (push on scra
 dashboard load); page styling; Sarvam agent prompt wording; how relative dates are resolved;
 log formats; retry backoff details within §8.3 limits.
 
-## 14. Phasing
+## 14. Phasing (smallest useful version first)
 
-1. **Phase 2 (PoC):** Sarvam agent configured; one test call to `TEST_NUMBER` in Kannada and
-   Telugu; webhook payload captured and recorded as a test fixture.
-2. **Phase 3:** cloud helper + CRM store + sync; Calls tab; batch → Dad approval link →
-   dispatch; results stored and shown.
-3. **Phase 4:** rules engine, retries, promises, Payments due, Dad summary and heads-up calls.
+1. **Phase 2 — proof of concept:** Sarvam agent with the §8.2 opening; test calls to
+   `TEST_NUMBER` in Kannada and Telugu; webhook payload captured as a test fixture.
+2. **Phase 3 — first usable version:** cloud helper + CRM store + sync from scrapes; Calls
+   tab; approval link to Dad via operator's WhatsApp (with optional untick reasons) and skip
+   option; customer calls; outcomes stored; **Payments due** section; **evening summary call**
+   to Dad. Retries and callbacks are created as dashboard to-dos for the operator to re-batch.
+3. **Phase 4 — automation:** automatic retries/callbacks (§8.3), morning call to Dad
+   (promises due, broken promises, pending approval), promise lifecycle, customer history
+   editing, call caps.
