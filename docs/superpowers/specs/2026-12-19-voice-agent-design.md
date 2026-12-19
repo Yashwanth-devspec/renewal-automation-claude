@@ -213,6 +213,10 @@ Script outline (the agent is conversational, not a script reader):
    do not answer coverage questions), "don't call me again".
 6. Close politely; never promise discounts, links or claim outcomes.
 
+**Keep calls short (operator's decision — cost).** Target about 1 minute; hard cut-off at
+3 minutes. No small talk; one nudge at most; anything the agent can't handle is handed to Dad
+with a warm line: "That's a good question — Shiva sir will call you back about it personally."
+
 **Due date and grace period (operator's decision).** The aim is payment **before the due
 date** in nearly every case, because during Star Health's 30-day grace period the policy can
 still be renewed but the customer is **not covered**.
@@ -352,8 +356,8 @@ Builder's calls (overrule if wrong):
 - Phase 3 ships a smaller first version; automatic retries come in Phase 4 (§14).
 - All edge-case handling in §15, including: "likely renewed" only from complete scrapes;
   first call 10 days before due; consent gate on by default; monthly budget cap ₹3,000 and
-  4-minute call limit; every transcript reviewed for the first 2 weeks; callbacks to the
-  Sarvam number hear Dad's number (Phase 3); advisor's/operator's own numbers never called;
+  3-minute call limit (target ~1 minute); every transcript reviewed for the first 2 weeks; callbacks to the
+  Sarvam number are forwarded to Dad (or hear his number); advisor's/operator's own numbers never called;
   Dad's spoken instructions become operator to-dos; low-confidence outcomes need review.
 
 ## 15. Edge cases (full sweep, 2026-12-19)
@@ -366,11 +370,9 @@ Everything below is a builder's call unless marked *operator*. Each is overrulab
 |---|---|---|
 | C1 | "I already paid" but the portal still shows pending (payment lag) | `already_paid`: no more agent calls; if still on the list in a scrape ≥ 3 days later, it goes to **Dad** ("Ramesh says paid, portal still pending") — the agent never tells a customer they haven't paid |
 | C2 | Paid this morning, after approval | Opening line plus "if you've already renewed, thank you — please ignore this call"; outcome `already_paid` |
-| C3 | Not renewing / moving to another insurer / unhappy | `not_renewing`: stop calls, **escalate to Dad that day** (retention is his job) |
-| C4 | Policyholder has died | Condolence, end the call, **stop all calls on that number at once**, urgent escalation to Dad. Never ask further questions |
-| C5 | In hospital / claim in progress | Urgent escalation to Dad; no further agent calls until Dad clears it |
-| C6 | Questions about premium increase, coverage, members, sum insured, plan change, tax receipt (80D), instalments | Never answered by the agent. Noted word for word → `question_for_advisor` → Dad's next call |
-| C7 | "Let me talk to Shiva sir" / wants a human | "Shiva sir will call you back" → urgent escalation |
+| C3 | Not renewing / moving to another insurer / unhappy | `not_renewing`: stop agent calls; goes to Dad's **evening overview call** and the dashboard **Call back** list (operator's decision) |
+| C6 | Questions about premium increase, coverage, members, sum insured, plan change, tax receipt (80D), instalments — or anything sensitive | Never answered by the agent. Warm hand-off line (§8.2), noted in one line → `question_for_advisor` → evening overview + Call back list |
+| C7 | "Let me talk to Shiva sir" / wants a human | Same warm hand-off → Call back list. No live transfer during the call (Dad would be interrupted all day) |
 | C8 | "How do I pay?" / "send the notice" | `send_notice`: added to the operator's WhatsApp list (existing Phase 1/2 automation). The agent gives no links or account details |
 | C9 | Angry, abusive, complains about robot calls | Apologise, end politely, set `do_not_call` (reason "complaint"), tell Dad |
 | C10 | "Are you a robot?" | Always the truth: "Yes, I'm Shiva sir's AI assistant" |
@@ -385,7 +387,7 @@ Everything below is a builder's call unless marked *operator*. Each is overrulab
 | C19 | Several policies, some already renewed | Only pending policies are mentioned, each with its own due date and premium |
 | C20 | "Is this call recorded?" | Truthful answer (calls are transcribed). Wording checked as part of §11 |
 
-New dispositions: `not_renewing`, `deceased`, `medical_or_claim`, `wants_human`, `complaint`,
+New dispositions: `not_renewing`, `wants_human`, `complaint`,
 `needs_human`, `dropped`, `result_unknown`.
 
 **Low confidence:** if the agent isn't sure of the outcome or date, it is stored as
@@ -393,16 +395,17 @@ New dispositions: `not_renewing`, `deceased`, `medical_or_claim`, `wants_human`,
 
 ### 15.2 Customer callbacks to the Sarvam number
 
-Customers who miss a call will ring the number back. **Phase 3:** the number plays a short
-message (Kannada + English): "This is Shiva sir's assistant line. Please call Shiva sir on
-<advisor number>." The missed-callback is logged against the contact. **Phase 4:** the same
-agent answers inbound calls, recognises the caller by number and continues the conversation.
+Customers who miss a call will ring the number back. **Forward those calls straight to Dad's
+phone** (cheapest, most personal, simplest). Whether the Sarvam/Vobiz number supports
+forwarding is checked in Phase 2; if it doesn't, the number plays a short message (Kannada +
+English) with Shiva sir's number. The callback is logged against the contact either way. The
+agent does not answer inbound calls.
 
 ### 15.3 Data and scraping
 
 | # | Case | Handling |
 |---|---|---|
-| D1 | Partial / stopped / narrower scrape | Never marks anyone renewed (§8.5) |
+| D1 | Partial / stopped scrape | Rare (operator: ~99% of scrapes complete). One cheap check only: a scrape that didn't finish never marks anyone renewed |
 | D2 | Policy's mobile is the **advisor's or operator's own number**, or a duplicate across unrelated names | Excluded from calls automatically and flagged |
 | D3 | No mobile, invalid, landline, non-Indian number | Excluded, flagged (same rules as `_cannot_send`) |
 | D4 | Premium changed since a call (new PDF) | Cloud updates; if a customer was told a different amount, flag to Dad |
@@ -429,11 +432,11 @@ agent answers inbound calls, recognises the caller by number and continues the c
 | # | Case | Handling |
 |---|---|---|
 | B1 | Busy, declines, doesn't answer | One retry after 1 h; otherwise the content waits for the next call and stays on the dashboard |
-| B2 | Long day (many customers) | Urgent items first (deceased, medical, wants human, not renewing), then counts, then "shall I go through the rest?" — keep under ~2 minutes |
+| B2 | Long day (many customers) | Call-backs first (not renewing, questions, wants Shiva sir), then counts, then "shall I go through the rest?" — keep under ~2 minutes |
 | B3 | Dad gives instructions on the call ("don't call Lakshmi") | Recorded as **to-dos for the operator**, not acted on automatically (avoids mishearing) |
 | B4 | Nothing to report | No call |
 | B5 | Sundays and festival holidays | No customer calls; holiday list in Settings (Ugadi, Diwali, Sankranti etc.). Dad's morning call still happens only if a promise is due |
-| B6 | Urgent escalations (C4, C5, C7) during the day | Included in the evening call; **not** a separate call (keeps the 2-a-day limit) |
+| B6 | Escalations during the day | Included in the evening call and the dashboard; **not** a separate call |
 
 ### 15.6 Failures and money
 
@@ -444,7 +447,7 @@ agent answers inbound calls, recognises the caller by number and continues the c
 | F3 | Same result delivered twice | Ignored by `sarvam_attempt_id` |
 | F4 | Cloud unreachable from the Mac | Sync queued and retried; Phase 1/2 work as today |
 | F5 | Sarvam balance low | Checked before each dispatch; operator warned; calls to Dad keep priority |
-| F6 | Runaway cost | **Monthly budget cap** (setting, default ₹3,000): dispatch stops at the cap. **Max call length** 4 minutes |
+| F6 | Runaway cost | **Monthly budget cap** (setting, default ₹3,000): dispatch stops at the cap. **Max call length** 3 minutes |
 | F7 | Agent states a wrong amount or date | Agent reads only the provided values; during the pilot the operator reviews **every transcript** for the first 2 weeks |
 | F8 | Times and dates | Everything in IST |
 
