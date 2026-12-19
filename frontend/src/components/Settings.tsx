@@ -137,7 +137,10 @@ export default function Settings() {
     try {
       const res = await apiFetch('/api/config', { method: 'POST', body: JSON.stringify(config) })
       const data = await res.json()
-      if (data.status === 'ok') {
+      if (data.status === 'ok' && data.warning) {
+        setSaved(config)
+        setStatus({ type: 'error', msg: data.warning })
+      } else if (data.status === 'ok') {
         setSaved(config)
         setStatus({ type: 'success', msg: 'Settings saved successfully' })
         setTimeout(() => setStatus(s => (s.type === 'success' ? { type: '', msg: '' } : s)), 3000)

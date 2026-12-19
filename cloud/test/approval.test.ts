@@ -41,6 +41,23 @@ describe('POST /api/batches', () => {
     expect(await DB().prepare('SELECT batch_id FROM policies WHERE policy_no = ?').bind('P/1').first('batch_id')).toBe(b.id);
   });
 
+  it('a policy whose retry is already booked in an approved batch stays there (I3)', async () => {
+    await seed([pol(1, 'RAMESH K'), pol(2, 'LAKSHMI P')]);
+    await DB().batch([
+      DB().prepare(`INSERT INTO batches (id, created_at, state, dad_approval, policy_nos, dad_excluded, data_synced_at)
+        VALUES ('old', ?, 'calling', 'approved', '["P/1"]', '{}', ?)`).bind(new Date().toISOString(), new Date().toISOString()),
+      DB().prepare(`UPDATE policies SET batch_id = 'old', cycle_attempts = 1, next_try_at = ? WHERE policy_no = 'P/1'`)
+        .bind(new Date(Date.now() + 86400e3).toISOString()),
+    ]);
+    const c = await (await call(`/api/candidates?today=${today()}`)).json<{ candidates: { policy_no: string }[];
+      excluded: { policy_no: string; reason: string }[] }>();
+    expect(c.candidates.map((x) => x.policy_no)).toEqual(['P/2']);
+    expect(c.excluded).toContainEqual(expect.objectContaining({ policy_no: 'P/1', reason: 'retry_scheduled' }));
+    const b = await (await create(['P/1', 'P/2'])).json<Created>();
+    expect(b.rejected).toEqual([{ policy_no: 'P/1', reason: 'retry_scheduled' }]);
+    expect(await DB().prepare("SELECT batch_id FROM policies WHERE policy_no = 'P/1'").first('batch_id')).toBe('old');
+  });
+
   it('a past-due policy can be added by hand', async () => {
     await seed([pol(1, 'RAMESH K', { to_date: addDays(today(), -2) })]);
     const b = await (await create(['P/1'])).json<Created>();

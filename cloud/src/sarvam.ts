@@ -45,7 +45,8 @@ export async function placeCall(env: Env, s: Settings, req: PlaceCall): Promise<
   return { attemptId };
 }
 
-const truthy = (v: unknown): boolean => v === true || v === 'true' || v === 'yes' || v === 1 || v === '1';
+const truthy = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', '1'].includes(v.trim().toLowerCase()));
 const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
 function list(v: unknown): string[] {
@@ -83,8 +84,11 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
   const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
   const vars = (p.final_agent_variables && typeof p.final_agent_variables === 'object'
     ? p.final_agent_variables : {}) as Record<string, unknown>;
-  const status = String(p.call_status ?? p.status ?? '').toLowerCase();
-  const connected = p.connected !== undefined ? truthy(p.connected) : status === 'completed';
+  const status = String(p.call_status ?? p.status ?? '').trim().toLowerCase();
+  // The agent's outputs prove a conversation happened, whatever the status word says.
+  const hasOutputs = text(vars.disposition) !== null;
+  const knownMiss = Object.prototype.hasOwnProperty.call(NOT_CONNECTED, status);
+  const connected = hasOutputs || (p.connected !== undefined ? truthy(p.connected) : status === 'completed');
   const lang = text(vars.language);
 
   const r: CallResult = {
@@ -107,8 +111,13 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
   };
 
   if (!connected) {
-    r.disposition = NOT_CONNECTED[status] ?? 'no_answer';
-    r.confident = true;
+    if (knownMiss || p.connected !== undefined) {
+      r.disposition = knownMiss ? NOT_CONNECTED[status] : 'no_answer';
+      r.confident = true;
+    } else {                 // a status we don't know and no outputs: unclear, a person looks at it
+      r.disposition = 'result_unknown';
+      r.confident = false;
+    }
     return r;
   }
   const d = text(vars.disposition);

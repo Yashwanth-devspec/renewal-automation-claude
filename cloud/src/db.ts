@@ -1,4 +1,4 @@
-import type { CallableCtx } from './rules';
+import { differentPeople, type CallableCtx } from './rules';
 import type { ContactRow, Disposition, PolicyRow, Settings } from './types';
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -78,6 +78,11 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
   const mobiles = JSON.stringify([...new Set(policies.map((p) => p.mobile))]);
   const contacts = new Map((await db.prepare('SELECT * FROM contacts WHERE mobile IN (SELECT value FROM json_each(?))')
     .bind(mobiles).all<ContactRow>()).results.map((c) => [c.mobile, c]));
+  const namesOn = new Map<string, string[]>();
+  for (const r of (await db.prepare('SELECT mobile, name FROM policies WHERE mobile IN (SELECT value FROM json_each(?))')
+    .bind(mobiles).all<{ mobile: string; name: string }>()).results) {
+    namesOn.set(r.mobile, [...(namesOn.get(r.mobile) ?? []), r.name]);
+  }
   return policies.map((p) => {
     const mine = calls.filter((c) => c.policy_no === p.policy_no);
     const paid = mine.find((c) => c.disposition === 'already_paid');
@@ -89,6 +94,7 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
         openPromiseDate: promises.find((r) => r.policy_no === p.policy_no)?.promised_date ?? null,
         claimsPaidAt: paid ? paid.result_at ?? paid.placed_at : null,
         lastSyncAt: p.synced_at,
+        sharedMobile: differentPeople(namesOn.get(p.mobile) ?? [p.name]),
       },
       last: last ? { disposition: last.disposition, at: last.result_at ?? last.placed_at } : null,
     };

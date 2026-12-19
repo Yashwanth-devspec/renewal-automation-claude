@@ -17,7 +17,7 @@ const CATEGORY: Record<Disposition, string> = {
 const ORDER = ['will pay', 'say they already paid', 'asked for you', "won't renew", 'asked me to call later',
   'want the notice', "didn't answer", 'were a wrong number', 'asked not to be called', 'were unclear'];
 
-/** English text the Dad agent reads out in his language; null when no customer was called today. */
+/** English text the Dad agent reads out in his language; null when no customer was called since the last summary. */
 export function buildEveningSummary(calls: CallRow[], todos: TodoRow[], names: Record<string, string>): string | null {
   const latest = new Map<string, CallRow>();
   for (const c of [...calls].filter((x) => x.kind === 'customer').sort((a, b) => (a.placed_at < b.placed_at ? -1 : 1))) {
@@ -88,9 +88,13 @@ async function callDad(env: Env, now: Date, summary: string, place: Placer, tryN
 export async function eveningCall(env: Env, now: Date, place: Placer = placeCall): Promise<boolean> {
   const db = env.DB;
   if ((await dadCallsToday(db, now)).length) return false;
-  const [from, to] = istDayRange(now);
-  const calls = (await db.prepare(`SELECT * FROM calls WHERE kind = 'customer' AND placed_at >= ? AND placed_at < ?`)
-    .bind(from, to).all<CallRow>()).results;
+  // Everything since the previous summary went out (calls and call-backs after 18:30 included), else since today began.
+  const [startOfToday, to] = istDayRange(now);
+  const prev = await db.prepare(`SELECT MAX(placed_at) AS at FROM calls WHERE kind = 'dad_evening' AND try_no = 1
+      AND placed_at < ?`).bind(startOfToday).first<{ at: string | null }>();
+  const from = prev?.at ?? startOfToday;
+  const calls = (await db.prepare(`SELECT * FROM calls WHERE kind = 'customer' AND placed_at < ?
+      AND (placed_at >= ? OR result_at >= ?)`).bind(to, from, from).all<CallRow>()).results;
   const todos = (await db.prepare(`SELECT * FROM todos WHERE kind = 'call_back_dad' AND done_at IS NULL
       AND created_at >= ? AND created_at < ? ORDER BY created_at`).bind(from, to).all<TodoRow>()).results;
   const mobiles = JSON.stringify([...new Set([...calls.map((c) => c.mobile), ...todos.map((t) => t.mobile ?? '')])]);

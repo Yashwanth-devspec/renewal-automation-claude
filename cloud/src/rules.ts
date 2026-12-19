@@ -1,17 +1,28 @@
 import { indianMobile } from './sarvam';
-import { addDays, daysBetween, istDate, resolveSpokenDate, slotOf, slotStart } from './time';
+import { addDays, daysBetween, istDate, parseCallbackAt, resolveSpokenDate, slotOf, slotStart } from './time';
 import type { CallResult, ContactRow, Disposition, PolicyRow, PromiseRow, Settings, Slot, TodoRow } from './types';
 
 export type Exclusion = 'renewed' | 'do_not_call' | 'wrong_number' | 'own_number' | 'invalid_mobile'
-  | 'no_consent' | 'attempts' | 'dad_says_paid' | 'claims_paid' | 'open_promise' | 'past_due' | 'too_early';
+  | 'shared_mobile' | 'no_consent' | 'attempts' | 'dad_says_paid' | 'claims_paid' | 'open_promise' | 'past_due' | 'too_early';
 
 export interface CallableCtx {
   /** Promised date (YYYY-MM-DD) of the policy's latest open promise. */
   openPromiseDate: string | null;
   /** When the customer last said "already paid" on a call (ISO). */
   claimsPaidAt: string | null;
-  /** When the laptop last synced this policy (ISO). */
+  /** When the portal last showed this policy (ISO). */
   lastSyncAt: string;
+  /** Policies on this mobile belong to different people (a broker's or office number): never call it. */
+  sharedMobile?: boolean;
+}
+
+const nameWords = (n: string): Set<string> => new Set(n.toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean));
+
+/** True when the names can't be one person: neither name's words are all contained in the other's. */
+export function differentPeople(names: string[]): boolean {
+  const sets = names.map(nameWords).filter((w) => w.size);
+  const within = (a: Set<string>, b: Set<string>) => [...a].every((w) => b.has(w));
+  return sets.some((a, i) => sets.slice(i + 1).some((b) => !within(a, b) && !within(b, a)));
 }
 
 export const MAX_TRIES = 3;
@@ -35,6 +46,7 @@ export function callable(p: PolicyRow, c: ContactRow, ctx: CallableCtx, todayYmd
   const mobile = indianMobile(p.mobile);
   if (mobile && s.ownNumbers.some((n) => indianMobile(n) === mobile)) return 'own_number';
   if (!mobile) return 'invalid_mobile';
+  if (ctx.sharedMobile) return 'shared_mobile';
   if (s.consentRequired && c.call_consent !== 'yes') return 'no_consent';
   if (p.cycle_attempts >= MAX_TRIES) return 'attempts';
   const synced = Date.parse(ctx.lastSyncAt) || 0;
@@ -112,8 +124,9 @@ export function nextTry(kind: RetryKind, call: CallMoment, dueYmd: string,
   const today = istDate(call.at);
   let day: string;
   let slot: Slot;
-  if (kind === 'callback' && callbackAt && !Number.isNaN(Date.parse(callbackAt))) {
-    const when = clampToWindow(new Date(callbackAt));
+  const asked = kind === 'callback' && callbackAt ? parseCallbackAt(callbackAt, call.at) : null;
+  if (asked) {
+    const when = clampToWindow(asked);
     if (when.getTime() <= call.at.getTime() || istDate(when) > dueYmd) return null;
     return { at: when.toISOString(), slot: slotOf(when) ?? 'morning' };
   }

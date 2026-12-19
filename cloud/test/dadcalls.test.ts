@@ -77,6 +77,24 @@ describe('evening call', () => {
     expect(d.summary).toContain('Ramesh K');
   });
 
+  it('what happened after yesterday\'s summary is read out today, nothing twice (I2)', async () => {
+    await customerCallToday();                                    // 10:30 IST, read out at 18:30
+    expect(await eveningCall(testEnv, EVENING, fakePlace)).toBe(true);
+    // 18:45 IST: a customer asks a question after the summary went out.
+    await DB().batch([
+      DB().prepare(`INSERT INTO contacts (mobile, display_name, call_consent, updated_at) VALUES (?, 'Lakshmi P', 'yes', 'x')`).bind(m(2)),
+      DB().prepare(`INSERT INTO calls (id, kind, mobile, policy_nos, dialled_number, placed_at, result_at, connected, disposition, summary)
+        VALUES ('c2', 'customer', ?, '["P/2"]', 'x', '2026-12-21T13:15:00.000Z', '2026-12-21T13:17:00.000Z', 1, 'question_for_advisor', 'Asked about maternity.')`).bind(m(2)),
+      DB().prepare(`INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at)
+        VALUES ('t2', 'call_back_dad', ?, 'P/2', 'Lakshmi P has a question: Does it cover maternity?', 'c2', '2026-12-21T13:17:00.000Z')`).bind(m(2)),
+    ]);
+    expect(await eveningCall(testEnv, new Date('2026-12-22T13:00:00.000Z'), fakePlace)).toBe(true);
+    expect(placed).toHaveLength(2);
+    const text = String(placed[1].variables.summary);
+    expect(text).toContain('Lakshmi P — has a question: Does it cover maternity?');
+    expect(text).not.toContain('Ramesh K');
+  });
+
   it('retries once when Dad did not answer, never a third time', async () => {
     await customerCallToday();
     await eveningCall(testEnv, EVENING, fakePlace);

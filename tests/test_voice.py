@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
-from datetime import date
+from datetime import date, datetime, timezone
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,7 +21,7 @@ import voice  # noqa: E402
 
 TODAY = date(2026, 12, 19)
 KEYS = {"policy_no", "mobile", "name", "product", "premium", "sum_insured", "cumulative_bonus", "addon_premium",
-        "members", "to_date", "renewed"}
+        "members", "to_date", "renewed", "checked_at"}
 
 
 def PN(n: int) -> str:
@@ -73,6 +73,22 @@ class Payload(unittest.TestCase):
         text = json.dumps(p)
         for secret in ("LAKSHMI", "1980"):
             self.assertNotIn(secret, text)
+
+    def test_checked_at_is_when_the_portal_last_showed_the_policy(self):
+        """Data age must come from the last scrape that saw the policy, not from when the dashboard pushed."""
+        self.policy(PN(1), fake_mobile(1), "2026-12-29")
+        with self.conn:
+            self.conn.execute("UPDATE policies SET updated_at = ? WHERE policy_no = ?", ("2026-12-10T09:30:00", PN(1)))
+        [p] = voice.policies_payload(self.conn, TODAY)
+        local = datetime(2026, 12, 10, 9, 30).astimezone(timezone.utc)
+        self.assertEqual(p["checked_at"], local.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def test_checked_at_unknown_reads_as_very_old(self):
+        self.policy(PN(1), fake_mobile(1), "2026-12-29")
+        with self.conn:
+            self.conn.execute("UPDATE policies SET updated_at = '', first_seen = '' WHERE policy_no = ?", (PN(1),))
+        [p] = voice.policies_payload(self.conn, TODAY)
+        self.assertEqual(p["checked_at"], "1970-01-01T00:00:00Z")
 
     def test_excluded_addon_is_not_sent(self):
         self.policy(PN(1), fake_mobile(1), "2026-12-29", addon_premium="1200", premium="25000")

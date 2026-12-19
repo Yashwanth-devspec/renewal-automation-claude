@@ -37,6 +37,32 @@ describe('parseResult', () => {
     expect(r.confident).toBe(false);
   });
 
+  it('agent outputs mean the call connected, whatever the status word (I4)', () => {
+    const { connected: _c, ...rest } = connected;
+    const r = parseResult({ ...rest, call_status: 'ended' }, '2026-12-19');
+    expect(r.connected).toBe(true);
+    expect(r.disposition).toBe('will_pay');
+  });
+
+  it('reads True/YES in any letter case (I4)', () => {
+    const r = parseResult({ ...connected, connected: 'True',
+      final_agent_variables: { ...connected.final_agent_variables, whatsapp_requested: 'YES', confident: 'True' } }, '2026-12-19');
+    expect(r.connected).toBe(true);
+    expect(r.whatsappRequested).toBe(true);
+    expect(r.confident).toBe(true);
+  });
+
+  it('an unrecognised status with no outputs is unclear and reviewed, not a confident no-answer (I4)', () => {
+    const r = parseResult({ attempt_id: 'a3', call_status: 'call_completed' }, '2026-12-19');
+    expect(r.disposition).toBe('result_unknown');
+    expect(r.confident).toBe(false);
+  });
+
+  it('a recognised not-connected status is a confident busy / no answer', () => {
+    expect(parseResult({ attempt_id: 'a4', call_status: 'busy' }, '2026-12-19')).toMatchObject(
+      { connected: false, disposition: 'busy', confident: true });
+  });
+
   it('turns an unknown disposition into needs_human', () => {
     const r = parseResult({ attempt_id: 'a2', connected: true,
       final_agent_variables: { disposition: 'wants_to_chat', confident: 'true' } }, '2026-12-19');

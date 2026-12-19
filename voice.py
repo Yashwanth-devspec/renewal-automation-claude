@@ -35,6 +35,19 @@ def is_renewed(row) -> bool:
     return bool(customers.clean(row["renewed_by"])) or customers.clean(row["manual_status"]).lower() == "renewed"
 
 
+def checked_at(row) -> str:
+    """When the portal last showed this policy (its book update time), in UTC. Unknown reads as very old,
+    so the cloud helper treats it as stale rather than fresh."""
+    for key in ("updated_at", "first_seen"):
+        v = str(row[key] or "").strip()
+        if v:
+            try:
+                return datetime.fromisoformat(v).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except ValueError:
+                continue
+    return "1970-01-01T00:00:00Z"
+
+
 def policies_payload(conn, today: date, horizon_days: int = 30) -> list:
     """Policies due from LOOKBACK_DAYS ago to horizon_days ahead that have a usable mobile, in due-date order."""
     start = (today - timedelta(days=LOOKBACK_DAYS)).isoformat()
@@ -65,6 +78,7 @@ def policies_payload(conn, today: date, horizon_days: int = 30) -> list:
             "members": relations.get(r["policy_no"], []),
             "to_date": r["to_date"],
             "renewed": is_renewed(r),
+            "checked_at": checked_at(r),
         })
     return out
 
@@ -130,9 +144,14 @@ def settings_payload(s: dict) -> dict:
     return out
 
 
+def push_settings(s: dict) -> dict:
+    """Send the calling settings (test mode, consent, budget, Dad's phone…) to the cloud helper."""
+    return worker_call(s, "PUT", "/api/settings", settings_payload(s))
+
+
 def sync(s: dict, conn, today: date) -> dict:
     """Push settings, then policies. Returns the cloud helper's {upserted, renewed_now}."""
-    worker_call(s, "PUT", "/api/settings", settings_payload(s))
+    push_settings(s)
     synced_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     return worker_call(s, "POST", "/api/sync", {"synced_at": synced_at, "policies": policies_payload(conn, today)})
 

@@ -52,6 +52,9 @@ export async function syncPolicies(req: Request, env: Env): Promise<Response> {
     const mobile = normMobile(str(raw.mobile));
     const name = str(raw.name);
     const renewed = raw.renewed === true || raw.renewed === 1 ? 1 : 0;
+    // Data age = when the portal last showed this policy (sent by the laptop), never later than this push.
+    const claimed = validIso(raw.checked_at);
+    const checkedAt = claimed && claimed < syncedAt ? claimed : syncedAt;
     const old = await db.prepare('SELECT to_date, renewed FROM policies WHERE policy_no = ?')
       .bind(policyNo).first<{ to_date: string; renewed: number }>();
     const newCycle = !old || old.to_date !== toDate;
@@ -69,7 +72,7 @@ export async function syncPolicies(req: Request, env: Env): Promise<Response> {
           batch_id = CASE WHEN ? THEN NULL ELSE batch_id END,
           next_try_at = CASE WHEN ? OR excluded.renewed = 1 THEN NULL ELSE next_try_at END`)
         .bind(policyNo, mobile, name, ...fields, relations(raw.members), toDate, renewed,
-          justRenewed ? syncedAt : null, syncedAt, justRenewed ? 1 : 0, newCycle ? 1 : 0, newCycle ? 1 : 0,
+          justRenewed ? checkedAt : null, checkedAt, justRenewed ? 1 : 0, newCycle ? 1 : 0, newCycle ? 1 : 0,
           newCycle ? 1 : 0, newCycle ? 1 : 0),
       db.prepare(`INSERT INTO contacts (mobile, display_name, updated_at) VALUES (?, ?, ?)
         ON CONFLICT(mobile) DO NOTHING`).bind(mobile, titleCase(name), syncedAt),
@@ -93,14 +96,23 @@ interface CandidateOut extends PolicyRow {
   claimed_paid_but_pending: boolean;
 }
 
+/** Policies with a retry already booked in an approved or calling batch: re-batching them would suspend it. */
+async function retryBooked(db: D1Database, nos: string[]): Promise<Set<string>> {
+  const rows = await db.prepare(`SELECT p.policy_no FROM policies p JOIN batches b ON b.id = p.batch_id
+      WHERE p.next_try_at IS NOT NULL AND b.state IN ('approved', 'calling')
+        AND p.policy_no IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(nos)).all<{ policy_no: string }>();
+  return new Set(rows.results.map((r) => r.policy_no));
+}
+
 export async function loadCandidates(env: Env, todayYmd: string, s: Settings, lookbackDays = 15) {
   const policies = (await env.DB.prepare(`SELECT * FROM policies WHERE to_date BETWEEN ? AND ?
       ORDER BY to_date, name, policy_no`)
     .bind(addDays(todayYmd, -lookbackDays), addDays(todayYmd, FIRST_CALL_DAYS)).all<PolicyRow>()).results;
   const candidates: CandidateOut[] = [];
-  const excluded: { policy_no: string; name: string; mobile: string; reason: Exclusion }[] = [];
+  const excluded: { policy_no: string; name: string; mobile: string; reason: Exclusion | 'retry_scheduled' }[] = [];
+  const booked = await retryBooked(env.DB, policies.map((p) => p.policy_no));
   for (const { policy: p, contact: c, ctx, last } of await loadPolicyFacts(env.DB, policies)) {
-    const reason = callable(p, c, ctx, todayYmd, s);
+    const reason = callable(p, c, ctx, todayYmd, s) || (booked.has(p.policy_no) ? 'retry_scheduled' : null);
     if (reason) {
       excluded.push({ policy_no: p.policy_no, name: c.display_name || titleCase(p.name), mobile: p.mobile, reason });
       continue;
@@ -221,10 +233,12 @@ export async function createBatch(req: Request, env: Env): Promise<Response> {
   const today = istDate(new Date());
   const facts = new Map((await loadPolicyFacts(db, await policiesByNo(db, nos))).map((f) => [f.policy.policy_no, f]));
   const ok: string[] = [];
-  const rejected: { policy_no: string; reason: Exclusion | 'unknown' }[] = [];
+  const rejected: { policy_no: string; reason: Exclusion | 'unknown' | 'retry_scheduled' }[] = [];
+  const booked = await retryBooked(db, nos);
   for (const no of nos) {
     const f = facts.get(no);
-    const reason = f ? callable(f.policy, f.contact, f.ctx, today, s, { allowPastDue: true }) : 'unknown';
+    const reason = f ? callable(f.policy, f.contact, f.ctx, today, s, { allowPastDue: true })
+      || (booked.has(no) ? 'retry_scheduled' : null) : 'unknown';
     if (reason) rejected.push({ policy_no: no, reason }); else ok.push(no);
   }
   if (!ok.length) return json({ error: 'nobody to call', rejected }, 400);

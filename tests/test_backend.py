@@ -83,6 +83,12 @@ def wait_idle(client, advisor=None, timeout=15):
 class BackendRules(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from unittest import mock
+        import voice
+        cls.real_push = staticmethod(voice.push_settings)   # tests that check the push put it back
+        cls.no_push = mock.patch.object(voice, "push_settings", lambda s: {})
+        cls.no_push.start()
+        cls.addClassCleanup(cls.no_push.stop)
         cls.client = TestClient(main.app)
         cls.client.__enter__()                      # runs startup: creates the admin account
         cls.admin = login("boss", "boss-password-1")
@@ -197,6 +203,31 @@ class BackendRules(unittest.TestCase):
         self.assertEqual(self.dad.get("/api/config").json()["ADVISOR_PHONE"], "9876543210")
 
     # ── voice calling ──
+    def test_saving_settings_reaches_the_cloud_helper_at_once(self):
+        """Turning call test mode back on must stop real calls now, not at the next Calls-tab open (I1)."""
+        from unittest import mock
+        import voice
+        pushed = []
+        real = mock.patch.object(voice, "push_settings", self.real_push)
+        real.start()
+        self.addCleanup(real.stop)
+        with mock.patch.object(voice, "worker_call", lambda s, m, path, body=None: pushed.append((m, path, body)) or {}):
+            r = self.cfg(VOICE_WORKER_URL="https://voice.example", VOICE_TOKEN="t", CALL_TEST_MODE=True)
+        try:
+            self.assertEqual(r["status"], "ok")
+            self.assertEqual([(m, p) for m, p, _ in pushed], [("PUT", "/api/settings")])
+            self.assertIs(pushed[0][2]["callTestMode"], True)
+
+            def down(s, m, path, body=None):
+                raise voice.VoiceError("Can't reach the voice service (timed out)")
+            with mock.patch.object(voice, "worker_call", down):
+                r = self.cfg(CALL_TEST_MODE=True)
+            self.assertEqual(r["status"], "ok", "saved locally all the same")
+            self.assertIn("voice service", r["warning"])
+        finally:
+            with mock.patch.object(voice, "worker_call", lambda *a, **k: {}):
+                self.cfg(VOICE_WORKER_URL="", VOICE_TOKEN="")
+
     def test_voice_needs_the_cloud_helper(self):
         r = self.dad.get("/api/voice/candidates")
         self.assertEqual(r.status_code, 503)

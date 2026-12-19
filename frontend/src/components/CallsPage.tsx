@@ -41,6 +41,7 @@ const REASON: Record<string, string> = {
   renewed: 'Already renewed', do_not_call: 'Do not call', wrong_number: 'Wrong number', own_number: 'Our own number',
   invalid_mobile: 'No valid mobile', no_consent: 'Not agreed to calls yet', attempts: '3 tries used', dad_says_paid: 'Dad says paid',
   claims_paid: 'Said they paid', open_promise: 'Promised to pay', past_due: 'Due date passed', too_early: 'Not due yet',
+  retry_scheduled: 'Retry already booked (see Upcoming tries)', shared_mobile: 'Number shared by different names — check it',
 }
 const BATCH_STATE: Record<string, [string, string]> = {
   awaiting_dad: ['Waiting for Dad', 'badge-amber'], approved: ['Approved — calls start in calling hours', 'badge-blue'],
@@ -219,7 +220,7 @@ export default function CallsPage() {
         ))}
       </div>
       <div className="glass-card strip">
-        <span><Clock size={14} /> Last sync: <b>{when(ov?.last_sync_at ?? null)}</b></span>
+        <span><Clock size={14} /> Portal data from: <b>{when(ov?.last_sync_at ?? null)}</b></span>
         <span><Wallet size={14} /> This month: <b>{rupees(ov?.month_spend_inr ?? 0)}</b> of {rupees(ov?.budget_inr ?? 0)}</span>
         <span><Smartphone size={14} /> Your WhatsApp: {linked
           ? <span className="badge badge-green">linked</span>

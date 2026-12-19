@@ -66,6 +66,27 @@ describe('POST /api/sync', () => {
     expect(Object.keys(p ?? {})).not.toContain('dob');
   });
 
+  it('data age is when the portal last showed each policy, capped at the push time (C1)', async () => {
+    await sync([pol({ checked_at: '2026-12-10T04:00:00Z' }), pol({ policy_no: 'P/2', checked_at: '2027-01-01T00:00:00Z' }),
+      pol({ policy_no: 'P/3' })], '2026-12-19T03:00:00.000Z');
+    const rows = await DB().prepare('SELECT policy_no, synced_at FROM policies ORDER BY policy_no').all();
+    expect(rows.results).toEqual([
+      { policy_no: 'P/1', synced_at: '2026-12-10T04:00:00.000Z' },
+      { policy_no: 'P/2', synced_at: '2026-12-19T03:00:00.000Z' },
+      { policy_no: 'P/3', synced_at: '2026-12-19T03:00:00.000Z' },
+    ]);
+  });
+
+  it('a push of old portal data is refused as a batch (stale_data), however recently it was pushed (C1)', async () => {
+    const old = new Date(Date.now() - 5 * 86400e3).toISOString();
+    const due = new Date(Date.now() + 5 * 86400e3).toISOString().slice(0, 10);
+    await sync([pol({ to_date: due, checked_at: old })], new Date().toISOString());
+    await DB().prepare("UPDATE contacts SET call_consent = 'yes'").run();
+    const r = await call('/api/batches', { method: 'POST', body: JSON.stringify({ policy_nos: ['P/1'] }) });
+    expect(r.status).toBe(409);
+    expect((await r.json<{ error: string }>()).error).toBe('stale_data');
+  });
+
   it('rejects a payload without a policies list', async () => {
     const r = await call('/api/sync', { method: 'POST', body: JSON.stringify({ synced_at: 'x' }) });
     expect(r.status).toBe(400);
@@ -86,6 +107,20 @@ describe('GET /api/candidates', () => {
     const b = await r.json<{ candidates: { policy_no: string }[]; excluded: { policy_no: string; reason: string }[] }>();
     expect(b.candidates.map((c) => c.policy_no)).toEqual(['P/1', 'P/2', 'P/3']);
     expect(b.excluded).toEqual([{ policy_no: 'P/4', name: 'Done', mobile: fakeMobile(4), reason: 'renewed' }]);
+  });
+
+  it('a number shared by different people is left out and flagged; one person with several policies is not (I6)', async () => {
+    await testEnv.DB.prepare("INSERT INTO settings (key, value) VALUES ('consentRequired', 'false')").run();
+    await sync([
+      pol({ policy_no: 'P/1', mobile: fakeMobile(1), name: 'RAMESH K', to_date: '2026-12-21' }),
+      pol({ policy_no: 'P/2', mobile: fakeMobile(1), name: 'LAKSHMI R', to_date: '2026-12-22' }),
+      pol({ policy_no: 'P/3', mobile: fakeMobile(3), name: 'ANU SHREE', to_date: '2026-12-21' }),
+      pol({ policy_no: 'P/4', mobile: fakeMobile(3), name: 'ANU', to_date: '2026-12-23' }),
+    ]);
+    const b = await (await call('/api/candidates?today=2026-12-19'))
+      .json<{ candidates: { policy_no: string }[]; excluded: { policy_no: string; reason: string }[] }>();
+    expect(b.candidates.map((c) => c.policy_no)).toEqual(['P/3', 'P/4']);
+    expect(b.excluded.map((e) => `${e.policy_no}:${e.reason}`)).toEqual(['P/1:shared_mobile', 'P/2:shared_mobile']);
   });
 
   it('flags a customer who said paid but still shows unpaid 3 days later', async () => {

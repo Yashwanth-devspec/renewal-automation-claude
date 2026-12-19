@@ -145,6 +145,17 @@ describe('escalations', () => {
     expect(apply({ disposition: 'callback_requested' }).nextTry)
       .toEqual({ at: '2026-12-20T11:00:00.000Z', slot: 'evening' });
   });
+  it('a callback time without a zone is IST; a bare time is that time on the call day (I5)', () => {
+    // call at 10:30 IST on 19 Dec; "5 pm today" = 11:30Z
+    const cb = (callbackAt: string) => apply({ disposition: 'callback_requested', callbackAt }).nextTry;
+    expect(cb('2026-12-19T17:00:00')).toEqual({ at: '2026-12-19T11:30:00.000Z', slot: 'evening' });
+    expect(cb('2026-12-19 17:00')).toEqual({ at: '2026-12-19T11:30:00.000Z', slot: 'evening' });
+    expect(cb('17:00')).toEqual({ at: '2026-12-19T11:30:00.000Z', slot: 'evening' });
+    expect(cb('5 pm')).toEqual({ at: '2026-12-19T11:30:00.000Z', slot: 'evening' });
+    expect(cb('5:30PM')).toEqual({ at: '2026-12-19T12:00:00.000Z', slot: 'evening' });
+    expect(cb('2026-12-19T17:00:00+05:30')).toEqual({ at: '2026-12-19T11:30:00.000Z', slot: 'evening' });
+  });
+
   it('a callback that cannot be honoured goes to Dad', () => {
     const e = apply({ disposition: 'callback_requested', callbackAt: '2026-12-28T06:00:00.000Z' });
     expect(e.nextTry).toBeNull();

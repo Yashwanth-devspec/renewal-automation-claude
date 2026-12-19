@@ -98,3 +98,25 @@ export function dayLabel(ymd: string, withYear = false): string {
   const label = `${Number(ymd.slice(8, 10))} ${MONTH_ABBR[Number(ymd.slice(5, 7)) - 1] ?? ''}`;
   return withYear ? `${label} ${ymd.slice(0, 4)}` : label;
 }
+
+/**
+ * A callback time from the agent. A zone-less date-time is IST (customers speak IST); a bare
+ * "17:00" / "5 pm" / "5:30pm" is that time on the call's IST day. Null when unreadable.
+ */
+export function parseCallbackAt(raw: string, callAt: Date): Date | null {
+  const v = raw.trim();
+  const bare = /^(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?$/i.exec(v);
+  if (bare) {
+    let h = Number(bare[1]);
+    const m = Number(bare[2] ?? 0);
+    const ap = bare[3]?.toLowerCase();
+    if (ap === 'pm' && h < 12) h += 12;
+    if (ap === 'am' && h === 12) h = 0;
+    if (h > 23 || m > 59 || (!ap && !bare[2])) return null;
+    const t = Date.parse(`${istDate(callAt)}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00+05:30`);
+    return Number.isNaN(t) ? null : new Date(t);
+  }
+  const local = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/.exec(v);
+  const t = Date.parse(local ? `${local[1]}T${local[2]}+05:30` : v);
+  return Number.isNaN(t) ? null : new Date(t);
+}

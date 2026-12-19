@@ -1827,9 +1827,17 @@ def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
         return {"status": "error", "errors": ["Test mode needs a test number (10 digits) — or turn test mode off"]}
     try:
         save_settings(ws, values)
-        return {"status": "ok", "errors": []}
     except Exception as e:
         return {"status": "error", "errors": [str(e)]}
+    s = settings(ws)
+    if str(s.get("VOICE_WORKER_URL") or "").strip():
+        try:
+            voice.push_settings(s)      # test mode, budget, consent take effect now, not at the next sync
+        except voice.VoiceError as e:
+            return {"status": "ok", "errors": [],
+                    "warning": f"Saved on this computer, but the voice service didn't get it yet ({e}). "
+                               "Calls keep the old settings until it does — save again or open the Calls tab."}
+    return {"status": "ok", "errors": []}
 
 
 def voice_settings_problems(values: dict) -> list:
