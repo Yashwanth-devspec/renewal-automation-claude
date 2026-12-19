@@ -220,6 +220,7 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
     e.todos.push({ kind: 'verify_number', policy_no: onePolicy, detail: `Wrong number for ${name}: check the mobile` });
   }
 
+  if (r.questions.length && !TO_DAD[d]) toDad(`${name} asked: ${r.questions.join(' / ')}`);
   if (r.whatsappRequested) notices();
   if ((d === 'do_not_call' || r.dncRequested) && !e.contact.do_not_call) {
     Object.assign(e.contact, { do_not_call: 1, dnc_reason: 'customer' });

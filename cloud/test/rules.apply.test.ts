@@ -111,6 +111,12 @@ describe('escalations', () => {
     expect(kinds(e)).toEqual(['call_back_dad']);
     expect(e.todos[0].detail).toContain('Does it cover maternity?');
   });
+  it('questions asked on any connected call reach Dad', () => {
+    const e = apply({ disposition: 'will_pay', promisedDateText: 'Monday', questions: ['Does it cover my wife?'] });
+    expect(e.promises).toHaveLength(1);
+    expect(kinds(e)).toEqual(['call_back_dad']);
+    expect(e.todos[0].detail).toContain('Does it cover my wife?');
+  });
   it.each(['wants_human', 'not_renewing', 'complaint', 'needs_human'] as const)('%s → call Dad back', (d) => {
     const e = apply({ disposition: d });
     expect(kinds(e)).toEqual(['call_back_dad']);

@@ -2,6 +2,7 @@ import { cancelBatch, candidates, createBatch, currentBatch, getSettingsApi, pat
   syncPolicies, testCall } from './api';
 import { approvalPage, approvalSubmit } from './approval';
 import { everyFiveMinutes } from './dispatch';
+import { sarvamWebhook } from './webhook';
 import { requireOperator } from './auth';
 import type { Env } from './types';
 
@@ -28,6 +29,7 @@ route('POST', '/api/batches/:id/cancel', cancelBatch);
 route('POST', '/api/batches/:id/skip-dad', skipDad);
 route('GET', '/a/:token', approvalPage, false);
 route('POST', '/a/:token', approvalSubmit, false);
+route('POST', '/sarvam/webhook', sarvamWebhook, false);
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {

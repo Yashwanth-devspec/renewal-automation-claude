@@ -1,0 +1,136 @@
+import { checkWebhook } from './auth';
+import { policiesByNo, uid } from './db';
+import { json } from './http';
+import { applyResult, normMobile } from './rules';
+import { parseResult } from './sarvam';
+import { addDays, istDate, slotOf } from './time';
+import type { CallRow, ContactRow, Env, Slot } from './types';
+
+const CONTACT_FIELDS = new Set(['preferred_language', 'language_source', 'streak_language', 'streak_count', 'do_not_call',
+  'dnc_reason', 'wrong_number', 'answered_morning', 'answered_lunch', 'answered_evening']);
+const OK = () => json({ ok: true });
+
+async function reviewTodo(db: D1Database, detail: string, callId: string | null = null): Promise<void> {
+  await db.prepare("INSERT INTO todos (id, kind, detail, call_id, created_at) VALUES (?, 'review_result', ?, ?, ?)")
+    .bind(uid(), detail, callId, new Date().toISOString()).run();
+}
+
+/** Sarvam result webhook. Always 200 once authenticated, so Sarvam never retries a payload we cannot use. */
+export async function sarvamWebhook(req: Request, env: Env): Promise<Response> {
+  if (!checkWebhook(req, env)) return json({ error: 'unauthorized' }, 401);
+  const db = env.DB;
+  let payload: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(await req.text());
+    if (!parsed || typeof parsed !== 'object') throw new Error('not an object');
+    payload = parsed as Record<string, unknown>;
+  } catch {
+    console.error('webhook: unreadable payload');
+    await reviewTodo(db, 'Sarvam sent a call result that could not be read: check the latest calls in Sarvam');
+    return OK();
+  }
+
+  // PROVISIONAL: inbound-call shape to be confirmed in the Sarvam PoC (docs/superpowers/notes/sarvam-poc.md).
+  const direction = String(payload.direction ?? payload.call_direction ?? payload.call_type ?? '').toLowerCase();
+  if (direction === 'inbound') return inbound(db, payload);
+
+  const attemptId = String(payload.attempt_id ?? '');
+  const c = attemptId
+    ? await db.prepare('SELECT * FROM calls WHERE sarvam_attempt_id = ?').bind(attemptId).first<CallRow>()
+    : null;
+  if (!c) {
+    console.log('webhook: unknown attempt', attemptId.slice(0, 64));
+    return OK();
+  }
+  if (c.result_at) return OK(); // already stored: Sarvam re-sent it
+
+  const now = new Date().toISOString();
+  const r = parseResult(payload, istDate(new Date(c.placed_at)));
+
+  if (c.kind !== 'customer') {
+    await db.prepare(`UPDATE calls SET result_at = ?, connected = ?, duration_sec = ? WHERE id = ? AND result_at IS NULL`)
+      .bind(now, r.connected ? 1 : 0, r.durationSec, c.id).run();
+    return OK();
+  }
+
+  const nos: string[] = JSON.parse(c.policy_nos || '[]');
+  const policies = (await policiesByNo(db, nos)).filter((p) => !p.renewed);
+  const contact = await db.prepare('SELECT * FROM contacts WHERE mobile = ?').bind(c.mobile).first<ContactRow>();
+  const placedAt = new Date(c.placed_at);
+  const slot: Slot = (c.slot as Slot | null) ?? slotOf(placedAt) ?? 'morning';
+  const earliestDue = policies.map((p) => p.to_date).sort()[0] ?? istDate(placedAt);
+  const tried = (await db.prepare(`SELECT DISTINCT c.id, c.slot, c.placed_at FROM calls c, json_each(c.policy_nos) j
+      WHERE c.kind = 'customer' AND c.id != ? AND j.value IN (SELECT value FROM json_each(?))
+      AND c.placed_at < ? AND c.placed_at >= ? AND c.slot IS NOT NULL ORDER BY c.placed_at`)
+    .bind(c.id, c.policy_nos, c.placed_at, `${addDays(earliestDue, -30)}T00:00:00.000Z`)
+    .all<{ slot: Slot }>()).results.map((x) => x.slot);
+
+  const { transcript, ...extracted } = r;
+  const won = await db.prepare(`UPDATE calls SET result_at = ?, connected = ?, duration_sec = ?, disposition = ?, language = ?,
+      summary = ?, extracted = ?, transcript = ?, needs_review = ? WHERE id = ? AND result_at IS NULL`)
+    .bind(now, r.connected ? 1 : 0, r.durationSec, r.disposition, r.language, r.summary, JSON.stringify(extracted),
+      transcript, 0, c.id).run();
+  if (won.meta.changes !== 1) return OK();
+
+  if (!contact || !policies.length) {
+    // Renewed meanwhile, or data removed: keep the result, change nothing else.
+    if (!r.confident) {
+      await db.prepare('UPDATE calls SET needs_review = 1 WHERE id = ?').bind(c.id).run();
+      await reviewTodo(db, `Check the call result: ${r.summary}`.trim(), c.id);
+    }
+    return OK();
+  }
+
+  const e = applyResult(r, contact, policies, { at: placedAt, slot, tryNo: c.try_no ?? 1, tried });
+  const stmts: D1PreparedStatement[] = [
+    db.prepare("UPDATE todos SET done_at = ? WHERE call_id = ? AND kind = 'review_result' AND done_at IS NULL").bind(now, c.id),
+  ];
+  if (e.needsReview) stmts.push(db.prepare('UPDATE calls SET needs_review = 1 WHERE id = ?').bind(c.id));
+
+  const fields = Object.entries(e.contact).filter(([k]) => CONTACT_FIELDS.has(k));
+  if (fields.length) {
+    const dnc = e.contact.do_not_call ? ', dnc_at = COALESCE(dnc_at, ?)' : '';
+    stmts.push(db.prepare(`UPDATE contacts SET ${fields.map(([k]) => `${k} = ?`).join(', ')}${dnc}, updated_at = ? WHERE mobile = ?`)
+      .bind(...fields.map(([, v]) => v), ...(dnc ? [now] : []), now, c.mobile));
+  }
+  for (const p of e.promises) {
+    stmts.push(
+      db.prepare("UPDATE promises SET state = 'superseded' WHERE policy_no = ? AND state = 'open'").bind(p.policy_no),
+      db.prepare(`INSERT INTO promises (id, policy_no, promised_date, after_expiry, source, source_call_id, state, created_at)
+          VALUES (?, ?, ?, ?, 'call', ?, 'open', ?)`).bind(uid(), p.policy_no, p.promised_date, p.after_expiry, c.id, now),
+    );
+  }
+  for (const t of e.todos) {
+    stmts.push(db.prepare(`INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(uid(), t.kind, c.mobile, t.policy_no, t.detail, c.id, now));
+  }
+  const live = JSON.stringify(policies.map((p) => p.policy_no));
+  if (e.contact.do_not_call || e.contact.wrong_number) {
+    stmts.push(db.prepare('UPDATE policies SET next_try_at = NULL WHERE mobile = ?').bind(c.mobile));
+  } else if (e.nextTry) {
+    stmts.push(db.prepare(`UPDATE policies SET next_try_at = ? WHERE renewed = 0 AND policy_no IN (SELECT value FROM json_each(?))`)
+      .bind(e.nextTry.at, live));
+  }
+  await db.batch(stmts);
+  return OK();
+}
+
+/** A customer rang the agent's number: no more automatic tries this cycle; Dad calls them back. */
+async function inbound(db: D1Database, p: Record<string, unknown>): Promise<Response> {
+  const mobile = normMobile(String(p.phone_number ?? p.from_number ?? p.from ?? ''));
+  const contact = mobile ? await db.prepare('SELECT display_name FROM contacts WHERE mobile = ?').bind(mobile)
+    .first<{ display_name: string }>() : null;
+  if (!contact) {
+    console.log('webhook: inbound call from an unknown number');
+    return OK();
+  }
+  const detail = `${contact.display_name || 'A customer'} called back`;
+  const now = new Date().toISOString();
+  await db.batch([
+    db.prepare('UPDATE policies SET next_try_at = NULL WHERE mobile = ? AND renewed = 0').bind(mobile),
+    db.prepare(`INSERT INTO todos (id, kind, mobile, detail, created_at) SELECT ?, 'call_back_dad', ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM todos WHERE kind = 'call_back_dad' AND mobile = ? AND detail = ? AND done_at IS NULL)`)
+      .bind(uid(), mobile, detail, now, mobile, detail),
+  ]);
+  return OK();
+}
