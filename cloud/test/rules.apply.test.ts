@@ -1,0 +1,176 @@
+import { describe, expect, it } from 'vitest';
+import { applyResult, bestSlot, nextTry } from '../src/rules';
+import type { CallResult, Slot } from '../src/types';
+import { contactRow, policyRow } from './helpers';
+
+const DUE = '2026-12-25';
+const pol = policyRow({ policy_no: 'P/1', to_date: DUE });
+const contact = contactRow({ display_name: 'Ramesh K', preferred_language: 'kn' });
+const result = (o: Partial<CallResult> = {}): CallResult => ({
+  attemptId: 'a1', connected: true, durationSec: 60, language: 'kn', nameConfirmed: true, disposition: 'will_pay',
+  promisedDateText: null, promisedDate: null, callbackAt: null, whatsappRequested: false, questions: [],
+  summary: 'ok', dncRequested: false, explicitLanguageRequest: false, confident: true, transcript: '', ...o,
+});
+// 2026-12-19 10:30 IST (morning slot start)
+const at = (iso = '2026-12-19T05:00:00.000Z', slot: Slot = 'morning', tryNo = 1, tried: Slot[] = []) =>
+  ({ at: new Date(iso), slot, tryNo, tried });
+const apply = (r: Partial<CallResult>, c = contact, call = at()) => applyResult(result(r), c, [pol], call);
+const kinds = (e: ReturnType<typeof apply>) => e.todos.map((t) => t.kind);
+
+describe('applyResult — promises', () => {
+  it('weekday promise resolves from the call date', () => {
+    const e = apply({ promisedDateText: 'Monday' });
+    expect(e.promises).toEqual([{ policy_no: 'P/1', promised_date: '2026-12-21', after_expiry: 0, source: 'call',
+      source_call_id: null, state: 'open' }]);
+    expect(e.todos).toEqual([]);
+    expect(e.nextTry).toBeNull();
+  });
+  it('a promise after expiry is flagged for Dad', () => {
+    const e = apply({ promisedDateText: '5th' });
+    expect(e.promises[0]).toMatchObject({ promised_date: '2027-01-05', after_expiry: 1 });
+    expect(e.todos).toHaveLength(1);
+    expect(e.todos[0].kind).toBe('call_back_dad');
+    expect(e.todos[0].detail).toContain('promised after expiry');
+  });
+  it('a vague promise is stored without a date and re-tried 3 days later in the same slot', () => {
+    const e = apply({ promisedDateText: 'after salary' });
+    expect(e.promises[0].promised_date).toBeNull();
+    expect(e.nextTry).toEqual({ at: '2026-12-22T05:00:00.000Z', slot: 'morning' });
+  });
+  it('already paid changes nothing', () => {
+    const e = apply({ disposition: 'already_paid' }, contactRow({ preferred_language: 'kn' }));
+    expect(e.promises).toEqual([]);
+    expect(e.todos).toEqual([]);
+    expect(e.contact).toEqual({ answered_morning: 1 });
+  });
+  it('send notice, or a WhatsApp request, makes a send_notice todo per policy', () => {
+    expect(kinds(apply({ disposition: 'send_notice' }))).toEqual(['send_notice']);
+    const two = applyResult(result({ disposition: 'already_paid', whatsappRequested: true }), contact,
+      [pol, policyRow({ policy_no: 'P/2', to_date: DUE })], at());
+    expect(two.todos.map((t) => [t.kind, t.policy_no])).toEqual([['send_notice', 'P/1'], ['send_notice', 'P/2']]);
+  });
+});
+
+describe('retry schedule', () => {
+  const unreached = { connected: false, disposition: 'no_answer' as const, language: null };
+  it('try 1 morning → try 2 next day evening → try 3 three days later lunch → give up', () => {
+    const e1 = apply(unreached, contact, at('2026-12-15T05:00:00.000Z', 'morning', 1));
+    expect(e1.nextTry).toEqual({ at: '2026-12-16T11:00:00.000Z', slot: 'evening' });
+    const e2 = apply(unreached, contact, at('2026-12-16T11:00:00.000Z', 'evening', 2, ['morning']));
+    expect(e2.nextTry).toEqual({ at: '2026-12-19T07:00:00.000Z', slot: 'lunch' });
+    const e3 = apply(unreached, contact, at('2026-12-19T07:00:00.000Z', 'lunch', 3, ['morning', 'evening']));
+    expect(e3.nextTry).toBeNull();
+    expect(kinds(e3)).toEqual(['send_notice', 'call_back_dad']);
+    expect(e3.todos[1].detail).toBe("Couldn't reach Ramesh K after 3 tries");
+    expect(e3.contact).toEqual({});
+  });
+  it('slot choice: first untried in evening → lunch → morning order, else the one tried longest ago', () => {
+    const c = at('2026-12-15T05:00:00.000Z', 'evening', 1);
+    expect(nextTry('no_answer', c, DUE)?.slot).toBe('lunch');
+    expect(nextTry('no_answer', { ...c, tried: ['lunch'] }, DUE)?.slot).toBe('morning');
+    expect(nextTry('no_answer', { ...c, tryNo: 2, tried: ['lunch', 'morning'] }, DUE)?.slot).toBe('lunch');
+  });
+  it('busy and switched off go to the next day, a different slot', () => {
+    const c = at('2026-12-15T05:00:00.000Z', 'morning', 1);
+    expect(nextTry('busy', c, DUE)).toEqual({ at: '2026-12-16T11:00:00.000Z', slot: 'evening' });
+    expect(nextTry('switched_off', c, DUE)).toEqual({ at: '2026-12-16T11:00:00.000Z', slot: 'evening' });
+  });
+  it('dropped: same day +1 h before 18:00, else the no-answer rule', () => {
+    expect(nextTry('dropped', at('2026-12-15T05:30:00.000Z', 'morning', 1), DUE))
+      .toEqual({ at: '2026-12-15T06:30:00.000Z', slot: 'lunch' });
+    expect(nextTry('dropped', at('2026-12-15T12:40:00.000Z', 'evening', 1), DUE))
+      .toEqual({ at: '2026-12-16T07:00:00.000Z', slot: 'lunch' });
+  });
+  it('never after the due date: moves to the day before, or gives up', () => {
+    expect(nextTry('no_answer', at('2026-12-24T05:00:00.000Z', 'morning', 1), DUE))
+      .toEqual({ at: '2026-12-25T11:00:00.000Z', slot: 'evening' });
+    expect(nextTry('no_answer', at('2026-12-23T07:00:00.000Z', 'lunch', 2, ['morning']), DUE))
+      .toEqual({ at: '2026-12-24T11:00:00.000Z', slot: 'evening' });
+    expect(nextTry('no_answer', at('2026-12-24T11:00:00.000Z', 'evening', 2, ['morning']), DUE)).toBeNull();
+    const last = apply(unreached, contact, at('2026-12-25T05:00:00.000Z', 'morning', 1));
+    expect(last.nextTry).toBeNull();
+    expect(kinds(last)).toEqual(['send_notice', 'call_back_dad']);
+    expect(last.todos[1].detail).toBe("Couldn't reach Ramesh K after 1 try");
+  });
+});
+
+describe('best slot', () => {
+  it('connected call counts an answer in its slot', () =>
+    expect(apply({ disposition: 'already_paid' }, contact, at('2026-12-19T11:00:00.000Z', 'evening')).contact)
+      .toEqual({ answered_evening: 1 }));
+  it('most answers wins; none → morning; ties in morning, lunch, evening order', () => {
+    expect(bestSlot(contactRow({ answered_morning: 1, answered_evening: 2 }))).toBe('evening');
+    expect(bestSlot(contactRow())).toBe('morning');
+    expect(bestSlot(contactRow({ answered_lunch: 2, answered_evening: 2 }))).toBe('lunch');
+  });
+});
+
+describe('escalations', () => {
+  it('a question goes to Dad with the question', () => {
+    const e = apply({ disposition: 'question_for_advisor', questions: ['Does it cover maternity?'] });
+    expect(kinds(e)).toEqual(['call_back_dad']);
+    expect(e.todos[0].detail).toContain('Does it cover maternity?');
+  });
+  it.each(['wants_human', 'not_renewing', 'complaint', 'needs_human'] as const)('%s → call Dad back', (d) => {
+    const e = apply({ disposition: d });
+    expect(kinds(e)).toEqual(['call_back_dad']);
+    expect(e.contact.do_not_call).toBe(d === 'complaint' ? 1 : undefined);
+    if (d === 'complaint') expect(e.contact.dnc_reason).toBe('complaint');
+  });
+  it('do not call, by disposition or by request', () => {
+    for (const r of [{ disposition: 'do_not_call' as const }, { disposition: 'already_paid' as const, dncRequested: true }]) {
+      const e = apply(r);
+      expect(e.contact).toMatchObject({ do_not_call: 1, dnc_reason: 'customer' });
+      expect(e.nextTry).toBeNull();
+    }
+  });
+  it('wrong number', () => {
+    const e = apply({ disposition: 'wrong_number' });
+    expect(e.contact.wrong_number).toBe(1);
+    expect(kinds(e)).toEqual(['verify_number']);
+  });
+  it('callback at a time, clamped into the window; without a time per the no-answer rule', () => {
+    expect(apply({ disposition: 'callback_requested', callbackAt: '2026-12-20T09:00:00.000Z' }).nextTry)
+      .toEqual({ at: '2026-12-20T09:00:00.000Z', slot: 'lunch' });
+    expect(apply({ disposition: 'not_policyholder', callbackAt: '2026-12-20T15:00:00.000Z' }).nextTry)
+      .toEqual({ at: '2026-12-21T04:30:00.000Z', slot: 'morning' });
+    expect(apply({ disposition: 'callback_requested', callbackAt: '2026-12-20T02:00:00.000Z' }).nextTry)
+      .toEqual({ at: '2026-12-20T04:30:00.000Z', slot: 'morning' });
+    expect(apply({ disposition: 'callback_requested' }).nextTry)
+      .toEqual({ at: '2026-12-20T11:00:00.000Z', slot: 'evening' });
+  });
+  it('a callback that cannot be honoured goes to Dad', () => {
+    const e = apply({ disposition: 'callback_requested', callbackAt: '2026-12-28T06:00:00.000Z' });
+    expect(e.nextTry).toBeNull();
+    expect(kinds(e)).toEqual(['call_back_dad']);
+    expect(e.todos[0].detail).toContain('asked to be called back');
+  });
+  it('an unsure result only asks for review', () => {
+    const e = apply({ disposition: 'do_not_call', dncRequested: true, promisedDateText: 'Monday', confident: false });
+    expect(e.needsReview).toBe(true);
+    expect(e.promises).toEqual([]);
+    expect(e.contact.do_not_call).toBeUndefined();
+    expect(kinds(e)).toEqual(['review_result']);
+    expect(e.nextTry).toBeNull();
+  });
+});
+
+describe('language learning', () => {
+  const lang = (c: Partial<Parameters<typeof contactRow>[0]>, r: Partial<CallResult>) =>
+    apply({ disposition: 'already_paid', ...r }, contactRow(c)).contact;
+  it('first language heard is saved', () =>
+    expect(lang({ preferred_language: null }, { language: 'te' })).toMatchObject({ preferred_language: 'te' }));
+  it('needs two calls in a row to switch', () => {
+    expect(lang({ preferred_language: 'kn' }, { language: 'te' }))
+      .toMatchObject({ streak_language: 'te', streak_count: 1 });
+    expect(lang({ preferred_language: 'kn' }, { language: 'te' }).preferred_language).toBeUndefined();
+    expect(lang({ preferred_language: 'kn', streak_language: 'te', streak_count: 1 }, { language: 'te' }))
+      .toMatchObject({ preferred_language: 'te', streak_language: null, streak_count: 0 });
+  });
+  it('an explicit request switches at once', () =>
+    expect(lang({ preferred_language: 'kn' }, { language: 'hi', explicitLanguageRequest: true }))
+      .toMatchObject({ preferred_language: 'hi', streak_count: 0 }));
+  it('a manual language is never changed', () =>
+    expect(lang({ preferred_language: 'kn', language_source: 'manual' }, { language: 'te', explicitLanguageRequest: true }))
+      .toEqual({ answered_morning: 1 }));
+});
