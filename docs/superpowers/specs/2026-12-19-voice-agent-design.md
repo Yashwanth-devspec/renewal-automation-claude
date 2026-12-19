@@ -125,12 +125,12 @@ do-not-call / wrong-number belong to the phone number, not the policy.
 
 - **contact** — `mobile` (normalised), `display_name`, `preferred_language`,
   `call_consent` (unknown/yes/no), `do_not_call` (bool + reason + date), `wrong_number`
-  (bool), `birth_year` (only the year, for the identity check — §8.2).
+  (bool).
 
 - **policy** — `policy_no`, `mobile` (→ contact), `name`, `product_type`, `premium`,
   `sum_insured`, `expiry_date`, `status` (pending / renewed / lapsed), `last_seen_in_scrape`,
   `renewed_detected_at`, `cycle_attempts` (customer calls made for this expiry date).
-  Only fields needed for calling are uploaded — no full DOB, no PDFs.
+  Only fields needed for calling are uploaded — no DOB, no PDFs.
 - **batch** — `id`, `created_at`, `created_by` (operator), `customer_ids`, `state`
   (draft → awaiting_dad → approved → calling → done | cancelled), `dad_approval`
   (pending / approved / skipped_by_operator), `dad_excluded_ids`, `approved_at`,
@@ -179,15 +179,16 @@ Per-call variables passed to Sarvam: customer name (display form), policy produc
 expiry date, advisor name, preferred language if known, last outcome.
 
 Script outline (the agent is conversational, not a script reader):
-1. Greet, introduce as "N Shiva's AI assistant from Star Health renewals".
+1. **Opening (decided by the operator):** "Namaskara, I'm the assistant of Shiva sir, your
+   insurance advisor. I'm calling on his behalf about your Star Health policy renewal. Is this
+   a good time to speak?" — then "Am I speaking with <name>?"
 2. Language: start in `preferred_language` or English/Kannada default; switch on request.
-3. **Identity check** before any policy detail (builder's call): confirm the person is the
-   policyholder by name, then ask their year of birth and compare with `birth_year`
-   (taken from the DOB the notice scrape already collects; only the year is uploaded and it is
-   kept in the contact record across scrapes). If no `birth_year` is known, name confirmation
-   alone is accepted. If someone else answers or the check fails/is refused: disclose nothing,
-   ask when the holder can be reached (→ callback) or note wrong number; outcome
-   `identity_not_confirmed`.
+   Kannada/Telugu wording of the opening to be written by the advisor.
+3. **Identity:** confirmation of the name is enough — the agent must **not** ask for date of
+   birth, policy number or any other verification (operator's decision: customers won't
+   remember them and it feels like a scam check). If someone else answers (builder's call):
+   don't state premium or due date, ask when the policyholder can be reached (→ callback) or
+   note wrong number; outcome `not_policyholder`.
 4. State renewal due date and premium.
 5. Handle: payment commitment (capture date), "already paid", "send notice on WhatsApp",
    "busy, call later" (capture time), questions (note verbatim, promise Dad will call back —
@@ -200,7 +201,7 @@ Script outline (the agent is conversational, not a script reader):
 |---|---|
 | `will_pay` + date | Create promise; task `dad_heads_up` on promised date (morning) — and the day before if the date is > 2 days away (§12 Q5) |
 | `will_pay` no date | Retry call in 3 days |
-| `identity_not_confirmed` | Callback at the time given, else retry once in 2 days; listed in Dad's summary |
+| `not_policyholder` | Callback at the time given, else retry once in 2 days; listed in Dad's summary |
 | `already_paid` | Mark "claims paid"; confirmed/denied by the next scrape (§8.5); no more calls this cycle unless it's still pending after the next scrape |
 | `send_notice` | Add to a "WhatsApp to send" list shown on the dashboard; operator's next WhatsApp run includes them (WhatsApp is Mac-only) |
 | `callback_requested` + time | Schedule call at that time (within calling hours) |
@@ -260,7 +261,7 @@ portal check on <date>" so Dad knows how fresh it is.
 
 ## 9. Information the agent must return per call
 
-`language`, `identity_confirmed` (bool), `disposition` (enum in §8.3), `promised_date`
+`language`, `name_confirmed` (bool), `disposition` (enum in §8.3), `promised_date`
 (ISO date, resolved from "Monday"/"next week" relative to call date), `callback_at`,
 `whatsapp_requested` (bool), `questions` (list of short strings), `summary` (one sentence
 for Dad), `do_not_call_requested` (bool). Sarvam's webhook provides per-attempt
@@ -295,7 +296,7 @@ design supports this via `call_consent`, DNC, calling hours and India-region sto
    alert him.)
 2. Do automatic retries/callbacks need Dad's approval again, or does the original approval
    cover them? (Assumed: covered.)
-3. ~~Identity check~~ — settled as builder's call in §8.2 (name + birth year).
+3. ~~Identity check~~ — settled by the operator in §8.2 (name confirmation only, no DOB).
 4. Default language for the first sentence when unknown?
 5. Heads-up timing: morning of the promised date, day before, or both?
 
