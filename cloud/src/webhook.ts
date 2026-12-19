@@ -72,7 +72,10 @@ export async function sarvamWebhook(req: Request, env: Env): Promise<Response> {
       transcript, 0, c.id).run();
   if (won.meta.changes !== 1) return OK();
 
-  if (!contact || !policies.length) {
+  // Honour opt-outs even when all policies were renewed during the call.
+  const optOut = r.dncRequested || r.disposition === 'do_not_call'
+    || Object.values(r.policyDispositions ?? {}).includes('do_not_call');
+  if (!contact || (!policies.length && !optOut)) {
     // Renewed meanwhile, or data removed: keep the result, change nothing else.
     if (!r.confident) {
       await db.prepare('UPDATE calls SET needs_review = 1 WHERE id = ?').bind(c.id).run();
@@ -103,6 +106,15 @@ export async function sarvamWebhook(req: Request, env: Env): Promise<Response> {
   for (const t of e.todos) {
     stmts.push(db.prepare(`INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(uid(), t.kind, c.mobile, t.policy_no, t.detail, c.id, now));
+  }
+  if (r.confident && r.policyDispositions && !e.contact.do_not_call) {
+    for (const p of policies) {
+      if (r.policyDispositions[p.policy_no.replace(/\s+/g, '')] !== 'already_paid') continue;
+      stmts.push(
+        db.prepare("UPDATE promises SET state = 'superseded' WHERE policy_no = ? AND state = 'open'").bind(p.policy_no),
+        db.prepare('UPDATE policies SET next_try_at = NULL WHERE policy_no = ?').bind(p.policy_no),
+      );
+    }
   }
   const live = JSON.stringify(policies.map((p) => p.policy_no));
   if (e.contact.do_not_call || e.contact.wrong_number) {

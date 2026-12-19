@@ -1,3 +1,4 @@
+import { loadPolicyFacts, policiesByNo } from '../src/db';
 import { beforeEach, describe, expect, it } from 'vitest';
 import okPayload from './fixtures/sarvam-webhook.json';
 import noAnswer from './fixtures/sarvam-webhook-noanswer.json';
@@ -107,5 +108,43 @@ describe('POST /sarvam/webhook', () => {
     const r = await hook('{not json');
     expect(r.status).toBe(200);
     expect((await all('SELECT kind FROM todos'))[0].kind).toBe('review_result');
+  });
+});
+
+describe('policy-specific outcomes and opt-outs', () => {
+  it('keeps a payment claim separate from a promise, even on duplicate delivery', async () => {
+    await seed();
+    await DB().batch([
+      DB().prepare("INSERT INTO policies (policy_no,mobile,name,to_date,synced_at,next_try_at) SELECT 'P/2', mobile,'Test',to_date,synced_at,'later' FROM policies"),
+      DB().prepare("UPDATE calls SET policy_nos = ?").bind(JSON.stringify(['P/1','P/2'])),
+    ]);
+    const payload = { ...okPayload, final_agent_variables: {
+      confident: true, disposition: 'will_pay', promised_date_text: 'Monday',
+      policy_outcomes: JSON.stringify([
+        {policy_number:'P/1', disposition:'will_pay', promised_date:'tomorrow'},
+        {policy_number:'P/2', disposition:'already_paid'},
+      ]),
+    }};
+    await hook(payload);
+    await hook(payload);
+    expect(await all('SELECT policy_no, promised_date FROM promises')).toEqual([
+      {policy_no:'P/1', promised_date:'2026-12-20'},
+    ]);
+    const facts = await loadPolicyFacts(DB(), await policiesByNo(DB(), ['P/1','P/2']));
+    expect(facts.find(f => f.policy.policy_no === 'P/1')?.ctx.claimsPaidAt).toBeNull();
+    const paid = facts.find(f => f.policy.policy_no === 'P/2');
+    expect(paid?.ctx.claimsPaidAt).toBeTruthy();
+    expect(paid?.policy).toMatchObject({renewed:0, next_try_at:null});
+  });
+
+  it('blocks an explicit opt-out despite low confidence and renewal during the call', async () => {
+    await seed();
+    await DB().prepare("UPDATE policies SET renewed = 1, next_try_at = 'later'").run();
+    await hook({...okPayload, final_agent_variables: {
+      confident:false, disposition:'needs_human', dnc_requested:'true',
+    }});
+    expect((await all('SELECT do_not_call FROM contacts'))[0].do_not_call).toBe(1);
+    expect((await all('SELECT next_try_at FROM policies'))[0].next_try_at).toBeNull();
+    expect(await all('SELECT kind FROM todos')).toEqual([{kind:'review_result'}]);
   });
 });

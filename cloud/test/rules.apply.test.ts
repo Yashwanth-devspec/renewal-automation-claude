@@ -171,11 +171,11 @@ describe('escalations', () => {
     expect(kinds(e)).toEqual(['call_back_dad']);
     expect(e.todos[0].detail).toContain('asked to be called back');
   });
-  it('an unsure result only asks for review', () => {
+  it('an unsure result blocks calls on explicit opt-out and requests review', () => {
     const e = apply({ disposition: 'do_not_call', dncRequested: true, promisedDateText: 'Monday', confident: false });
     expect(e.needsReview).toBe(true);
     expect(e.promises).toEqual([]);
-    expect(e.contact.do_not_call).toBeUndefined();
+    expect(e.contact.do_not_call).toBe(1);
     expect(kinds(e)).toEqual(['review_result']);
     expect(e.nextTry).toBeNull();
   });
@@ -199,4 +199,13 @@ describe('language learning', () => {
   it('a manual language is never changed', () =>
     expect(lang({ preferred_language: 'kn', language_source: 'manual' }, { language: 'te', explicitLanguageRequest: true }))
       .toEqual({ answered_morning: 1 }));
+});
+
+it('leaves undiscussed policies for review without inventing a shared commitment', () => {
+  const e = applyResult(result({promisedDateText:'Monday', promisedDates:{'P/1':'tomorrow'},
+    policyDispositions:{'P/1':'will_pay'}}), contact, [pol,policyRow({policy_no:'P/2'})], at());
+  expect(e.promises).toHaveLength(1);
+  expect(e.promises[0].policy_no).toBe('P/1');
+  expect(e.needsReview).toBe(true);
+  expect(e.nextTry).toBeNull();
 });

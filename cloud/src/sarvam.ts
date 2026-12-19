@@ -102,22 +102,31 @@ function dateMap(v: unknown): Record<string, string> {
 
 const policyKey = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\s+/g, '') : '');
 
-/** policy_outcomes: [{policy_number, disposition, promised_date}] (a list or its JSON text) → policy → date. */
-function outcomeDates(v: unknown): Record<string, string> {
-  let list: unknown = v;
-  if (typeof v === 'string') {
-    try { list = JSON.parse(v); } catch { return {}; }
+/** A populated list is authoritative. Never spread an unknown result to other policies. */
+function outcomes(value: unknown) {
+  const dates: Record<string, string> = Object.create(null);
+  const dispositions: Record<string, Disposition> = Object.create(null);
+  if (typeof value === 'string' && value.trim()) {
+    try { value = JSON.parse(value); } catch { return { dates, dispositions }; }
   }
-  if (!Array.isArray(list)) return {};
-  const out: Record<string, string> = {};
-  for (const o of list) {
-    if (!o || typeof o !== 'object') continue;
-    const r = o as Record<string, unknown>;
-    const key = policyKey(r.policy_number ?? r.policy_no);
-    const date = typeof r.promised_date === 'string' ? r.promised_date.trim() : '';
-    if (key && date) out[key] = date;
+  if (!value || (Array.isArray(value) && !value.length)) return { dates, dispositions: undefined };
+  if (!Array.isArray(value)) return { dates, dispositions };
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue;
+    const key = policyKey(entry.policy_number ?? entry.policy_no);
+    if (!key) continue;
+    if (key in dispositions) {
+      dispositions[key] = 'needs_human';
+      delete dates[key];
+      continue;
+    }
+    const d = text(entry.disposition);
+    const date = text(entry.promised_date) ?? text(entry.promised_date_text);
+    dispositions[key] = d && (DISPOSITIONS as readonly string[]).includes(d)
+      ? d as Disposition : !d && date ? 'will_pay' : 'needs_human';
+    if (date && dispositions[key] === 'will_pay') dates[key] = date;
   }
-  return out;
+  return { dates, dispositions };
 }
 
 function transcriptText(v: unknown): string {
@@ -149,6 +158,7 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
   const knownMiss = Object.prototype.hasOwnProperty.call(NOT_CONNECTED, status);
   const connected = hasOutputs || (p.connected !== undefined ? truthy(p.connected) : ['connected', 'completed'].includes(status));
   const lang = text(vars.language);
+  const perPolicy = outcomes(vars.policy_outcomes);
 
   const r: CallResult = {
     attemptId: String(p.attempt_id ?? ''),
@@ -158,7 +168,8 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
     nameConfirmed: truthy(vars.name_confirmed),
     disposition: 'result_unknown',
     promisedDateText: text(vars.promised_date_text),
-    promisedDates: { ...outcomeDates(vars.policy_outcomes), ...dateMap(vars.promised_dates) },
+    promisedDates: { ...dateMap(vars.promised_dates), ...perPolicy.dates },
+    policyDispositions: perPolicy.dispositions,
     promisedDate: null,
     callbackAt: text(vars.callback_at),
     whatsappRequested: truthy(vars.whatsapp_requested),

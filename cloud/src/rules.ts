@@ -185,12 +185,16 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
     }
   };
 
+  const optedOut = r.dncRequested || r.disposition === 'do_not_call'
+    || Object.values(r.policyDispositions ?? {}).includes('do_not_call');
+  if (optedOut) Object.assign(e.contact, { do_not_call: 1, dnc_reason: 'customer' });
   if (!r.confident) {
     e.needsReview = true;
     e.todos.push({ kind: 'review_result', policy_no: onePolicy, detail: `Check the call with ${name}: ${r.summary}`.trim() });
     return e;
   }
 
+  if (optedOut) return e;
   if (r.connected) {
     e.contact[answeredKey(call.slot)] = contact[answeredKey(call.slot)] + 1;
     Object.assign(e.contact, learnLanguage(r, contact));
@@ -208,6 +212,39 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
     }
   };
 
+  const perPolicy = r.policyDispositions;
+  if (perPolicy && (d === 'will_pay' || d === 'already_paid' || policies.length > 1)
+      && !UNREACHED.has(d) && !['complaint', 'wrong_number', 'not_policyholder'].includes(d)) {
+    // A mixed call cannot safely use a single date or retry for every policy.
+    const callDay = istDate(call.at);
+    const allPromised = policies.every(p => perPolicy[p.policy_no.replace(/\s+/g, '')] === 'will_pay');
+    for (const p of policies) {
+      const key = p.policy_no.replace(/\s+/g, '');
+      const outcome = perPolicy[key];
+      if (outcome === 'already_paid') continue; // loadPolicyFacts checks this claim until the next verification
+      if (outcome === 'send_notice') {
+        e.todos.push({ kind: 'send_notice', policy_no: p.policy_no, detail: 'Send renewal notice to ' + name });
+        continue;
+      }
+      if (outcome === 'will_pay') {
+        const spoken = r.promisedDates[key] || (allPromised ? r.promisedDateText : null);
+        const date = spoken ? resolveSpokenDate(spoken, callDay) : null;
+        if (date) {
+          const after = date > p.to_date ? 1 : 0;
+          e.promises.push({ policy_no: p.policy_no, promised_date: date, after_expiry: after,
+            source: 'call', source_call_id: null, state: 'open' });
+          if (after) toDad(name + ' promised after expiry: ' + date, p.policy_no);
+          continue;
+        }
+      }
+      e.needsReview = true;
+      e.todos.push({ kind: 'review_result', policy_no: p.policy_no,
+        detail: 'Check ' + (outcome || 'missing outcome') + ' for ' + p.policy_no + ': ' + r.summary });
+    }
+    if (r.questions.length || d === 'callback_requested' || TO_DAD[d]) toDad(r.questions.join(' / ') || r.summary);
+    if (r.whatsappRequested && !Object.values(perPolicy).includes('send_notice')) notices();
+    return e;
+  }
   if (d === 'will_pay') {
     const callDay = istDate(call.at);
     const common = r.promisedDate ?? (r.promisedDateText ? resolveSpokenDate(r.promisedDateText, callDay) : null);
@@ -239,9 +276,6 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
 
   if (r.questions.length && !TO_DAD[d]) toDad(`${name} asked: ${r.questions.join(' / ')}`);
   if (r.whatsappRequested) notices();
-  if ((d === 'do_not_call' || r.dncRequested) && !e.contact.do_not_call) {
-    Object.assign(e.contact, { do_not_call: 1, dnc_reason: 'customer' });
-  }
   if (e.contact.do_not_call || e.contact.wrong_number) e.nextTry = null;
   return e;
 }

@@ -25,6 +25,7 @@ export interface CallResult {
   promisedDateText: string | null;
   /** Per-policy dates when the customer gave different days: policy_no → spoken date. */
   promisedDates: Record<string, string>;
+  policyDispositions?: Record<string, Disposition>;
   promisedDate: string | null;
   callbackAt: string | null;
   whatsappRequested: boolean;

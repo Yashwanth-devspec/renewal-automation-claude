@@ -72,7 +72,12 @@ export async function latestSyncAt(db: D1Database): Promise<string | null> {
 /** Contact, rule context and last outcome for each policy, in three queries; keeps the input order. */
 export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Promise<PolicyFacts[]> {
   const nos = JSON.stringify(policies.map((p) => p.policy_no));
-  const calls = (await db.prepare(`SELECT j.value AS policy_no, c.disposition, c.placed_at, c.result_at
+  const calls = (await db.prepare(`SELECT j.value AS policy_no,
+      CASE WHEN json_type(CASE WHEN json_valid(c.extracted) THEN c.extracted ELSE '{}' END,
+                          '$.policyDispositions') = 'object'
+        THEN (SELECT o.value FROM json_each(c.extracted, '$.policyDispositions') o
+              WHERE o.key = replace(j.value, ' ', '') AND json_extract(c.extracted, '$.confident') = 1)
+        ELSE c.disposition END AS disposition, c.placed_at, c.result_at
       FROM calls c, json_each(c.policy_nos) j WHERE c.kind = 'customer'
       AND j.value IN (SELECT value FROM json_each(?)) ORDER BY c.placed_at DESC`)
     .bind(nos).all<{ policy_no: string; disposition: Disposition | null; placed_at: string; result_at: string | null }>()).results;
