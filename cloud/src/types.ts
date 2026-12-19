@@ -48,6 +48,12 @@ export interface Settings {
   costPerMinuteInr: number;
   customerAgentId: string;
   dadAgentId: string;
+  /** Published version numbers of the two Sarvam agents (Sarvam requires one on every call). */
+  customerAgentVersion: number;
+  dadAgentVersion: number;
+  /** Sarvam phone connection the calls go out on, and the rented number itself. */
+  connectionId: string;
+  agentNumber: string;
   benefitLines: string[];
 }
 

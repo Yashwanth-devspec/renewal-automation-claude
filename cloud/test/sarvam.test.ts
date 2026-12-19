@@ -7,9 +7,54 @@ import noAnswer from './fixtures/sarvam-webhook-noanswer.json';
 
 const env = { SARVAM_API_KEY: 'k', SARVAM_BASE_URL: 'https://sarvam.test', SARVAM_ORG_ID: 'org',
   SARVAM_WORKSPACE_ID: 'ws' } as unknown as Env;
-const settings = (o: Partial<Settings> = {}): Settings => ({ ...DEFAULT_SETTINGS, customerAgentId: 'agent-c', dadAgentId: 'agent-d', ...o });
+const settings = (o: Partial<Settings> = {}): Settings => ({ ...DEFAULT_SETTINGS, customerAgentId: 'agent-c', dadAgentId: 'agent-d',
+  customerAgentVersion: 3, dadAgentVersion: 2, connectionId: 'conn-1', agentNumber: '080 0000 0123', ...o });
+
+// Sarvam's documented instant-outbound webhook examples (docs: voice-agents/api/instant-outbound/webhook-payload).
+const documentedConnected = {
+  attempt_id: '44b4f89d-252b-4585-ad2e-0ed5842cc6c5', status: 'connected',
+  channel_info: { channel_type: 'v2v', channel_provider: 'exotel', agent_phone_number: '+91804XXXXXXX' },
+  app_id: 'agent-c', app_version: 3, duration: 16.83, interaction_id: '20250920/1ae056a30013510b66a6a0',
+  failure_reason: null,
+  final_agent_variables: { name: 'Ramesh', disposition: 'already_paid', summary: 'Already renewed.', confident: 'true' },
+  webhook_config: { url: 'https://w/h', metadata: null },
+  interaction_transcript: [
+    { role: 'agent', en_text: 'Hello, am I speaking with Ramesh?' },
+    { role: 'user', en_text: 'Yes, I already renewed it.' },
+  ],
+};
+const documentedFailed = {
+  attempt_id: '951e49d8-d9a5-45a9-aed4-c42366d29129', status: 'failed',
+  channel_info: { channel_type: 'v2v', channel_provider: 'exotel', agent_phone_number: '+91804XXXXXXX' },
+  app_id: 'agent-c', app_version: 3, duration: null, interaction_id: null,
+  failure_reason: 'exotel: Phone number is registered under TRAI NDNC',
+  final_agent_variables: null, webhook_config: { url: 'https://w/h', metadata: null }, interaction_transcript: null,
+};
 
 describe('parseResult', () => {
+  it('reads Sarvam\'s documented connected payload (status "connected", en_text turns)', () => {
+    const r = parseResult(documentedConnected, '2026-12-19');
+    expect(r.attemptId).toBe('44b4f89d-252b-4585-ad2e-0ed5842cc6c5');
+    expect(r.connected).toBe(true);
+    expect(r.durationSec).toBeCloseTo(16.83);
+    expect(r.disposition).toBe('already_paid');
+    expect(r.transcript).toBe('agent: Hello, am I speaking with Ramesh?\nuser: Yes, I already renewed it.');
+  });
+
+  it('a "connected" status without the agent\'s outputs is unclear, not a miss', () => {
+    const r = parseResult({ ...documentedConnected, final_agent_variables: {} }, '2026-12-19');
+    expect(r.connected).toBe(true);
+    expect(r.disposition).toBe('result_unknown');
+    expect(r.confident).toBe(false);
+  });
+
+  it('a failed attempt is not connected and keeps Sarvam\'s reason as the summary', () => {
+    const r = parseResult(documentedFailed, '2026-12-19');
+    expect(r.connected).toBe(false);
+    expect(r.disposition).toBe('switched_off');
+    expect(r.summary).toBe('Call could not be placed: exotel: Phone number is registered under TRAI NDNC');
+  });
+
   it('reads a connected call', () => {
     const r = parseResult(connected, '2026-12-19');
     expect(r.attemptId).toBe('att_test_0001');
@@ -110,6 +155,51 @@ describe('placeCall', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ attempt_id: 'x' }));
     await expect(placeCall(env, settings({ callTestMode: true, testNumber: '' }),
       { to: '9999999999', agent: 'customer', variables: {}, webhookUrl: 'https://w/h' })).rejects.toThrow('test number not set');
+  });
+
+  it('sends the documented instant-outbound request', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ attempt_id: 'att_3' }));
+    await placeCall(env, settings({ callTestMode: false }),
+      { to: '9876543210', agent: 'customer', variables: { name: 'Ramesh', language: 'te' }, webhookUrl: 'https://w/h?key=s' });
+    const [url, init] = spy.mock.calls[0];
+    expect(url).toBe('https://sarvam.test/api/outbounds/v1/orgs/org/workspaces/ws/outbounds');
+    expect((init!.headers as Record<string, string>)['X-API-Key']).toBe('k');
+    expect(JSON.parse(init!.body as string)).toEqual({
+      app_config: {
+        app_id: 'agent-c', app_version: 3,
+        connection_config: { connection_id: 'conn-1', agent_phone_number: '+918000000123' },
+        agent_variables: { name: 'Ramesh', language: 'te' },
+        app_overrides: { initial_language_name: 'Telugu' },
+      },
+      user_config: { user_phone_number: '+919876543210' },
+      webhook_config: { url: 'https://w/h?key=s' },
+    });
+  });
+
+  it('uses the Dad agent\'s own id and version, and no language override without a known language', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ attempt_id: 'att_4' }));
+    await placeCall(env, settings({ callTestMode: false }),
+      { to: '9876543210', agent: 'dad', variables: { summary: 'x' }, webhookUrl: 'https://w/h' });
+    const b = JSON.parse(spy.mock.calls[0][1]!.body as string);
+    expect(b.app_config.app_id).toBe('agent-d');
+    expect(b.app_config.app_version).toBe(2);
+    expect(b.app_config.app_overrides).toBeUndefined();
+  });
+
+  it('accepts the base URL with or without /api', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ attempt_id: 'att_5' }));
+    await placeCall({ ...env, SARVAM_BASE_URL: 'https://sarvam.test/api/' }, settings({ callTestMode: false }),
+      { to: '9876543210', agent: 'customer', variables: {}, webhookUrl: 'https://w/h' });
+    expect(spy.mock.calls[0][0]).toBe('https://sarvam.test/api/outbounds/v1/orgs/org/workspaces/ws/outbounds');
+  });
+
+  it('refuses before dialling when the Sarvam connection is not set up', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ attempt_id: 'x' }));
+    for (const missing of [{ connectionId: '' }, { agentNumber: '' }, { customerAgentVersion: 0 }, { customerAgentId: '' }]) {
+      await expect(placeCall(env, settings({ callTestMode: false, ...missing }),
+        { to: '9876543210', agent: 'customer', variables: {}, webhookUrl: 'https://w/h' })).rejects.toThrow('Sarvam not set up');
+    }
+    expect(spy).not.toHaveBeenCalled();
   });
 
   it('dials the real number with test mode off', async () => {

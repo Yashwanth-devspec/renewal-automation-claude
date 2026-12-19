@@ -9,7 +9,7 @@ Where each key goes, in one line:
 | `WEBHOOK_SECRET` (you make it up) | Cloudflare secret only | anywhere else |
 | Sarvam org id, workspace id | `cloud/wrangler.toml` → `[vars]` (not secret) | — |
 | Worker URL (printed by deploy) | `cloud/wrangler.toml` → `PUBLIC_URL`, and dashboard → "Cloudflare Worker URL" | — |
-| Sarvam customer / Dad agent IDs | dashboard Settings → Voice calling | — |
+| Sarvam customer / Dad agent IDs and versions, connection ID, rented number | dashboard Settings → Voice calling → Connection | — |
 
 Everything below runs on the laptop, in a terminal opened in the repo folder, on the
 `claude/voice-agent` branch. Node 22 or later must be installed (`node -v`).
@@ -87,22 +87,28 @@ The free Workers plan is enough: about 300 cron runs and a few hundred requests 
 
 ## 2. Sarvam
 
-1. In the Sarvam console, create an API key and store it with `npx wrangler secret put SARVAM_API_KEY`
-   (step 1.6). Note the **org id** and **workspace id** for `wrangler.toml`.
-2. Rent the phone number.
-3. Build the two agents exactly as listed in `docs/superpowers/notes/sarvam-poc.md`
-   (customer agent with its variables and outputs; Dad agent that reads `summary` in `language`).
-   Copy each agent's ID.
-4. If an agent asks for a webhook / callback URL, use
+1. In the Sarvam console, create a **Voice Agents** API key (Settings → API key; it is not the
+   same as a TTS/STT key) and store it with `npx wrangler secret put SARVAM_API_KEY` (step 1.6).
+   Deploy → **Deploy with code** → "Copy prompt" shows the **org id** and **workspace id** for
+   `wrangler.toml`.
+2. Rent the phone number (Deploy → Phone Numbers → Add Connection → Rent from Sarvam).
+3. Build the two agents with the prompts in `docs/sarvam-agent-prompt.md`, then **publish** each.
+4. Open Deploy with code → **Instant** and pick each agent and the rented number. Note:
+   - each agent's **app id** and its published **version** (e.g. v9),
+   - the **connection id** and the **agent phone number** (the rented number).
+   These go in the dashboard (section 3). Publishing an agent again gives it a new version:
+   update the version in the dashboard each time.
+5. If an agent asks for a webhook / callback URL, use
    `https://starrenewals-voice.<you>.workers.dev/sarvam/webhook?key=<WEBHOOK_SECRET>`.
    (The Worker also sends this address with every call.)
-5. Ask Sarvam (or check the number's settings) whether calls **to** the rented number can be
+6. Ask Sarvam (or check the number's settings) whether calls **to** the rented number can be
    forwarded to Dad's phone.
 
 ## 3. The dashboard
 
 1. Settings → **Voice calling**:
-   - Connection: Cloudflare Worker URL, Worker token (= your `OPERATOR_TOKEN`), the two Sarvam agent IDs.
+   - Connection: Cloudflare Worker URL, Worker token (= your `OPERATOR_TOKEN`), the two Sarvam agent IDs
+     and their versions, the Sarvam connection ID and the rented calling number.
    - Safety: leave **Call test mode ON** until the test calls below sound right. Your test number is
      the one in Settings → "Test number".
    - People: Dad's phone (blank = advisor phone), his language, your own phone.

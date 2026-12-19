@@ -138,10 +138,21 @@ def settings_payload(s: dict) -> dict:
         "budgetInr": budget,
         "benefitLines": lines[:MAX_BENEFIT_LINES],
     }
-    for key, name in (("SARVAM_CUSTOMER_AGENT", "customerAgentId"), ("SARVAM_DAD_AGENT", "dadAgentId")):
+    for key, name in (("SARVAM_CUSTOMER_AGENT", "customerAgentId"), ("SARVAM_DAD_AGENT", "dadAgentId"),
+                      ("SARVAM_CONNECTION_ID", "connectionId"), ("SARVAM_AGENT_NUMBER", "agentNumber")):
         if str(s.get(key) or "").strip():
             out[name] = str(s[key]).strip()
+    for key, name in (("SARVAM_CUSTOMER_VERSION", "customerAgentVersion"), ("SARVAM_DAD_VERSION", "dadAgentVersion")):
+        version = agent_version(s.get(key))
+        if version:
+            out[name] = version
     return out
+
+
+def agent_version(raw) -> int:
+    """A Sarvam agent version as the console shows it ("v9" or 9) → 9; 0 when blank or unreadable."""
+    text = str(raw if raw is not None else "").strip().lower().removeprefix("v")
+    return int(text) if text.isdigit() else 0
 
 
 def push_settings(s: dict) -> dict:

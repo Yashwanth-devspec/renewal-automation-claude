@@ -13,6 +13,10 @@ export const DEFAULT_SETTINGS: Settings = {
   costPerMinuteInr: 4,
   customerAgentId: '',
   dadAgentId: '',
+  customerAgentVersion: 0,
+  dadAgentVersion: 0,
+  connectionId: '',
+  agentNumber: '',
   benefitLines: [],
 };
 

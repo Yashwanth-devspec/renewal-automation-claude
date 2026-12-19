@@ -174,6 +174,17 @@ class SettingsAndSync(unittest.TestCase):
         self.assertEqual(p["dadPhone"], "9999999999", "Dad's phone defaults to the advisor's phone")
         self.assertEqual(p["benefitLines"], ["Cashless at 14,000+ hospitals", "Tax benefit under 80D", "Line three"])
 
+    def test_settings_payload_sends_the_sarvam_connection(self):
+        p = voice.settings_payload({**SETTINGS, "SARVAM_CUSTOMER_AGENT": " agent-c ", "SARVAM_DAD_AGENT": "agent-d",
+                                    "SARVAM_CUSTOMER_VERSION": "v9", "SARVAM_DAD_VERSION": 2,
+                                    "SARVAM_CONNECTION_ID": " conn-1 ", "SARVAM_AGENT_NUMBER": "080 0000 0123"})
+        self.assertEqual((p["customerAgentId"], p["dadAgentId"]), ("agent-c", "agent-d"))
+        self.assertEqual((p["customerAgentVersion"], p["dadAgentVersion"]), (9, 2))
+        self.assertEqual((p["connectionId"], p["agentNumber"]), ("conn-1", "080 0000 0123"))
+        blank = voice.settings_payload({**SETTINGS, "SARVAM_CUSTOMER_VERSION": "latest", "SARVAM_DAD_VERSION": ""})
+        for key in ("customerAgentVersion", "dadAgentVersion", "connectionId", "agentNumber"):
+            self.assertNotIn(key, blank, "a blank or unreadable value must not wipe what the cloud helper has")
+
     def test_sync_sends_settings_then_policies(self):
         calls = []
 

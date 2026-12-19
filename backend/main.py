@@ -1801,6 +1801,10 @@ class ConfigUpdate(BaseModel):
     CALL_BENEFIT_LINES: Optional[str] = None
     SARVAM_CUSTOMER_AGENT: Optional[str] = None
     SARVAM_DAD_AGENT: Optional[str] = None
+    SARVAM_CUSTOMER_VERSION: Optional[str] = None
+    SARVAM_DAD_VERSION: Optional[str] = None
+    SARVAM_CONNECTION_ID: Optional[str] = None
+    SARVAM_AGENT_NUMBER: Optional[str] = None
 
 @app.post("/api/config")
 def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
@@ -1852,6 +1856,9 @@ def voice_settings_problems(values: dict) -> list:
     lines = [ln for ln in str(values.get("CALL_BENEFIT_LINES") or "").splitlines() if ln.strip()]
     if len(lines) > voice.MAX_BENEFIT_LINES:
         problems.append(f"At most {voice.MAX_BENEFIT_LINES} benefit lines")
+    for key, label in (("SARVAM_CUSTOMER_VERSION", "Customer agent version"), ("SARVAM_DAD_VERSION", "Dad agent version")):
+        if str(values.get(key) or "").strip() and not voice.agent_version(values[key]):
+            problems.append(f"{label} must be a number like v9 or 9")
     return problems
 
 

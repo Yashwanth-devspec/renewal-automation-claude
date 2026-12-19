@@ -1,7 +1,21 @@
 # Sarvam proof of concept (Phase 2) — checklist and findings
 
-Status: **to do** (needs the operator's Sarvam account). The Worker's Sarvam adapter
-(`cloud/src/sarvam.ts`) and its test fixtures are **provisional** until this is filled in.
+Status: **request and webhook format taken from Sarvam's docs (19 Dec 2026)**; still to confirm
+with a real call log. Agent prompts: `docs/sarvam-agent-prompt.md`.
+
+## 0. Sarvam's documented format (voice-agents/api/instant-outbound)
+
+- `POST https://apps.sarvam.ai/api/outbounds/v1/orgs/{org_id}/workspaces/{workspace_id}/outbounds`,
+  header `X-API-Key` (a Voice Agents key).
+- Body: `app_config {app_id, app_version, connection_config {connection_id, agent_phone_number},
+  agent_variables, app_overrides {initial_language_name}}`, `user_config {user_phone_number}`,
+  `webhook_config {url}`. Response `{attempt_id}`.
+- The Worker sends `initial_language_name` (Kannada/Telugu/Hindi/English) from the `language`
+  variable, so the agent starts in the customer's language.
+- Webhook after every attempt: `attempt_id`, `status` (`connected` / `no_answer` / `busy` /
+  `failed`), `duration` (seconds, null if not connected), `final_agent_variables`,
+  `interaction_transcript` [{role, en_text}], `failure_reason` (e.g. "…registered under TRAI NDNC").
+  A failed attempt is treated like a switched-off phone (retried) and its reason is kept as the summary.
 
 ## 1. Set up in Sarvam's console
 
@@ -36,8 +50,8 @@ Status: **to do** (needs the operator's Sarvam account). The Worker's Sarvam ada
     (one sentence for Dad), `dnc_requested`, `name_confirmed`, `language` (kn/te/hi/en),
     `explicit_language_request`, `confident`.
 - **Dad agent**: speaks `summary` in `language`; max 3 minutes.
-- Note the org id, workspace id and both agent ids → `wrangler.toml` vars and the dashboard
-  Settings. Put the API key in the Worker: `npx wrangler secret put SARVAM_API_KEY`.
+- Note the org id and workspace id → `wrangler.toml` vars; both agent ids and versions, the
+  connection id and the rented number → dashboard Settings. Put the API key in the Worker: `npx wrangler secret put SARVAM_API_KEY`.
 
 ## 2. Test calls (all to the test number)
 

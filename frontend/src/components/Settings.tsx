@@ -29,6 +29,10 @@ type Config = {
   CALL_BENEFIT_LINES: string
   SARVAM_CUSTOMER_AGENT: string
   SARVAM_DAD_AGENT: string
+  SARVAM_CUSTOMER_VERSION: string
+  SARVAM_DAD_VERSION: string
+  SARVAM_CONNECTION_ID: string
+  SARVAM_AGENT_NUMBER: string
 }
 type TemplateKey = 'WHATSAPP_MESSAGE' | 'REMINDER_MESSAGE'
 
@@ -38,6 +42,7 @@ const EMPTY: Config = {
   VOICE_WORKER_URL: '', VOICE_TOKEN: '', CALL_TEST_MODE: true, CONSENT_REQUIRED: true, DAD_PHONE: '', DAD_LANG: 'kn',
   OPERATOR_PHONE: '', NO_SUNDAY_CALLS: false, CALL_BUDGET_INR: 3000, CALL_BENEFIT_LINES: '',
   SARVAM_CUSTOMER_AGENT: '', SARVAM_DAD_AGENT: '',
+  SARVAM_CUSTOMER_VERSION: '', SARVAM_DAD_VERSION: '', SARVAM_CONNECTION_ID: '', SARVAM_AGENT_NUMBER: '',
 }
 
 const PLACEHOLDERS = ['name', 'due_in', 'due_date', 'expiry_date', 'premium', 'sum_insured', 'product_type', 'policy_no',
@@ -102,6 +107,8 @@ export default function Settings() {
           NO_SUNDAY_CALLS: Boolean(d.NO_SUNDAY_CALLS), CALL_BUDGET_INR: Number(d.CALL_BUDGET_INR ?? 3000) || 0,
           CALL_BENEFIT_LINES: d.CALL_BENEFIT_LINES ?? '',
           SARVAM_CUSTOMER_AGENT: d.SARVAM_CUSTOMER_AGENT ?? '', SARVAM_DAD_AGENT: d.SARVAM_DAD_AGENT ?? '',
+          SARVAM_CUSTOMER_VERSION: String(d.SARVAM_CUSTOMER_VERSION ?? ''), SARVAM_DAD_VERSION: String(d.SARVAM_DAD_VERSION ?? ''),
+          SARVAM_CONNECTION_ID: d.SARVAM_CONNECTION_ID ?? '', SARVAM_AGENT_NUMBER: d.SARVAM_AGENT_NUMBER ?? '',
         }
         setConfig(c); setSaved(c); setLoaded(true)
       })
@@ -270,7 +277,28 @@ export default function Settings() {
             <input className="input-field" value={config.SARVAM_DAD_AGENT} placeholder="from Sarvam → Agents"
               onChange={e => set('SARVAM_DAD_AGENT', e.target.value.trim())} />
           </div>
+          <div>
+            <label className="field-label">Customer agent version</label>
+            <input className="input-field" value={config.SARVAM_CUSTOMER_VERSION} placeholder="e.g. v9 — the published version"
+              onChange={e => set('SARVAM_CUSTOMER_VERSION', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Dad agent version</label>
+            <input className="input-field" value={config.SARVAM_DAD_VERSION} placeholder="e.g. v2 — the published version"
+              onChange={e => set('SARVAM_DAD_VERSION', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Sarvam connection ID</label>
+            <input className="input-field" value={config.SARVAM_CONNECTION_ID} placeholder="from Sarvam → Deploy → Phone Numbers"
+              onChange={e => set('SARVAM_CONNECTION_ID', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Rented calling number</label>
+            <input className="input-field" value={config.SARVAM_AGENT_NUMBER} placeholder="the number calls come from, e.g. 080…"
+              onChange={e => set('SARVAM_AGENT_NUMBER', e.target.value.trim())} />
+          </div>
         </div>
+        <p className="hint">Publishing an agent again in Sarvam gives it a new version — update the version here when you do.</p>
 
         <h4 className="subhead">Safety</h4>
         <div className="form-grid" style={{ alignItems: 'start' }}>

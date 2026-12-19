@@ -1,7 +1,7 @@
 /**
- * Sarvam adapter. Field names follow Sarvam's published outbound-call webhook
- * (attempt_id, final_agent_variables, interaction_transcript). PROVISIONAL until the
- * Phase 2 test calls confirm the real shapes — see docs/superpowers/notes/sarvam-poc.md.
+ * Sarvam adapter, following Sarvam's instant-outbound docs: the create-call request and the
+ * webhook payload (attempt_id, status, final_agent_variables, interaction_transcript, failure_reason).
+ * Confirm against a real call log — see docs/superpowers/notes/sarvam-poc.md.
  */
 import { DISPOSITIONS, LANGS, type CallResult, type Disposition, type Env, type Lang, type Settings } from './types';
 
@@ -19,6 +19,16 @@ export function indianMobile(raw: string): string | null {
   return /^[6-9]\d{9}$/.test(ten) ? `91${ten}` : null;
 }
 
+const LANGUAGE_NAME: Record<string, string> = { kn: 'Kannada', te: 'Telugu', hi: 'Hindi', en: 'English' };
+
+/** The rented number as +91…: Sarvam's landline numbers come as 080…, 80…, 9180… or +9180…. */
+function agentE164(raw: string): string {
+  const d = (raw || '').replace(/\D/g, '').replace(/^0+/, '');
+  if (!d) return '';
+  return `+${d.length === 10 ? `91${d}` : d}`;
+}
+
+/** Sarvam's instant outbound call (docs: voice-agents/api/instant-outbound/create). */
 export async function placeCall(env: Env, s: Settings, req: PlaceCall): Promise<{ attemptId: string }> {
   let to = indianMobile(req.to);
   if (s.callTestMode) {
@@ -26,20 +36,33 @@ export async function placeCall(env: Env, s: Settings, req: PlaceCall): Promise<
     if (!to) throw new Error('test number not set');
   }
   if (!to) throw new Error(`invalid number ${req.to}`);
-  const agentId = req.agent === 'dad' ? s.dadAgentId : s.customerAgentId;
-  const url = `${env.SARVAM_BASE_URL}/api/outbounds/v1/orgs/${env.SARVAM_ORG_ID}/workspaces/${env.SARVAM_WORKSPACE_ID}/outbounds`;
+  const dad = req.agent === 'dad';
+  const appId = dad ? s.dadAgentId : s.customerAgentId;
+  const version = dad ? s.dadAgentVersion : s.customerAgentVersion;
+  const agentNumber = agentE164(s.agentNumber);
+  const missing = [!appId && `${req.agent} agent id`, !(version > 0) && `${req.agent} agent version`,
+    !s.connectionId && 'connection id', !agentNumber && 'agent phone number'].filter(Boolean);
+  if (missing.length) throw new Error(`Sarvam not set up: ${missing.join(', ')}`);
+  const language = LANGUAGE_NAME[req.variables.language ?? ''];
+  const base = env.SARVAM_BASE_URL.replace(/\/+$/, '').replace(/\/api$/, '');
+  const url = `${base}/api/outbounds/v1/orgs/${env.SARVAM_ORG_ID}/workspaces/${env.SARVAM_WORKSPACE_ID}/outbounds`;
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'api-subscription-key': env.SARVAM_API_KEY },
+    headers: { 'Content-Type': 'application/json', 'X-API-Key': env.SARVAM_API_KEY },
     body: JSON.stringify({
-      app_id: agentId,
-      phone_number: `+${to}`,
-      agent_variables: req.variables,
+      app_config: {
+        app_id: appId,
+        app_version: version,
+        connection_config: { connection_id: s.connectionId, agent_phone_number: agentNumber },
+        agent_variables: req.variables,
+        ...(language ? { app_overrides: { initial_language_name: language } } : {}),
+      },
+      user_config: { user_phone_number: `+${to}` },
       webhook_config: { url: req.webhookUrl },
     }),
   });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new Error(`sarvam ${res.status}: ${JSON.stringify(data).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`sarvam ${res.status}: ${JSON.stringify(data).slice(0, 300)}`);
   const attemptId = String(data.attempt_id ?? data.attemptId ?? '');
   if (!attemptId) throw new Error('sarvam response had no attempt_id');
   return { attemptId };
@@ -103,7 +126,7 @@ function transcriptText(v: unknown): string {
     return v.map((t) => {
       if (typeof t === 'string') return t;
       const o = t as Record<string, unknown>;
-      return `${o.role ?? o.speaker ?? ''}: ${o.text ?? o.content ?? o.message ?? ''}`;
+      return `${o.role ?? o.speaker ?? ''}: ${o.en_text ?? o.text ?? o.content ?? o.message ?? ''}`;
     }).join('\n');
   }
   return '';
@@ -124,7 +147,7 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
   // The agent's outputs prove a conversation happened, whatever the status word says.
   const hasOutputs = text(vars.disposition) !== null;
   const knownMiss = Object.prototype.hasOwnProperty.call(NOT_CONNECTED, status);
-  const connected = hasOutputs || (p.connected !== undefined ? truthy(p.connected) : status === 'completed');
+  const connected = hasOutputs || (p.connected !== undefined ? truthy(p.connected) : ['connected', 'completed'].includes(status));
   const lang = text(vars.language);
 
   const r: CallResult = {
@@ -148,6 +171,8 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
   };
 
   if (!connected) {
+    const why = text(p.failure_reason);
+    if (why && !r.summary) r.summary = `Call could not be placed: ${why}`;
     if (knownMiss || p.connected !== undefined) {
       r.disposition = knownMiss ? NOT_CONNECTED[status] : 'no_answer';
       r.confident = true;

@@ -126,12 +126,17 @@ CALL_BUDGET_INR    = 3000    # per calendar month
 CALL_BENEFIT_LINES = ""      # up to 3 advisor-approved sentences, one per line
 SARVAM_CUSTOMER_AGENT = ""   # Sarvam agent (app) ids, from the Sarvam console
 SARVAM_DAD_AGENT      = ""
+SARVAM_CUSTOMER_VERSION = ""  # each agent's published version, e.g. v9 (Sarvam → agent)
+SARVAM_DAD_VERSION      = ""
+SARVAM_CONNECTION_ID    = ""  # Sarvam → Deploy → Phone Numbers: the connection the calls go out on
+SARVAM_AGENT_NUMBER     = ""  # the rented number, e.g. 080…
 
 EDITABLE_SETTINGS = ("SAFE_TEST_MODE", "TEST_NUMBER", "ADVISOR_NAME", "ADVISOR_TITLE", "ADVISOR_COMPANY",
                      "ADVISOR_PHONE", "WHATSAPP_MESSAGE", "REMINDER_MESSAGE", "BIRTHDAY_SENDER",
                      "VOICE_WORKER_URL", "VOICE_TOKEN", "CALL_TEST_MODE", "CONSENT_REQUIRED", "DAD_PHONE", "DAD_LANG",
                      "OPERATOR_PHONE", "NO_SUNDAY_CALLS", "CALL_BUDGET_INR", "CALL_BENEFIT_LINES",
-                     "SARVAM_CUSTOMER_AGENT", "SARVAM_DAD_AGENT")
+                     "SARVAM_CUSTOMER_AGENT", "SARVAM_DAD_AGENT", "SARVAM_CUSTOMER_VERSION", "SARVAM_DAD_VERSION",
+                     "SARVAM_CONNECTION_ID", "SARVAM_AGENT_NUMBER")
 try:
     with open(SETTINGS_PATH, encoding="utf-8") as _f:
         _saved = _json.load(_f)

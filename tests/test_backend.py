@@ -228,6 +228,28 @@ class BackendRules(unittest.TestCase):
             with mock.patch.object(voice, "worker_call", lambda *a, **k: {}):
                 self.cfg(VOICE_WORKER_URL="", VOICE_TOKEN="")
 
+    def test_sarvam_connection_settings_are_saved_and_pushed(self):
+        from unittest import mock
+        import voice
+        pushed = []
+        real = mock.patch.object(voice, "push_settings", self.real_push)
+        real.start()
+        self.addCleanup(real.stop)
+        self.assertEqual(self.cfg(SARVAM_CUSTOMER_VERSION="nine")["status"], "error")
+        try:
+            with mock.patch.object(voice, "worker_call", lambda s, m, path, body=None: pushed.append(body) or {}):
+                r = self.cfg(VOICE_WORKER_URL="https://voice.example", VOICE_TOKEN="t", SARVAM_CUSTOMER_VERSION="v9",
+                             SARVAM_DAD_VERSION="2", SARVAM_CONNECTION_ID="conn-1", SARVAM_AGENT_NUMBER="08000000123")
+            self.assertEqual(r["status"], "ok")
+            saved = self.dad.get("/api/config").json()
+            self.assertEqual((saved["SARVAM_CUSTOMER_VERSION"], saved["SARVAM_CONNECTION_ID"]), ("v9", "conn-1"))
+            self.assertEqual((pushed[0]["customerAgentVersion"], pushed[0]["dadAgentVersion"]), (9, 2))
+            self.assertEqual((pushed[0]["connectionId"], pushed[0]["agentNumber"]), ("conn-1", "08000000123"))
+        finally:
+            with mock.patch.object(voice, "worker_call", lambda *a, **k: {}):
+                self.cfg(VOICE_WORKER_URL="", VOICE_TOKEN="", SARVAM_CUSTOMER_VERSION="", SARVAM_DAD_VERSION="",
+                         SARVAM_CONNECTION_ID="", SARVAM_AGENT_NUMBER="")
+
     def test_voice_needs_the_cloud_helper(self):
         r = self.dad.get("/api/voice/candidates")
         self.assertEqual(r.status_code, 503)

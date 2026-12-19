@@ -12,7 +12,9 @@ describe('POST /api/test-call', () => {
   });
 
   it('always calls the test number, even with test mode off', async () => {
-    await putSettings(testEnv.DB, { callTestMode: false, testNumber: '9876543210', customerAgentId: 'agent-c' });
+    const saved = await call('/api/settings', { method: 'PUT', body: JSON.stringify({ callTestMode: false, testNumber: '9876543210',
+      customerAgentId: 'agent-c', customerAgentVersion: 4, connectionId: 'conn-1', agentNumber: '08000000123' }) });
+    expect(await saved.json()).toMatchObject({ customerAgentVersion: 4, connectionId: 'conn-1', agentNumber: '08000000123' });
     const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ attempt_id: 'att_t' }));
     const res = await call('/api/test-call', {
       method: 'POST', body: JSON.stringify({ to: '9999999999', agent: 'customer', variables: { name: 'Test' } }),
@@ -22,6 +24,15 @@ describe('POST /api/test-call', () => {
     expect(body).toContain('919876543210');
     expect(body).not.toContain('9999999999');
     expect(body).toContain('https://voice.test/sarvam/webhook?key=test-webhook-secret');
+  });
+
+  it('says which Sarvam details are missing', async () => {
+    await putSettings(testEnv.DB, { testNumber: '9876543210', customerAgentId: 'agent-c' });
+    const spy = vi.spyOn(globalThis, 'fetch');
+    const res = await call('/api/test-call', { method: 'POST', body: JSON.stringify({ agent: 'customer', variables: {} }) });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Sarvam not set up: customer agent version, connection id, agent phone number' });
+    expect(spy).not.toHaveBeenCalled();
   });
 
   it('explains when no test number is set', async () => {
