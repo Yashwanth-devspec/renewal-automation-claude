@@ -1,0 +1,314 @@
+# StarRenewals — AI Voice Calling & Follow-up Design
+
+Date: 2026-12-19 · Status: draft for review · Covers roadmap Phases 2–4
+
+## 1. Intent
+
+The advisor (N Shiva, "Dad") handles 120–150 Star Health renewals a month. Phase 1 already
+scrapes the portal, downloads renewal notices and sends them on WhatsApp. What is still manual
+is **calling customers, remembering what each one promised, and chasing them on that date**.
+
+This design adds a Sarvam AI voice agent to StarRenewals so that:
+
+- customers who haven't renewed get a polite call in their own language,
+- what they say ("I'll pay Monday", "send the notice", "call me later", "wrong number") is
+  captured and decides the next step automatically,
+- Dad stays in control of who gets called and is kept informed **by phone call**, without
+  ever opening the dashboard.
+
+The voice agent is an extension of the existing app, not a separate product.
+
+## 2. People and roles
+
+| Who | Role | Uses |
+|---|---|---|
+| **Operator** (Dad's son) | Runs scrapes, reviews lists, approves sends and call batches. Admin. | Mac dashboard (existing) |
+| **Dad** (advisor) | Knows customers personally. Vetoes calls, follows up on escalations. | His phone only: an approval link and calls from the agent |
+| **Customer** | Receives renewal call. | Ordinary phone call |
+
+Dad does not use the dashboard and should never need to.
+
+## 3. Goals, non-goals, anti-goals
+
+**Goals**
+1. Operator reviews a "to call" list in the dashboard, like the WhatsApp review today.
+2. Dad gets a link on his phone listing planned calls; he unticks anyone he knows has paid or
+   shouldn't be called, then approves. Only approved customers are called.
+3. Operator can **skip Dad's approval** (Dad busy / outstation). Dad is then sent an FYI
+   ("the agent is calling these people now") instead of a request.
+4. The agent calls customers, switches language on request (Kannada, Telugu, Hindi, English),
+   states due date and premium, and captures intent, promised payment date, WhatsApp-notice
+   request, callback request, and any question it couldn't answer.
+5. Every call outcome is stored permanently and drives a next action (§8).
+6. After each calling batch, the agent **calls Dad** with a short spoken summary of what each
+   customer said.
+7. On (or the day before) a customer's promised payment date, the agent **calls Dad** to tell
+   him who is due.
+8. The dashboard gets a **"Payments due"** section: who promised to pay on which day, what
+   they said, overdue first.
+9. Customer state survives scrapes: language preference, do-not-call, wrong number, promises,
+   full call history.
+
+**Non-goals (this design)**
+- Policy intelligence / knowledge base answering coverage questions (Phase 5). The agent does
+  not explain benefits; it notes the question and escalates it to Dad.
+- LIC support.
+- Inbound calls (customers calling the Sarvam number).
+- Automatic portal scraping on a schedule — scraping stays manual on the Mac.
+- Reading customer WhatsApp replies.
+
+**Anti-goals (failure even if it "works")**
+- Calling anyone Dad or the operator did not approve, or anyone marked do-not-call / wrong
+  number.
+- The agent inventing coverage, discounts, claim eligibility or payment links.
+- Discussing policy details before identity is confirmed.
+- Repeated calls that annoy customers (beyond the retry limits in §8.3).
+- Customer data in git, or exposed on an unauthenticated web page.
+- A real customer being called while testing.
+
+## 4. Constraints (from the existing project and the user)
+
+- **The Mac is only on while the operator uses it.** Scraping and WhatsApp need Dad's
+  logged-in Chrome on the Mac and must stay there.
+- **WhatsApp automation sends from Dad's own account** (`ADVISOR_PHONE` = the bot's number),
+  so WhatsApp cannot be used to notify Dad — it would come from himself and not alert him.
+- The scraper **wipes `renewals.csv` every run** (`run_scraper`); the portal is treated as the
+  source of truth and paid customers simply disappear from it. This stays as-is.
+- Payment status can only be checked by scraping on the Mac. The cloud cannot see the portal.
+- Existing safety patterns must be mirrored: review-before-send, `SAFE_TEST_MODE` redirecting
+  everything to `TEST_NUMBER`, secrets in `local_settings.json`, pre-commit hook blocking data.
+- Telephony via Sarvam's voice agents and its Vobiz-provisioned virtual number.
+- Before calling real customers: customer consent, TRAI/telecom rules for the number, and
+  India's DPDP Act obligations must be addressed (§11). Not built here, but the design must not
+  block them (consent flag, DNC, calling hours, data minimisation, India-region hosting).
+
+## 5. Approaches considered
+
+| | Approach | Trade-off | Verdict |
+|---|---|---|---|
+| A | Everything on the Mac; expose it via Cloudflare Tunnel for Dad's link and Sarvam webhooks | Simplest, data stays local — but link, call results and promised-date calls all fail whenever the Mac is off | Rejected: Mac is off most of the day |
+| **B** | **Mac + small always-on cloud helper.** Mac keeps scraping/WhatsApp; cloud hosts the approval page, receives Sarvam results, runs the scheduler, holds CRM state | More moving parts; a minimal customer record lives in a cloud DB behind auth (same data Sarvam already receives) | **Chosen** — follow-up dates must never slip because the laptop is closed |
+| C | Move everything to the cloud | Portal and WhatsApp rely on Dad's logged-in Chrome on the Mac | Ruled out for now |
+
+## 6. Architecture
+
+```
+ Mac (operator, when open)                     Cloud helper (always on)                Sarvam
+ ────────────────────────                     ────────────────────────                ──────
+ phase1_scraper  → renewals.csv  ──sync──►    CRM store (customers, calls,
+ phase2_whatsapp                              promises, batches)
+ FastAPI + React dashboard  ◄────pull────     REST API (operator, token auth)
+   • Calls tab (review batch)  ──push batch─► Batch service ──link──► Dad's phone (approval page)
+   • Payments due                             Call dispatcher ──────────────────────► Outbound call → customer
+   • Customer history                         Webhook receiver ◄──────────────────── call result + transcript
+                                              Scheduler (retries, Dad heads-up,       Outbound call → Dad
+                                                 batch summary)  ─────────────────►   (briefing / heads-up)
+```
+
+**Source of truth:** the cloud CRM store owns everything that must survive scrapes (customer
+preferences, calls, promises, batches). The Mac's `renewals.csv` stays the per-scrape working
+list. The Mac never needs to be on for cloud jobs to run; when it opens, the dashboard reads
+CRM data from the cloud.
+
+**Builder's call / proposed stack (operator did not specify the how):** Python FastAPI (same as
+the Mac backend, shared models) on Google Cloud Run in `asia-south1` (Mumbai), Firestore for
+storage, Cloud Scheduler hitting a `/tick` endpoint every 5 minutes, Secret Manager for the
+Sarvam key. Chosen for near-zero cost at 150 customers/month, no server maintenance, and
+India data residency. An equivalent (small VPS + SQLite + APScheduler) is acceptable if the
+builder judges it simpler; the requirements are: always on, HTTPS, India region, scheduled jobs.
+
+## 7. Data model (cloud)
+
+Policies are keyed by `policy_no`; **calls are per phone number** (builder's call): a person
+holding several policies gets one call covering all of their pending policies, and
+do-not-call / wrong-number belong to the phone number, not the policy.
+
+- **contact** — `mobile` (normalised), `display_name`, `preferred_language`,
+  `call_consent` (unknown/yes/no), `do_not_call` (bool + reason + date), `wrong_number`
+  (bool), `birth_year` (only the year, for the identity check — §8.2).
+
+- **policy** — `policy_no`, `mobile` (→ contact), `name`, `product_type`, `premium`,
+  `sum_insured`, `expiry_date`, `status` (pending / renewed / lapsed), `last_seen_in_scrape`,
+  `renewed_detected_at`, `cycle_attempts` (customer calls made for this expiry date).
+  Only fields needed for calling are uploaded — no full DOB, no PDFs.
+- **batch** — `id`, `created_at`, `created_by` (operator), `customer_ids`, `state`
+  (draft → awaiting_dad → approved → calling → done | cancelled), `dad_approval`
+  (pending / approved / skipped_by_operator), `dad_excluded_ids`, `approved_at`,
+  `approval_link_token`, `expires_at`.
+- **call** — `id`, `batch_id` (null for Dad calls), `kind` (customer / dad_summary /
+  dad_heads_up / dad_approval_request), `policy_no`, `attempt_no`, `sarvam_attempt_id`,
+  `scheduled_for`, `started_at`, `ended_at`, `connected`, `disposition`, `language`,
+  `transcript`, `extracted` (see §9), `summary` (one line), `raw_payload`.
+- **promise** — `policy_no`, `promised_date`, `source_call_id`, `state`
+  (open / kept / broken / superseded), `dad_notified_at`.
+- **task** — scheduled next actions: `type` (retry_call / callback / dad_heads_up /
+  send_whatsapp_notice / escalate_to_dad), `policy_no`, `due_at`, `state`, `reason`.
+
+## 8. Behaviour
+
+### 8.1 Batch creation and approval
+
+1. Operator runs a scrape on the Mac (existing reminder/notice mode).
+2. The Mac pushes the scraped rows to the cloud (upsert customers; customers absent from a
+   reminder scrape but previously pending are marked `renewed` — see §8.5).
+3. Dashboard **Calls** tab shows the proposed call list: pending customers in the date
+   range, **excluding** do-not-call, wrong-number, already-renewed, customers with an open
+   promise whose date hasn't passed, and anyone at the retry limit. Each row shows name,
+   premium, due date, last outcome. Operator unticks as needed and presses **Send to Dad**
+   (or **Approve & call now — skip Dad's approval**).
+4. **Send to Dad:** the cloud creates a batch in `awaiting_dad` and delivers Dad a link
+   (delivery channel: see §12 Q1). The link opens a mobile page:
+
+   ```
+   StarRenewals · Calls planned (8)
+   [✓] Ramesh K      ₹12,500  due 25 Dec  Notice sent 2 Dec
+   [ ] Manjunath S   ₹21,000  due 27 Dec  "Will pay Mon" (18 Dec)
+   ...
+                      [ Approve 7 calls ]
+   ```
+   Dad unticks and approves → batch `approved` → calls dispatched (within calling hours).
+   The dashboard shows "Waiting for Dad" until then; the operator can still switch to
+   skip-approval at any time.
+5. **Skip Dad's approval:** batch goes straight to `approved` with
+   `dad_approval = skipped_by_operator`; Dad receives an FYI listing who is being called.
+6. Nothing is ever dialled from a batch that is not `approved`.
+
+### 8.2 The customer call (Sarvam agent behaviour)
+
+Per-call variables passed to Sarvam: customer name (display form), policy product, premium,
+expiry date, advisor name, preferred language if known, last outcome.
+
+Script outline (the agent is conversational, not a script reader):
+1. Greet, introduce as "N Shiva's AI assistant from Star Health renewals".
+2. Language: start in `preferred_language` or English/Kannada default; switch on request.
+3. **Identity check** before any policy detail (builder's call): confirm the person is the
+   policyholder by name, then ask their year of birth and compare with `birth_year`
+   (taken from the DOB the notice scrape already collects; only the year is uploaded and it is
+   kept in the contact record across scrapes). If no `birth_year` is known, name confirmation
+   alone is accepted. If someone else answers or the check fails/is refused: disclose nothing,
+   ask when the holder can be reached (→ callback) or note wrong number; outcome
+   `identity_not_confirmed`.
+4. State renewal due date and premium.
+5. Handle: payment commitment (capture date), "already paid", "send notice on WhatsApp",
+   "busy, call later" (capture time), questions (note verbatim, promise Dad will call back —
+   do not answer coverage questions), "don't call me again".
+6. Close politely; never promise discounts, links or claim outcomes.
+
+### 8.3 Outcome → next action
+
+| Outcome (`disposition`) | Next action |
+|---|---|
+| `will_pay` + date | Create promise; task `dad_heads_up` on promised date (morning) — and the day before if the date is > 2 days away (§12 Q5) |
+| `will_pay` no date | Retry call in 3 days |
+| `identity_not_confirmed` | Callback at the time given, else retry once in 2 days; listed in Dad's summary |
+| `already_paid` | Mark "claims paid"; confirmed/denied by the next scrape (§8.5); no more calls this cycle unless it's still pending after the next scrape |
+| `send_notice` | Add to a "WhatsApp to send" list shown on the dashboard; operator's next WhatsApp run includes them (WhatsApp is Mac-only) |
+| `callback_requested` + time | Schedule call at that time (within calling hours) |
+| `no_answer` / `busy` / `switched_off` | Retry: max 2 retries per cycle, ≥ 4 h apart, not on the same day twice |
+| `question_for_advisor` | Escalate: included in Dad's summary, flagged in dashboard |
+| `wrong_number` | Set `wrong_number`; never call again; flag for operator to fix mobile |
+| `do_not_call` | Set `do_not_call`; never auto-call again |
+| `renewed` (detected by scrape) | Cancel all open tasks and promises for that policy |
+
+Retries and callbacks generated by the system are **pre-approved by the original batch**
+(they don't need Dad again) but only within that renewal cycle and only for customers still
+pending. *(Assumption — §12 Q2.)*
+
+A **cycle** is one policy's renewal for one expiry date (builder's call). Limit: at most
+**3 customer call attempts per cycle** across all batches; a customer at the limit is left out
+of new batches and shown to the operator. System retries also stop if the last portal check is
+more than 7 days old, so the agent doesn't chase people who may have paid since.
+
+Calling hours: 10:00–19:00 IST, Mon–Sat, configurable. Calls due outside are deferred.
+
+### 8.4 Calls to Dad
+
+- **Daily summary** (builder's call, replaces a per-batch call) — at 18:30 on any day with
+  customer calls, call Dad once covering every call made that day, including retries.
+  "No answer, retry scheduled" counts as that day's result. Spoken in his language (setting). Content: counts, then one line per
+  customer ("Ramesh will pay Monday. Srinivas asked about maternity cover — please call him.
+  Lakshmi didn't answer, I'll try again Thursday."). Escalations first.
+- **Morning call** — one call per day (09:30) covering promises due that day (and next-day
+  ones if configured), broken promises, and any batch waiting for his approval. Groups
+  customers in one call.
+- **At most 2 scheduled calls to Dad per day** (morning + evening); anything else waits for
+  the next one. An unapproved batch's link expires after 24 h; the batch is then cancelled
+  without calling anyone, and the operator sees it on the dashboard.
+- If Dad misses the call: one retry after 1 h; the content stays on the dashboard either way.
+- Dad's calls also respect `SAFE_TEST_MODE` (go to `TEST_NUMBER`).
+
+### 8.5 Payment verification
+
+The cloud cannot see the portal. Verification happens whenever the operator scrapes:
+a policy previously `pending` that no longer appears on the portal's renewal list for its
+expiry window is marked `renewed`, promises marked `kept`, tasks cancelled. A promise whose
+date has passed with the policy still pending becomes `broken` and appears at the top of
+"Payments due" and in Dad's next heads-up. The heads-up call says "according to the last
+portal check on <date>" so Dad knows how fresh it is.
+
+### 8.6 Dashboard additions (Mac app)
+
+- **Calls** tab: build/review a batch, send to Dad or skip approval, live batch state,
+  per-call result and transcript.
+- **Payments due** section: grouped by promised date (overdue → today → upcoming), with
+  name, premium, what they said, source call.
+- **Customer history** drawer: all calls, promises, preferences for a policy; operator can
+  edit language, set/clear do-not-call, fix mobile.
+- **Settings:** cloud URL + token, Sarvam agent IDs, calling hours, Dad's phone + language,
+  call test mode toggle (same loud warning style as WhatsApp test mode).
+- When the cloud is unreachable, existing Phase 1 features keep working unchanged.
+
+## 9. Information the agent must return per call
+
+`language`, `identity_confirmed` (bool), `disposition` (enum in §8.3), `promised_date`
+(ISO date, resolved from "Monday"/"next week" relative to call date), `callback_at`,
+`whatsapp_requested` (bool), `questions` (list of short strings), `summary` (one sentence
+for Dad), `do_not_call_requested` (bool). Sarvam's webhook provides per-attempt
+`final_agent_variables` and `interaction_transcript`; the builder must confirm exact field
+names and whether structured extraction is configured in the Sarvam agent or done afterwards
+from the transcript (docs.sarvam.ai could not be read while writing this).
+
+## 10. Safety and testing
+
+- `CALL_TEST_MODE` (default on): every customer and Dad call goes to `TEST_NUMBER`; the
+  approval page and summaries show a banner. Mirrors `SAFE_TEST_MODE`.
+- Hard guards in the dispatcher (not just the UI): never dial a customer with
+  `do_not_call`, `wrong_number`, `status=renewed`, or not in an `approved` batch.
+- Approval links: unguessable token, single batch, expire after 24 h, no customer phone
+  numbers shown on the page.
+- Cloud API authenticated with a token stored in `local_settings.json`; webhook requests
+  verified (Sarvam supports signed webhook configs).
+- Data minimisation: only §7 customer fields leave the Mac. No DOB, no PDFs.
+- Idempotency: webhooks may be delivered more than once; key on `sarvam_attempt_id`.
+- Tests for the rules table (§8.3), exclusion rules (§8.1.3), promise lifecycle, and the
+  test-mode redirect, using recorded/synthetic webhook payloads (no real calls in tests).
+
+## 11. Before calling real customers (not built here)
+
+Customer consent for automated calls, the Sarvam/Vobiz number's registration and TRAI
+compliance, DPDP Act notice, and a pilot with consenting customers (roadmap Phase 6). The
+design supports this via `call_consent`, DNC, calling hours and India-region storage.
+
+## 12. Open questions
+
+1. How does the approval link reach Dad's phone? (WhatsApp from Dad's own account won't
+   alert him.)
+2. Do automatic retries/callbacks need Dad's approval again, or does the original approval
+   cover them? (Assumed: covered.)
+3. ~~Identity check~~ — settled as builder's call in §8.2 (name + birth year).
+4. Default language for the first sentence when unknown?
+5. Heads-up timing: morning of the promised date, day before, or both?
+
+## 13. Left to the builder
+
+Exact cloud stack within §6's requirements; sync protocol details (push on scrape end, pull on
+dashboard load); page styling; Sarvam agent prompt wording; how relative dates are resolved;
+log formats; retry backoff details within §8.3 limits.
+
+## 14. Phasing
+
+1. **Phase 2 (PoC):** Sarvam agent configured; one test call to `TEST_NUMBER` in Kannada and
+   Telugu; webhook payload captured and recorded as a test fixture.
+2. **Phase 3:** cloud helper + CRM store + sync; Calls tab; batch → Dad approval link →
+   dispatch; results stored and shown.
+3. **Phase 4:** rules engine, retries, promises, Payments due, Dad summary and heads-up calls.
