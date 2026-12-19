@@ -4,7 +4,7 @@ import type { CustomerFilter } from './CustomersPage'
 import { motion } from 'framer-motion'
 import {
   Send, Bell, AlertTriangle, Download, StopCircle, Users, CheckCircle2, Clock,
-  FileDown, FolderOpen, XCircle, Monitor, MessageCircle, ShieldCheck, Settings, RefreshCw, Printer, Calendar,
+  FileDown, FolderOpen, XCircle, Monitor, MessageCircle, ShieldCheck, Settings, RefreshCw, Printer, Calendar, ArrowUpRight, ArrowRight, ChevronLeft, ChevronRight,
 } from 'lucide-react'
 import ReviewModal from './ReviewModal'
 import SendLog from './SendLog'
@@ -33,9 +33,9 @@ const MODE_NAMES: Record<Mode, string> = {
   book: 'Customer book',
 }
 const LOG_COLORS: Record<string, string> = {
-  ok: '#23a559',
-  err: '#da373c',
-  warn: '#f59e0b',
+  ok: '#78e5b7',
+  err: '#ff949b',
+  warn: '#ffcd72',
 }
 
 const elapsed = (iso: string | null, now: number) => {
@@ -225,7 +225,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
     if (up?.available && !status.attention) {
       out.push(
         <div key="update" className="banner banner-run">
-          <Download size={20} color="#a5b0ff" />
+          <Download size={20} color="#005e56" />
           <div className="grow">
             <div className="title">{updating || up.installing ? 'Installing the new version — the dashboard reopens by itself in a few minutes'
                                                                : `A new version is available (${up.latest})`}</div>
@@ -243,9 +243,9 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
       const a = status.attention
       out.push(
         <div key="attention" className="banner banner-warn">
-          {a.screen === 'portal' ? <ShieldCheck size={20} color="#fbbf24" /> : <MessageCircle size={20} color="#fbbf24" />}
+          {a.screen === 'portal' ? <ShieldCheck size={20} color="#925006" /> : <MessageCircle size={20} color="#925006" />}
           <div className="grow">
-            <div className="title" style={{ color: '#fbbf24' }}>Needs you: {a.reason}</div>
+            <div className="title" style={{ color: '#925006' }}>Needs you: {a.reason}</div>
             <div className="detail">The run is waiting — it continues by itself once this is done.</div>
           </div>
           <button className="btn-warn btn-sm" onClick={() => setScreenOpen(a.screen)} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -272,7 +272,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
       const bad = Object.entries(health.parts || {}).filter(([, r]) => r?.status === 'broken')
       out.push(
         <div key="health" className="banner banner-err">
-          <XCircle size={20} color="#ff8a8d" />
+          <XCircle size={20} color="#ad3340" />
           <div className="grow">
             <div className="title">The check on {describeScrapedAt(health.at || '').label} found a problem — a website may have changed</div>
             {bad.map(([n, r]) => (
@@ -309,7 +309,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
               {status.stopping && ' · stopping after the current customer…'}
             </div>
             {sending && !status.stopping && (
-              <div className="detail" style={{ color: '#fcd34d' }}>
+              <div className="detail" style={{ color: '#925006' }}>
                 Please don't use the keyboard or mouse until sending finishes — it pastes each message.
               </div>
             )}
@@ -336,9 +336,9 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
     if (syncStale) {
       out.push(
         <div key="sync" className="banner banner-warn">
-          <RefreshCw size={20} color="#fcd34d" />
+          <RefreshCw size={20} color="#925006" />
           <div className="grow">
-            <div className="title" style={{ color: '#fcd34d' }}>Not synced with the other computer{sy?.last ? ` since ${describeScrapedAt(sy.last).label}` : ''}</div>
+            <div className="title" style={{ color: '#925006' }}>Not synced with the other computer{sy?.last ? ` since ${describeScrapedAt(sy.last).label}` : ''}</div>
             <div className="detail">{sy?.error || 'Is Google Drive running on this computer?'} — until it syncs, anything the other computer
               scraped or sent isn't known here.</div>
           </div>
@@ -351,7 +351,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
     if (ev && (ev.type === 'failed' || ev.type === 'stopped')) {
       out.push(
         <div key="bad" className={`banner ${ev.type === 'failed' ? 'banner-err' : 'banner-warn'}`}>
-          {ev.type === 'failed' ? <XCircle size={20} color="#ff8a8d" /> : <StopCircle size={20} color="#fcd34d" />}
+          {ev.type === 'failed' ? <XCircle size={20} color="#ad3340" /> : <StopCircle size={20} color="#925006" />}
           <div className="grow">
             <div className="title">{ev.type === 'failed' ? 'Last run failed' : 'Last run was stopped'}</div>
             <div className="detail">{ev.message}</div>
@@ -375,7 +375,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
       const next = steps.find(st => !st.done)!
       out.push(
         <div key="setup" className="banner banner-run" style={{ alignItems: 'flex-start' }}>
-          <Monitor size={20} color="#a5b0ff" style={{ marginTop: 2 }} />
+          <Monitor size={20} color="#005e56" style={{ marginTop: 2 }} />
           <div className="grow">
             <div className="title">
               {status.health?.at ? 'Before your next run' : 'Set up your account'} — {steps.filter(st => st.done).length} of 3 done
@@ -402,7 +402,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
       // Result of the send first; anyone still unsent can be reviewed from here
       out.push(
         <div key="sent" className="banner banner-ok">
-          <CheckCircle2 size={20} color="#5ed48c" />
+          <CheckCircle2 size={20} color="#096a49" />
           <div className="grow">
             <div className="title">{ev.message}</div>
             <div className="detail">{describeScrapedAt(ev.at).label}</div>
@@ -421,27 +421,27 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
       const { label, daysAgo } = describeScrapedAt(csv.pending_scraped_at)
       out.push(
         <div key="pending" className="banner banner-warn">
-          <AlertTriangle size={20} color="#fbbf24" />
+          <AlertTriangle size={20} color="#925006" />
           <div className="grow">
-            <div className="title" style={{ color: '#fbbf24' }}>
+            <div className="title" style={{ color: '#925006' }}>
               {pendingCount} customer{pendingCount !== 1 && 's'} waiting — {what} not sent yet
             </div>
             {label && (
-              <div className="detail" style={daysAgo >= 2 ? { color: '#f59e0b' } : undefined}>
+              <div className="detail" style={daysAgo >= 2 ? { color: '#995505' } : undefined}>
                 Scraped {label}{daysAgo >= 2 && ` · ${daysAgo} days ago — re-scrape if customers may have paid since`}
               </div>
             )}
           </div>
           <button className="btn-warn btn-sm" onClick={() => setReviewOpen(true)}
             style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Send size={15} /> Review &amp; send
+            <Send size={15} /> Review list
           </button>
         </div>
       )
     } else if (ev && (ev.type === 'grace_done' || ev.type === 'scrape_done')) {
       out.push(
         <div key="ok" className="banner banner-ok">
-          <CheckCircle2 size={20} color="#5ed48c" />
+          <CheckCircle2 size={20} color="#096a49" />
           <div className="grow">
             <div className="title">{ev.message}</div>
             <div className="detail">{describeScrapedAt(ev.at).label}</div>
@@ -497,7 +497,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
 
         {!connected && (
           <div className="banner banner-err">
-            <XCircle size={20} color="#ff8a8d" />
+            <XCircle size={20} color="#ad3340" />
             <div className="grow">
               <div className="title">Not connected to the backend</div>
               <div className="detail">Start the Python server (port 8000) — this page reconnects by itself.</div>
@@ -506,79 +506,87 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
         )}
         {actionError && (
           <div className="banner banner-err">
-            <XCircle size={20} color="#ff8a8d" />
+            <XCircle size={20} color="#ad3340" />
             <div className="grow"><div className="title">{actionError}</div></div>
             <button className="outline-btn btn-sm" onClick={() => setActionError('')}>Dismiss</button>
           </div>
         )}
 
+        {renderNow()}
+
+        <section className="metrics" aria-label="Customer book">
+          {([
+            ['Total policies', book.policies, 'all', Users],
+            ['Due in 7 days', book.due_7_days, 'week', Clock],
+            ['Due in 30 days', book.due_30_days, 'month', Calendar],
+            ['Lapsed (30 days)', book.lapsed_30_days, 'lapsed', AlertTriangle],
+          ] as const).map(([label, count, filter, Icon]) => (
+            <button key={filter} className={`glass-card metric ${filter}`} onClick={() => onOpenCustomers?.(filter)}>
+              <span className="tile"><Icon size={21} /></span>
+              <span>{label}<strong>{count?.toLocaleString('en-IN') ?? '—'}</strong></span>
+              <ArrowUpRight size={16} />
+            </button>
+          ))}
+        </section>
+
+        <div className="work-grid">
+          <section className="glass-card prepare">
+            <h2>Prepare renewals</h2>
+            <div className="run-choices" role="group" aria-label="Renewal task">
+              {([
+                ['notice', <Send size={18} key="i" />, 'Notices', 'Message + PDF'],
+                ['reminder', <Bell size={18} key="i" />, 'Reminders', 'Short text'],
+                ['grace', <AlertTriangle size={18} key="i" />, 'Grace list', 'Download only'],
+              ] as const).map(([mode, icon, title, sub]) => (
+                <button key={mode} aria-pressed={runMode === mode}
+                  className={`run-choice run-choice-${mode} ${runMode === mode ? 'on' : ''}`} onClick={() => setRunMode(mode)}>
+                  {icon}<span><b>{title}</b><small>{sub}</small></span>
+                </button>
+              ))}
+            </div>
+
+            {runMode !== 'grace' ? (
+              <div className="run-dates">
+                <label><span>Expiry from</span>
+                  <input type="date" className="input-field date-big" value={fromDate} onChange={e => setFromDate(e.target.value)} /></label>
+                <span className="run-dates-arrow">→</span>
+                <label><span>Expiry to</span>
+                  <input type="date" className="input-field date-big" value={toDate} min={fromDate} onChange={e => setToDate(e.target.value)} /></label>
+                <div className="run-presets">
+                  {([['Next 7 days', 0, 6], ['Rest of month', 0, -1], ['Next month', -2, -3]] as const).map(([label, a, b]) => {
+                    const [f, t] = presetRange(a, b)
+                    return (
+                      <button key={label} className={`chip ${fromDate === f && toDate === t ? 'on' : ''}`}
+                        onClick={() => { setFromDate(f); setToDate(t) }}>{label}</button>
+                    )
+                  })}
+                </div>
+                {dueCount !== null && <span className="chip chip-info" title="Policies in your customer book expiring in these dates">
+                  {dueCount} in your book</span>}
+              </div>
+            ) : (
+              <div className="run-note">Reads every policy on the portal's Grace tab with its grace end date — then download the list. No WhatsApp.</div>
+            )}
+
+            <button className="premium-btn prepare-action" disabled={busy || (runMode !== 'grace' && (!fromDate || !toDate || toDate < fromDate))}
+              onClick={() => handleRun(runMode)}>
+              {starting === runMode ? 'Starting…' : runMode === 'grace' ? 'Fetch grace list'
+                : `Fetch ${runMode === 'notice' ? 'notices' : 'reminders'} · ${shortRange(fromDate, toDate)}`}
+              <ArrowRight size={18} />
+            </button>
+            {runMode !== 'grace' && <div className="run-hint"><ShieldCheck size={15} /> Review the list before sending on WhatsApp.</div>}
+          </section>
+          <MonthlyChart months={months} onOpen={onOpenMonth} renewed={book.renewed_30_days} />
+        </div>
+
         <TodayBar status={status}
           onOpenScreen={n => setScreenOpen(n)} canOpen={n => !(running && !runUses(n))}
           onOpenSettings={onOpenSettings} health={<HealthLine health={status?.health} checking={!!status?.checking} onCheck={checkNow} disabled={busy} />} />
 
-        {renderNow()}
-
         <BirthdaysCard />
 
-
-        {/* Start a run — the main thing on this page: pick what, pick dates, Start */}
-        <section className="glass-card run-hero">
-          <div className="run-hero-head">
-            <span className="run-hero-title">Start a run</span>
-            {status?.update && (
-              <button className="pdf-folder-btn" onClick={openPdfs} title="Opens this computer's renewal PDFs (one folder per month)">
-                <FolderOpen size={18} /> Open PDFs folder
-              </button>
-            )}
-          </div>
-
-          <div className="run-choices" role="radiogroup" aria-label="What to do">
-            {([
-              ['notice', <Send size={22} key="i" />, 'Renewal notices', 'Message + PDF'],
-              ['reminder', <Bell size={22} key="i" />, 'Reminders', 'Short text'],
-              ['grace', <AlertTriangle size={22} key="i" />, 'Grace list', 'Nothing is sent'],
-            ] as const).map(([mode, icon, title, sub]) => (
-              <button key={mode} role="radio" aria-checked={runMode === mode}
-                className={`run-choice run-choice-${mode} ${runMode === mode ? 'on' : ''}`} onClick={() => setRunMode(mode)}>
-                {icon}<span><b>{title}</b><small>{sub}</small></span>
-              </button>
-            ))}
-          </div>
-
-          {runMode !== 'grace' ? (
-            <div className="run-dates">
-              <label><span>Expiring from</span>
-                <input type="date" className="input-field date-big" value={fromDate} onChange={e => setFromDate(e.target.value)} /></label>
-              <span className="run-dates-arrow">→</span>
-              <label><span>to</span>
-                <input type="date" className="input-field date-big" value={toDate} min={fromDate} onChange={e => setToDate(e.target.value)} /></label>
-              <div className="run-presets">
-                {([['Next 7 days', 0, 6], ['This month', 0, -1], ['Next month', -2, -3]] as const).map(([label, a, b]) => {
-                  const [f, t] = presetRange(a, b)
-                  return (
-                    <button key={label} className={`chip ${fromDate === f && toDate === t ? 'on' : ''}`}
-                      onClick={() => { setFromDate(f); setToDate(t) }}>{label}</button>
-                  )
-                })}
-              </div>
-              {dueCount !== null && <span className="chip chip-info" title="Policies in your customer book expiring in these dates">
-                {dueCount} in your book</span>}
-            </div>
-          ) : (
-            <div className="run-note">Reads every policy on the portal's Grace tab with its grace end date — then download the list. No WhatsApp.</div>
-          )}
-
-          <button className={`run-go run-go-${runMode}`} disabled={busy || (runMode !== 'grace' && (!fromDate || !toDate || toDate < fromDate))}
-            onClick={() => handleRun(runMode)}>
-            {runMode === 'notice' ? <Send size={20} /> : runMode === 'reminder' ? <Bell size={20} /> : <AlertTriangle size={20} />}
-            {starting === runMode ? 'Starting…' : runMode === 'grace' ? 'Start grace list'
-              : `Start ${runMode === 'notice' ? 'renewal notices' : 'reminders'} · ${shortRange(fromDate, toDate)}`}
-          </button>
-          {runMode !== 'grace' && <div className="run-hint">You review the list before anything is sent.</div>}
-        </section>
-
         {/* Numbers for the list currently in renewals.csv */}
-        <section>
+        <section className="glass-card current-list">
           <div className="section-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
               <span className="section-title">Current list</span>
@@ -586,7 +594,12 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
                 <span className="badge badge-grey">{csv.run_label} run{scraped && ` · scraped ${scraped}`}</span>
               )}
             </div>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <div className="exports">
+              {status?.update && (
+                <button className="outline-btn btn-sm" onClick={openPdfs} title="Opens this computer's renewal PDFs (one folder per month)">
+                  <FolderOpen size={18} /> PDF folder
+                </button>
+              )}
               <button className="outline-btn btn-sm" onClick={pdfs} disabled={!csv?.total}><FileDown size={15} /> PDFs (zip)</button>
               <button className="outline-btn btn-sm" onClick={bundle} disabled={!csv?.total}><Printer size={15} /> Print Bundle</button>
               <button className="outline-btn btn-sm" onClick={download} disabled={!csv?.total}>
@@ -596,11 +609,11 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
           </div>
           <div className="stat-grid">
             {[
-              { label: 'Customers', value: csv?.total ?? 0, color: '#f2f3f5', icon: <Users size={16} />, sub: 'in the current list' },
-              { label: 'Notices sent', value: csv?.notices ?? 0, color: '#a5b0ff', icon: <Send size={16} />, sub: 'message + PDF' },
-              { label: 'Reminders sent', value: csv?.reminders ?? 0, color: '#5ed48c', icon: <Bell size={16} />, sub: 'text reminder' },
+              { label: 'Customers', value: csv?.total ?? 0, color: '#152d3b', icon: <Users size={16} />, sub: 'in the current list' },
+              { label: 'Notices sent', value: csv?.notices ?? 0, color: '#005e56', icon: <Send size={16} />, sub: 'message + PDF' },
+              { label: 'Reminders sent', value: csv?.reminders ?? 0, color: '#096a49', icon: <Bell size={16} />, sub: 'text reminder' },
               {
-                label: 'Not sent yet', value: csv?.pending ?? 0, color: '#fcd34d', icon: <Clock size={16} />,
+                label: 'Not sent yet', value: csv?.pending ?? 0, color: '#925006', icon: <Clock size={16} />,
                 sub: csv?.not_sent ? `${csv.not_sent} skipped or failed` : 'waiting for review',
               },
             ].map(s => (
@@ -613,42 +626,6 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
           </div>
         </section>
 
-        {months.length > 0 && (
-          <section className="glass-card coming-row" style={{ flexWrap: 'wrap', gap: '0.6rem 0.9rem' }}>
-            <span className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Calendar size={15} color="#818cf8" /> Monthly renewals
-            </span>
-            {months.slice(0, 6).map(m => (
-              <button
-                key={m.month}
-                className="outline-btn btn-sm"
-                onClick={() => onOpenMonth?.(m.month)}
-                title={`View all ${m.total} saved policies for ${m.label} (and their renewal notice PDFs)`}
-                style={{ padding: '0.32rem 0.75rem', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}
-              >
-                <span style={{ fontWeight: 600 }}>{m.label}</span>
-                <span className="badge badge-grey" style={{ fontSize: '0.72rem', padding: '1px 6px' }}>{m.total}</span>
-              </button>
-            ))}
-            <span className="desc" style={{ fontSize: '0.78rem', marginLeft: 'auto' }}>pick a month to view customers, PDFs &amp; portfolios</span>
-          </section>
-        )}
-
-        {(book.policies ?? 0) > 0 && (
-          <section className="glass-card coming-row">
-            <span className="section-title">Customer book</span>
-            {([
-              ['Due this week', book.due_7_days, '#fcd34d', 'week'], ['Due in 30 days', book.due_30_days, '#a5b0ff', 'month'],
-              ['Lapsed', book.lapsed_30_days, '#ff8a8d', 'lapsed'], ['Renewed (30 days)', book.renewed_30_days, '#5ed48c', 'all'],
-            ] as const).map(([label, value, color, f]) => (
-              <button key={label} className="link-btn" onClick={() => onOpenCustomers?.(f)} title="Open in Customers">
-                <b style={{ color, fontSize: '1.1rem' }}>{value ?? 0}</b> {label}
-              </button>
-            ))}
-            <span className="desc" style={{ fontSize: '0.78rem', marginLeft: 'auto' }}>policies · click to see them</span>
-          </section>
-        )}
-
         {/* Connections while setting up (once both are connected they live in the bar at the top) */}
         {connectedAll ? null : (
         <section>
@@ -658,9 +635,9 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
           </div>
           <div className="action-grid">
             {([
-              { name: 'portal' as ScreenName, title: 'Star Health portal', icon: <ShieldCheck size={18} color="#a5b0ff" />,
+              { name: 'portal' as ScreenName, title: 'Star Health portal', icon: <ShieldCheck size={18} color="#005e56" />,
                 text: 'Log in with your user ID, OTP and security answer. The portal keeps you logged in for about a week — after that a run asks again (“Needs you”).' },
-              { name: 'whatsapp' as ScreenName, title: 'WhatsApp', icon: <MessageCircle size={18} color="#5ed48c" />,
+              { name: 'whatsapp' as ScreenName, title: 'WhatsApp', icon: <MessageCircle size={18} color="#096a49" />,
                 text: 'Link once by scanning the QR code with your phone (Linked devices). Messages are sent from your own WhatsApp number.' },
             ]).map(c => (
               <div key={c.name} className="glass-card action-card">
@@ -706,14 +683,14 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
           {tab === 'log' ? (
             <div className="console-container">
               <div className="console-header">
-                <div style={{ color: '#f2f3f5', fontSize: '0.9rem', fontWeight: 500 }}>{'>'}_ Output</div>
-                <button style={{ background: 'transparent', border: 'none', color: '#b5bac1', cursor: 'pointer', fontSize: '0.85rem' }}
+                <div style={{ color: '#152d3b', fontSize: '0.9rem', fontWeight: 500 }}>{'>'}_ Output</div>
+                <button style={{ background: 'transparent', border: 'none', color: '#54697b', cursor: 'pointer', fontSize: '0.85rem' }}
                   onClick={clearLogs}>Clear</button>
               </div>
               <div className="console-body" ref={consoleRef}>
-                {logs.length === 0 && <div style={{ color: '#4f545c' }}>Ready. Start a run above — its progress appears here.</div>}
+                {logs.length === 0 && <div style={{ color: '#b6c9d8' }}>Ready. Fetch a list above — its progress appears here.</div>}
                 {logs.map(l => (
-                  <div key={l.id} style={{ color: LOG_COLORS[l.tag] || '#8b949e', marginBottom: 2 }}>{l.text}</div>
+                  <div key={l.id} style={{ color: LOG_COLORS[l.tag] || '#c6d7e1', marginBottom: 2 }}>{l.text}</div>
                 ))}
               </div>
             </div>
@@ -764,11 +741,6 @@ function HealthLine({ health, checking, onCheck, disabled }: { health?: Health, 
   )
 }
 
-const greeting = () => {
-  const h = new Date().getHours()
-  return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'
-}
-
 /** One glance at the top: the day, and whether everything a run needs is ready —
  *  portal, WhatsApp, sync with the other computer, version. Each item opens what fixes it. */
 function TodayBar({ status, onOpenScreen, canOpen, onOpenSettings, health }: {
@@ -789,16 +761,10 @@ function TodayBar({ status, onOpenScreen, canOpen, onOpenSettings, health }: {
       </span>
   const up = status.update
   return (
-    <section className="glass-card" style={{ padding: '0.8rem 1.1rem', display: 'flex', alignItems: 'center', gap: '0.9rem', flexWrap: 'wrap' }}>
-      <div style={{ marginRight: 'auto' }}>
-        <div style={{ fontWeight: 600, fontSize: '1.05rem' }}>{greeting()}</div>
-        <div className="desc" style={{ fontSize: '0.82rem' }}>
-          {new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}
-        </div>
-      </div>
+    <section className="connection-line" aria-label="Connections">
       {(['portal', 'whatsapp'] as ScreenName[]).map(n => (
         <span key={n} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          {n === 'portal' ? <ShieldCheck size={16} color="#a5b0ff" /> : <MessageCircle size={16} color="#5ed48c" />}
+          {n === 'portal' ? <ShieldCheck size={16} color="#005e56" /> : <MessageCircle size={16} color="#096a49" />}
           <span style={{ fontWeight: 500, fontSize: '0.9rem' }}>{n === 'portal' ? 'Portal' : 'WhatsApp'}</span>
           <ConnectionBadge state={status.connections?.[n]?.state} checkedAt={status.connections?.[n]?.checked_at}
             expires={status.connections?.[n]?.expires} />
@@ -838,3 +804,37 @@ function shortRange(from: string, to: string): string {
   return f.getMonth() === t.getMonth() && f.getFullYear() === t.getFullYear() ? `${f.getDate()} – ${dm(t)}` : `${dm(f)} – ${dm(t)}`
 }
 
+function MonthlyChart({ months, onOpen, renewed }: {
+  months: { month: string, label: string, total: number }[]
+  onOpen?: (month: string) => void
+  renewed?: number
+}) {
+  const [offset, setOffset] = useState(0)
+  const start = Math.min(offset, Math.max(0, months.length - 1))
+  const visible = [...months].sort((a, b) => b.month.localeCompare(a.month)).slice(start, start + 6).reverse()
+  const max = Math.max(4, ...visible.map(m => m.total))
+  const unit = 10 ** Math.floor(Math.log10(max / 4))
+  const step = Math.ceil(max / 4 / unit) * unit
+  return (
+    <section className="glass-card history">
+      <div className="chart-heading">
+        <h2>Monthly renewals</h2>
+        {months.length > 6 && <>
+          <button aria-label="Earlier months" disabled={start + 6 >= months.length} onClick={() => setOffset(start + 6)}><ChevronLeft size={18} /></button>
+          <button aria-label="Later months" disabled={!start} onClick={() => setOffset(Math.max(0, start - 6))}><ChevronRight size={18} /></button>
+        </>}
+      </div>
+      <p>Saved policies by expiry month</p>
+      {visible.length ? <div className="plot">
+        {[0, 1, 2, 3, 4].map(n => <div aria-hidden key={n} className="gridline" style={{ bottom: n * 25 + '%' }}><span>{n * step}</span></div>)}
+        {visible.map(m => (
+          <button key={m.month} title={`Open ${m.label} · ${m.total} policies`} onClick={() => onOpen?.(m.month)}>
+            <span className="bar" style={{ height: m.total / (4 * step) * 100 + '%' }}><b>{m.total}</b></span>
+            <span className="month-label">{m.label.slice(0, 3)}<small>{m.month.slice(0, 4)}</small></span>
+          </button>
+        ))}
+      </div> : <div className="empty-chart"><Calendar />Saved months will appear after your first fetch.</div>}
+      <footer><CheckCircle2 size={16} /> {renewed ?? '—'} renewed in the last 30 days</footer>
+    </section>
+  )
+}

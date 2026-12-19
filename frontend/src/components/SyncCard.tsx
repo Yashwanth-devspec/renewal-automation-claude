@@ -60,7 +60,7 @@ export default function SyncCard() {
 
   return (
     <section className="glass-card settings-section">
-      <h3><RefreshCw size={18} color="#a5b0ff" /> Sync between computers</h3>
+      <h3><RefreshCw size={18} color="#005e56" /> Sync between computers</h3>
       <p className="sub">
         Keeps <b>one customer register</b> on every computer (dad's laptop, your Mac): customers, family members and
         birthdays, what was already sent and who was already wished — never a duplicate. It goes through a shared
@@ -70,8 +70,8 @@ export default function SyncCard() {
       {info.on ? (
         <div style={{ display: 'grid', gap: 8, fontSize: '0.9rem' }}>
           <div>Status: {info.status.ok === false
-            ? <span style={{ color: '#ff8a8d' }}>{info.status.error}</span>
-            : <b style={{ color: '#86efac' }}>On{info.last ? ` — last synced ${describeScrapedAt(info.last).label}` : ''}</b>}</div>
+            ? <span style={{ color: '#ad3340' }}>{info.status.error}</span>
+            : <b style={{ color: '#096a49' }}>On{info.last ? ` — last synced ${describeScrapedAt(info.last).label}` : ''}</b>}</div>
           <div className="desc" style={{ fontSize: '0.82rem', wordBreak: 'break-all' }}>Folder: {info.folder}</div>
           <div>This computer: <b>{info.name}</b></div>
           <div>Other computers: {info.computers.length
@@ -131,13 +131,13 @@ export default function SyncCard() {
           </div>
           <label><div className="field-label">Name for this computer (optional)</div>
             <input className="input-field" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Dad's laptop" /></label>
-          {pass2 && !same(pass, pass2) && <div style={{ color: '#ff8a8d', fontSize: '0.85rem' }}>The two boxes don't match.</div>}
+          {pass2 && !same(pass, pass2) && <div style={{ color: '#ad3340', fontSize: '0.85rem' }}>The two boxes don't match.</div>}
           <div><button className="premium-btn btn-sm" disabled={busy || !canTurnOn}
             onClick={() => call('/api/sync/setup', { folder, passphrase: pass, name })}
             style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Lock size={15} /> Turn on sync</button></div>
         </div>
       )}
-      {msg.text && <div style={{ marginTop: 8, fontSize: '0.88rem', color: msg.type === 'error' ? '#ff8a8d' : '#86efac' }}>{msg.text}</div>}
+      {msg.text && <div style={{ marginTop: 8, fontSize: '0.88rem', color: msg.type === 'error' ? '#ad3340' : '#096a49' }}>{msg.text}</div>}
     </section>
   )
 }

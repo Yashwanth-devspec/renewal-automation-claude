@@ -27,7 +27,7 @@ export default function UpdatesCard() {
 
   return (
     <section className="glass-card settings-section">
-      <h3><Download size={18} color="#a5b0ff" /> Updates</h3>
+      <h3><Download size={18} color="#005e56" /> Updates</h3>
       <p className="sub">
         This computer checks for a new version when the app starts and twice a day. When one is ready, the Dashboard shows
         <b> Update now</b> — one click installs it and reopens the app. Your customers, logins and settings are kept.
@@ -36,7 +36,7 @@ export default function UpdatesCard() {
         <div>Installed version: <b>{u.current}</b></div>
         {u.latest && <div>Latest version: <b>{u.latest}</b> {u.available ? <span className="badge badge-amber">update available</span> : <span className="badge badge-green">up to date</span>}</div>}
         {u.checked_at && <div className="desc" style={{ fontSize: '0.82rem' }}>Last checked {describeScrapedAt(u.checked_at).label}</div>}
-        {u.error && <div style={{ color: '#ff8a8d' }}>{u.error}</div>}
+        {u.error && <div style={{ color: '#ad3340' }}>{u.error}</div>}
       </div>
 
       {!u.configured && (
@@ -55,7 +55,7 @@ export default function UpdatesCard() {
             style={{ display: 'flex', alignItems: 'center', gap: 6 }}><RefreshCw size={15} /> Check now</button>
         )}
       </div>
-      {msg.text && <div style={{ marginTop: 8, fontSize: '0.88rem', color: msg.type === 'error' ? '#ff8a8d' : '#86efac' }}>{msg.text}</div>}
+      {msg.text && <div style={{ marginTop: 8, fontSize: '0.88rem', color: msg.type === 'error' ? '#ad3340' : '#096a49' }}>{msg.text}</div>}
     </section>
   )
 }

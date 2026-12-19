@@ -122,7 +122,7 @@ export default function CustomersPage({ filter = 'all', onFilter }: { filter?: C
 
   return (
     <motion.div className="stack" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
-      {error && <div className="banner banner-err"><AlertTriangle size={18} color="#ff8a8d" /><div className="grow"><div className="title">{error}</div></div></div>}
+      {error && <div className="banner banner-err"><AlertTriangle size={18} color="#ad3340" /><div className="grow"><div className="title">{error}</div></div></div>}
       {note && <div className="banner banner-ok"><div className="grow"><div className="title">{note}</div></div></div>}
 
       <div className="stat-grid">
@@ -190,7 +190,7 @@ export default function CustomersPage({ filter = 'all', onFilter }: { filter?: C
         )}
         <div className="glass-card" style={{ padding: 0, overflow: 'hidden', display: shown.length ? 'block' : 'none' }}>
           {shown.map(c => (
-            <div key={c.key} style={{ borderBottom: '1px solid var(--border-color, rgba(255,255,255,0.06))' }}>
+            <div key={c.key} style={{ borderBottom: '1px solid var(--border-color, rgba(23, 57, 79, 0.06))' }}>
               <button onClick={() => openCard(c.key)}
                 style={{ all: 'unset', boxSizing: 'border-box', width: '100%', cursor: 'pointer', padding: '0.8rem 1.1rem',
                          display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -201,7 +201,7 @@ export default function CustomersPage({ filter = 'all', onFilter }: { filter?: C
                 <span className="grow" style={{ fontWeight: 500 }}>{c.names.join(', ') || '—'}</span>
                 <span className="desc" style={{ fontSize: '0.85rem' }}>{c.policies} polic{c.policies === 1 ? 'y' : 'ies'}</span>
                 {c.next_status && <span className={`badge ${BADGE[c.next_status.key]}`}>{c.next_status.label} · {nice(c.next_due)}</span>}
-                {c.flags.length > 0 && <AlertTriangle size={16} color="#fcd34d" aria-label="Needs checking" />}
+                {c.flags.length > 0 && <AlertTriangle size={16} color="#925006" aria-label="Needs checking" />}
               </button>
               {open === c.key && (
                 <div style={{ padding: '0 1.1rem 1rem 2.6rem', display: 'grid', gap: 12 }}>
@@ -267,7 +267,7 @@ function PolicyBlock({ p, needsMobile, onMobileSet }: { p: Policy, needsMobile: 
           <span className="desc" style={{ fontSize: '0.85rem' }}>New policy — add the customer's mobile:</span>
           <div style={{ width: 200 }}><PhoneInput value={mobile} onChange={setMobile} /></div>
           <button className="premium-btn btn-sm" onClick={save} disabled={mobile.length !== 10}>Save</button>
-          {err && <span style={{ color: '#ff8a8d', fontSize: '0.85rem' }}>{err}</span>}
+          {err && <span style={{ color: '#ad3340', fontSize: '0.85rem' }}>{err}</span>}
         </div>
       )}
     </div>

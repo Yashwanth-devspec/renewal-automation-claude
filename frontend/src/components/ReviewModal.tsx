@@ -107,22 +107,22 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
       padding: '1.5rem',
     }}>
       <div style={{
-        background: '#1e1f22', border: '1px solid #3f4147', borderRadius: '12px',
+        background: '#ffffff', border: '1px solid #dfe6ec', borderRadius: '12px',
         width: '100%', maxWidth: '900px', maxHeight: '90vh',
         display: 'flex', flexDirection: 'column', overflow: 'hidden',
       }}>
 
         {/* Header */}
         <div style={{
-          padding: '1.5rem 2rem', borderBottom: '1px solid #3f4147',
+          padding: '1.5rem 2rem', borderBottom: '1px solid #dfe6ec',
           display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between',
-          background: '#2b2d31',
+          background: '#f4f7fa',
         }}>
           <div>
-            <h2 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#f2f3f5', marginBottom: '4px' }}>
+            <h2 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#152d3b', marginBottom: '4px' }}>
               {mode === 'reminder' ? '⏰' : '✅'} Review &amp; Confirm Before Sending
             </h2>
-            <p style={{ color: '#b5bac1', fontSize: '0.9rem' }}>
+            <p style={{ color: '#54697b', fontSize: '0.9rem' }}>
               {mode === 'reminder'
                 ? 'Reminders — text-only messages (no PDF).'
                 : 'Renewal notices — message + PDF.'}{' '}
@@ -131,7 +131,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
             {scrapedAt && (() => {
               const { label, daysAgo } = describeScrapedAt(scrapedAt)
               return (
-                <p style={{ color: daysAgo >= 2 ? '#f59e0b' : '#6b7280', fontSize: '0.82rem', marginTop: '4px' }}>
+                <p style={{ color: daysAgo >= 2 ? '#995505' : '#6b7280', fontSize: '0.82rem', marginTop: '4px' }}>
                   Scraped {label}
                   {daysAgo >= 2 && ` — ${daysAgo} days ago. Customers who paid since may still be on this list; re-scrape for a fresh one.`}
                 </p>
@@ -139,8 +139,8 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
             })()}
           </div>
           <button
-            onClick={onClose}
-            style={{ background: 'none', border: 'none', color: '#b5bac1', cursor: 'pointer', padding: '4px' }}
+            onClick={onClose} aria-label="Close review"
+            style={{ background: 'none', border: 'none', color: '#54697b', cursor: 'pointer', padding: '4px' }}
           >
             <X size={22} />
           </button>
@@ -148,17 +148,17 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
 
         {/* Toolbar */}
         <div style={{
-          padding: '0.75rem 2rem', borderBottom: '1px solid #3f4147',
+          padding: '0.75rem 2rem', borderBottom: '1px solid #dfe6ec',
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          background: '#25272b',
+          background: '#f4f7fa',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '1.5rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#23a559', fontWeight: 600 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#14774f', fontWeight: 600 }}>
               <Users size={16} />
               <span>{selectedCount} of {customers.length} selected</span>
             </div>
             {excluded.size > 0 && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#f59e0b', fontSize: '0.85rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#995505', fontSize: '0.85rem' }}>
                 <AlertTriangle size={14} />
                 <span>{excluded.size} will be excluded</span>
               </div>
@@ -177,21 +177,21 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
         {/* Table */}
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {loading ? (
-            <div style={{ padding: '3rem', textAlign: 'center', color: '#b5bac1' }}>Loading customers…</div>
+            <div style={{ padding: '3rem', textAlign: 'center', color: '#54697b' }}>Loading customers…</div>
           ) : customers.length === 0 ? (
-            <div style={{ padding: '3rem', textAlign: 'center', color: '#b5bac1' }}>No customers found.</div>
+            <div style={{ padding: '3rem', textAlign: 'center', color: '#54697b' }}>No customers found.</div>
           ) : (
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
-                <tr style={{ background: '#2b2d31', position: 'sticky', top: 0, zIndex: 1 }}>
-                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147', width: '48px' }}>☑</th>
-                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147' }}>Name</th>
-                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147' }}>Policy No</th>
-                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147' }}>Mobile</th>
-                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147' }}>Expiry</th>
-                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147' }}>Premium</th>
-                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147' }}>Product</th>
-                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #3f4147' }}>Note</th>
+                <tr style={{ background: '#f4f7fa', position: 'sticky', top: 0, zIndex: 1 }}>
+                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec', width: '48px' }}>☑</th>
+                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Name</th>
+                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Policy No</th>
+                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Mobile</th>
+                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Expiry</th>
+                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Premium</th>
+                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Product</th>
+                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Note</th>
                 </tr>
               </thead>
               <tbody>
@@ -203,26 +203,26 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
                       onClick={() => toggleRow(c.policy_no)}
                       style={{
                         cursor: 'pointer',
-                        background: isExcluded ? '#2a1a1a' : (i % 2 === 0 ? '#1e1f22' : '#232428'),
+                        background: isExcluded ? '#fff2f2' : (i % 2 === 0 ? '#ffffff' : '#f7f9fc'),
                         opacity: isExcluded ? 0.55 : 1,
                         transition: 'background 0.15s, opacity 0.15s',
                       }}
                     >
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035' }}>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc' }}>
                         {isExcluded
                           ? <Square size={18} color="#6b7280" />
-                          : <CheckSquare size={18} color="#23a559" />}
+                          : <CheckSquare size={18} color="#14774f" />}
                       </td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f2f3f5', fontWeight: 500 }}>{c.name}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontFamily: 'monospace', fontSize: '0.85rem' }}>{c.policy_no}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1' }}>{c.mobile}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1' }}>{c.expiry_date}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#f59e0b', fontWeight: 600 }}>{c.premium}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontSize: '0.85rem' }}>{c.product_type}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #2e3035', fontSize: '0.82rem' }}>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#152d3b', fontWeight: 500 }}>{c.name}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b', fontFamily: 'monospace', fontSize: '0.85rem' }}>{c.policy_no}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b' }}>{c.mobile}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b' }}>{c.expiry_date}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#995505', fontWeight: 600 }}>{c.premium}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b', fontSize: '0.85rem' }}>{c.product_type}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', fontSize: '0.82rem' }}>
                         {c.note ? (
                           <span style={{
-                            color: !isExcluded && c.note.toLowerCase().includes('already sent') ? '#23a559' : '#f59e0b',
+                            color: !isExcluded && c.note.toLowerCase().includes('already sent') ? '#14774f' : '#995505',
                             fontWeight: !isExcluded && c.note.toLowerCase().includes('already sent') ? 600 : 400
                           }}>
                             {c.note} {!isExcluded && c.note.toLowerCase().includes('already sent') && '— will resend'}
@@ -239,9 +239,9 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
 
         {/* Footer */}
         <div style={{
-          padding: '1.25rem 2rem', borderTop: '1px solid #3f4147',
+          padding: '1.25rem 2rem', borderTop: '1px solid #dfe6ec',
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          background: '#2b2d31',
+          background: '#f4f7fa',
         }}>
           <div>
             {error && (

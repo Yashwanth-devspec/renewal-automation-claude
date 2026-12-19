@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
-import { LayoutDashboard, FileText, Settings, Star, LogOut, Users, BookUser, BookOpen, Calendar, FileCheck2, PhoneCall } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { LayoutDashboard, FileText, Settings, Star, Menu, X, LogOut, Users, BookUser, BookOpen, Calendar, FileCheck2, PhoneCall } from 'lucide-react'
 import Dashboard from './components/Dashboard'
 import DataTable from './components/DataTable'
 import MonthlyRegister from './components/MonthlyRegister'
@@ -45,7 +45,7 @@ function RunBadge() {
     ? { text: 'Backend offline', cls: 'badge-red', pulse: false }
     : status?.running
       ? { text: status.phase === 'send' ? 'Sending on WhatsApp…' : 'Scraping portal…', cls: 'badge-blue', pulse: true }
-      : { text: 'Idle', cls: 'badge-green', pulse: false }
+      : { text: 'System online', cls: 'badge-green', pulse: false }
   return <span className={`badge ${s.cls}`} style={{ alignSelf: 'flex-start' }}><span className={`dot ${s.pulse ? 'pulse' : ''}`} /> {s.text}</span>
 }
 
@@ -77,57 +77,60 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
   const tab = tabs.some(t => t.id === activeTab) ? activeTab : tabs[0].id
   const viewing = isAdmin ? session.advisors?.find(a => a.id === advisor) : undefined
 
+  const drawer = useRef<HTMLDialogElement>(null)
+  const main = useRef<HTMLDivElement>(null)
+  useEffect(() => { main.current?.scrollTo(0, 0) }, [tab, advisor])
+  const navigation = (
+    <div className="sidebar">
+      <div className="brand">
+        <span><Star size={21} fill="currentColor" /></span> StarRenewals
+        <button className="mobile-toggle" aria-label="Close navigation" onClick={() => drawer.current?.close()}><X /></button>
+      </div>
+      {isAdmin && !!session.advisors?.length && (
+        <div style={{ margin: '0 1rem 1rem' }}>
+          <div style={{ fontSize: '0.75rem', color: '#bed1db', marginBottom: 6, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            Viewing advisor
+          </div>
+          <select className="input-field" value={advisor} onChange={e => { drawer.current?.close(); onSelectAdvisor(e.target.value); setActiveTab('dashboard') }}>
+            {session.advisors.map(a => <option key={a.id} value={a.id}>{a.name} ({a.id})</option>)}
+          </select>
+        </div>
+      )}
+      <nav aria-label="Main">
+        <h3>Workspace</h3>
+        {tabs.map(({ id, label, icon: Icon }) => (
+          <div key={id}>
+            {id === 'settings' && <h3>Tools</h3>}
+            <button aria-current={tab === id ? 'page' : undefined}
+              onClick={() => { setActiveTab(id); drawer.current?.close() }}>
+              <Icon size={18} /> {label}
+            </button>
+          </div>
+        ))}
+      </nav>
+      <div className="account">
+        <span className="avatar">{(session.name || session.user).slice(0, 1).toUpperCase()}</span>
+        <div><strong>{session.name || session.user}</strong><small>{isAdmin ? 'Administrator' : 'Insurance advisor'}</small></div>
+        {!session.laptop && <button onClick={onLogout} aria-label="Log out" title={`Log out (${session.user})`}><LogOut size={17} /></button>}
+      </div>
+    </div>
+  )
+
   return (
     <>
-      <div className="sidebar" style={{ justifyContent: 'space-between' }}>
-        <div>
-          <div style={{ padding: '2rem 1.5rem', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <Star color="#f59e0b" size={32} fill="#f59e0b" />
-            <div>
-              <div style={{ fontWeight: 600, fontSize: '1.25rem', color: '#f2f3f5' }}>Star Health</div>
-              <div style={{ fontSize: '0.8rem', color: '#b5bac1' }}>Renewal Automation</div>
-            </div>
-          </div>
-
-          {isAdmin && !!session.advisors?.length && (
-            <div style={{ margin: '0 1rem 1rem' }}>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: 6, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                Viewing advisor
-              </div>
-              <select className="input-field" value={advisor} onChange={e => { onSelectAdvisor(e.target.value); setActiveTab('dashboard') }}>
-                {session.advisors.map(a => <option key={a.id} value={a.id}>{a.name} ({a.id})</option>)}
-              </select>
-            </div>
-          )}
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            {tabs.map(({ id, label, icon: Icon }) => (
-              <div key={id} className={`sidebar-nav-item ${tab === id ? 'active' : ''}`} onClick={() => setActiveTab(id)}>
-                <Icon size={20} /> {label}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div style={{ margin: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-          {hasWorkspace && <RunBadge />}
-          {!session.laptop && (
-            <button className="outline-btn btn-sm" onClick={onLogout} style={{ justifyContent: 'flex-start' }}>
-              <LogOut size={15} /> Log out ({session.user})
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="main-content">
-        <div className="topbar">
-          <h2 style={{ fontSize: '1.5rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 12 }}>
-            {tabs.find(t => t.id === tab)?.label}
-            {tab !== 'admin' && (isAdmin ? viewing && <span className="badge badge-blue">Viewing {viewing.name}</span>
-                                         : <span className="badge badge-grey">{session.name}</span>)}
-          </h2>
+      <aside>{navigation}</aside>
+      <dialog className="nav-drawer" ref={drawer}>{navigation}</dialog>
+      <div className="main-content" ref={main}>
+        <header className="topbar">
+          <button className="mobile-toggle" aria-label="Open navigation" onClick={() => drawer.current?.showModal()}><Menu /></button>
+          <h1>{tabs.find(t => t.id === tab)?.label}</h1>
+          {tab !== 'admin' && viewing && <span className="badge badge-blue">Viewing {viewing.name}</span>}
           {hasWorkspace && tab !== 'admin' && <TestModeBadge />}
-        </div>
+          <span className="header-date"><Calendar size={16} />
+            {new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })}
+          </span>
+          {hasWorkspace && <RunBadge />}
+        </header>
 
         <div className="page-container">
           {tab === 'dashboard' && <Dashboard onOpenSettings={() => setActiveTab('settings')}

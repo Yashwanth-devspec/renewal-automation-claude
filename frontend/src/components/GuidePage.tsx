@@ -62,10 +62,10 @@ export default function GuidePage({ onOpenSettings, onOpenDashboard }: Props) {
         <div className="glass-card" style={{ padding: 0, overflow: 'hidden' }}>
           {steps.map((s, i) => (
             <div key={s.title} style={{ display: 'flex', gap: 14, padding: '1rem 1.2rem', alignItems: 'flex-start',
-                                        borderBottom: i < steps.length - 1 ? '1px solid rgba(255,255,255,0.06)' : 'none',
-                                        background: s === next ? 'rgba(88,101,242,0.08)' : 'transparent' }}>
-              {s.done ? <CheckCircle2 size={22} color="#5ed48c" style={{ flexShrink: 0, marginTop: 1 }} />
-                      : <Circle size={22} color="#8b929c" style={{ flexShrink: 0, marginTop: 1 }} />}
+                                        borderBottom: i < steps.length - 1 ? '1px solid rgba(23, 57, 79, 0.06)' : 'none',
+                                        background: s === next ? 'rgba(0, 123, 112,0.08)' : 'transparent' }}>
+              {s.done ? <CheckCircle2 size={22} color="#096a49" style={{ flexShrink: 0, marginTop: 1 }} />
+                      : <Circle size={22} color="#54697b" style={{ flexShrink: 0, marginTop: 1 }} />}
               <div className="grow">
                 <div style={{ fontWeight: 600 }}>{i + 1}. {s.title}{s.done && <span className="badge badge-green" style={{ marginLeft: 8 }}>done</span>}</div>
                 <div className="desc" style={{ fontSize: '0.88rem', marginTop: 4 }}>{s.what}</div>
@@ -201,7 +201,7 @@ function Para({ title, children }: { title: string, children: React.ReactNode })
 
 function Faq({ q, children }: { q: string, children: React.ReactNode }) {
   return (
-    <details style={{ borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: 8 }}>
+    <details style={{ borderBottom: '1px solid rgba(23, 57, 79, 0.06)', paddingBottom: 8 }}>
       <summary style={{ cursor: 'pointer', fontWeight: 600, listStyle: 'none', display: 'flex', alignItems: 'center', gap: 8 }}>
         <ChevronDown size={15} /> {q}
       </summary>

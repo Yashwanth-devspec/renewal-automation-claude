@@ -324,7 +324,7 @@ export default function RenewedSchedules() {
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
           <div style={{ maxWidth: 580 }}>
             <h3 style={{ fontSize: '1.15rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 10 }}>
-              <FileCheck2 size={21} color="#23a559" />
+              <FileCheck2 size={21} color="#14774f" />
               Post-Payment Renewed Policy Schedules
             </h3>
             <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)', marginTop: 6, lineHeight: 1.5 }}>
@@ -338,7 +338,7 @@ export default function RenewedSchedules() {
               alignItems: 'center',
               gap: '0.6rem',
               flexWrap: 'wrap',
-              background: '#1e1f22',
+              background: '#ffffff',
               padding: '0.5rem',
               borderRadius: 8,
               border: '1px solid var(--card-border)',
@@ -409,7 +409,7 @@ export default function RenewedSchedules() {
             fontSize: '0.86rem',
             background: err ? 'rgba(218, 55, 60, 0.14)' : 'rgba(35, 165, 89, 0.14)',
             border: `1px solid ${err ? 'rgba(218, 55, 60, 0.4)' : 'rgba(35, 165, 89, 0.4)'}`,
-            color: err ? '#ff8a8d' : '#5ed48c',
+            color: err ? '#ad3340' : '#096a49',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -431,8 +431,8 @@ export default function RenewedSchedules() {
             <div style={{
               display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem',
               padding: '0.6rem 0.9rem', borderRadius: 6,
-              background: 'rgba(88, 101, 242, 0.12)', border: '1px solid rgba(88, 101, 242, 0.35)',
-              fontSize: '0.84rem', color: '#c7d2fe',
+              background: 'rgba(0, 123, 112, 0.12)', border: '1px solid rgba(0, 123, 112, 0.35)',
+              fontSize: '0.84rem', color: '#005e56',
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
                 <div className="spinner" style={{ width: 15, height: 15 }} />
@@ -443,7 +443,7 @@ export default function RenewedSchedules() {
               <button
                 type="button"
                 onClick={() => setShowLogs(v => !v)}
-                style={{ background: 'none', border: 'none', color: '#a5b0ff', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 600, flexShrink: 0 }}
+                style={{ background: 'none', border: 'none', color: '#005e56', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 600, flexShrink: 0 }}
               >
                 {showLogs ? 'Hide logs' : 'Show logs'}
               </button>
@@ -462,23 +462,23 @@ export default function RenewedSchedules() {
       {/* KPI Summary Cards */}
       <div className="stat-grid">
         <div className="glass-card stat-card">
-          <div className="stat-header"><FileCheck2 size={15} color="#a5b0ff" /> {showAllSaved ? 'All Saved' : activeFilterLabel}</div>
+          <div className="stat-header"><FileCheck2 size={15} color="#005e56" /> {showAllSaved ? 'All Saved' : activeFilterLabel}</div>
           <div className="stat-value" style={{ fontSize: '1.8rem' }}>{counts.all}</div>
           <div className="stat-sub">{rows.length} total saved across all dates</div>
         </div>
         <div className="glass-card stat-card">
           <div className="stat-header"><Clock size={15} color="#60a5fa" /> Ready to Send</div>
-          <div className="stat-value" style={{ fontSize: '1.8rem', color: '#93c5fd' }}>{counts.ready}</div>
+          <div className="stat-value" style={{ fontSize: '1.8rem', color: '#2356ae' }}>{counts.ready}</div>
           <div className="stat-sub">Schedule PDF downloaded</div>
         </div>
         <div className="glass-card stat-card">
-          <div className="stat-header"><CheckCircle2 size={15} color="#5ed48c" /> Schedule Sent</div>
-          <div className="stat-value" style={{ fontSize: '1.8rem', color: '#5ed48c' }}>{counts.sent}</div>
+          <div className="stat-header"><CheckCircle2 size={15} color="#096a49" /> Schedule Sent</div>
+          <div className="stat-value" style={{ fontSize: '1.8rem', color: '#096a49' }}>{counts.sent}</div>
           <div className="stat-sub">Delivered on WhatsApp</div>
         </div>
         <div className="glass-card stat-card">
-          <div className="stat-header"><FileWarning size={15} color="#fcd34d" /> Missing PDF</div>
-          <div className="stat-value" style={{ fontSize: '1.8rem', color: '#fcd34d' }}>{counts.missing}</div>
+          <div className="stat-header"><FileWarning size={15} color="#925006" /> Missing PDF</div>
+          <div className="stat-value" style={{ fontSize: '1.8rem', color: '#925006' }}>{counts.missing}</div>
           <div className="stat-sub">Use Find via Mobile fallback</div>
         </div>
       </div>
@@ -510,7 +510,7 @@ export default function RenewedSchedules() {
                 padding: '0.45rem 0.85rem',
                 fontSize: '0.8rem',
                 borderColor: showAllSaved ? 'var(--accent-color)' : 'var(--card-border)',
-                color: showAllSaved ? '#a5b0ff' : 'var(--text-muted)',
+                color: showAllSaved ? '#005e56' : 'var(--text-muted)',
               }}
               title="Toggle between the selected date window and all previously saved renewed policies"
             >
@@ -537,7 +537,7 @@ export default function RenewedSchedules() {
                 padding: '0.5rem 0.9rem',
                 fontSize: '0.84rem',
                 borderColor: selectedAllRows.length ? 'rgba(35, 165, 89, 0.55)' : undefined,
-                color: selectedAllRows.length ? '#5ed48c' : undefined,
+                color: selectedAllRows.length ? '#096a49' : undefined,
               }}
             >
               <Sparkles size={15} /> VIP Portfolio ({selectedAllRows.length})
@@ -609,7 +609,7 @@ export default function RenewedSchedules() {
                     onClick={() => toggleRow(r.policy_no)}
                     style={{
                       cursor: 'pointer',
-                      background: checked ? 'rgba(88, 101, 242, 0.08)' : undefined,
+                      background: checked ? 'rgba(0, 123, 112, 0.08)' : undefined,
                     }}
                   >
                     <td onClick={e => e.stopPropagation()}>
@@ -620,7 +620,7 @@ export default function RenewedSchedules() {
                       <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 2 }}>{r.product_type || 'Star Health'}</div>
                     </td>
                     <td>
-                      <div style={{ fontFamily: 'JetBrains Mono, Menlo, monospace', fontSize: '0.82rem', color: '#5ed48c', fontWeight: 600 }}>
+                      <div style={{ fontFamily: 'JetBrains Mono, Menlo, monospace', fontSize: '0.82rem', color: '#096a49', fontWeight: 600 }}>
                         {newPno}
                       </div>
                       {oldPno && oldPno !== newPno && (
@@ -642,7 +642,7 @@ export default function RenewedSchedules() {
                         <div>
                           <div style={{ fontWeight: 600 }}>₹{totalNum.toLocaleString('en-IN')}</div>
                           {bonNum > 0 && (
-                            <div style={{ fontSize: '0.74rem', color: '#5ed48c', marginTop: 2 }}>
+                            <div style={{ fontSize: '0.74rem', color: '#096a49', marginTop: 2 }}>
                               ₹{formatInr(r.sum_insured)} + ₹{r.cumulative_bonus} Bonus
                             </div>
                           )}
@@ -708,14 +708,14 @@ export default function RenewedSchedules() {
           <div className="glass-card" style={{ maxWidth: 620, width: '100%', padding: '1.5rem', maxHeight: '85vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <h3 style={{ fontSize: '1.15rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <ShieldCheck size={20} color="#23a559" />
+                <ShieldCheck size={20} color="#14774f" />
                 Review Policy Schedule Send ({effectiveSendCount})
               </h3>
               <button className="outline-btn" onClick={() => setReviewOpen(false)} style={{ padding: '0.35rem 0.55rem' }}><X size={16} /></button>
             </div>
 
             {status?.safe_test_mode && (
-              <div style={{ padding: '0.65rem 0.85rem', borderRadius: 6, background: 'rgba(245, 158, 11, 0.14)', border: '1px solid rgba(245, 158, 11, 0.4)', fontSize: '0.84rem', color: '#fcd34d' }}>
+              <div style={{ padding: '0.65rem 0.85rem', borderRadius: 6, background: 'rgba(245, 158, 11, 0.14)', border: '1px solid rgba(245, 158, 11, 0.4)', fontSize: '0.84rem', color: '#925006' }}>
                 <strong>TEST MODE ACTIVE:</strong> All messages &amp; Policy Schedule PDFs will go to {status.test_number} (not real customers, and won&apos;t mark sent).
               </div>
             )}
@@ -727,7 +727,7 @@ export default function RenewedSchedules() {
                 background: 'rgba(245, 158, 11, 0.12)',
                 border: '1px solid rgba(245, 158, 11, 0.4)',
                 fontSize: '0.82rem',
-                color: '#fde68a',
+                color: '#925006',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 6,
@@ -735,14 +735,14 @@ export default function RenewedSchedules() {
                 <div>
                   <strong>Duplicate protection:</strong> {selectedAlreadySent.length} selected policy(s) were already sent on WhatsApp:
                 </div>
-                <div style={{ maxHeight: 96, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2, color: '#fef3c7' }}>
+                <div style={{ maxHeight: 96, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2, color: '#764807' }}>
                   {selectedAlreadySent.map(r => (
                     <div key={r.policy_no}>
                       • <strong>{r.name}</strong> ({r.current_policy_no.replace(/_split\d*$/i, '')}) — sent on <strong>{r.schedule_sent_at}</strong>
                     </div>
                   ))}
                 </div>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, cursor: 'pointer', fontWeight: 600, color: '#fcd34d' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, cursor: 'pointer', fontWeight: 600, color: '#925006' }}>
                   <input
                     type="checkbox"
                     checked={includeAlreadySent}
@@ -774,15 +774,15 @@ export default function RenewedSchedules() {
               <div style={{
                 padding: '0.65rem 0.85rem',
                 borderRadius: 6,
-                background: 'rgba(88, 101, 242, 0.1)',
-                border: '1px solid rgba(88, 101, 242, 0.3)',
+                background: 'rgba(0, 123, 112, 0.1)',
+                border: '1px solid rgba(0, 123, 112, 0.3)',
                 fontSize: '0.8rem',
-                color: '#c7d2fe',
+                color: '#005e56',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 4,
               }}>
-                <strong style={{ color: '#e0e7ff' }}>Combined Family / Multi-Policy Chats:</strong>
+                <strong style={{ color: '#005e56' }}>Combined Family / Multi-Policy Chats:</strong>
                 {sendPreview.groups.filter(g => g.count > 1).map((g, i) => (
                   <div key={i}>
                     • <strong>{g.mobile}</strong>: {g.count} schedules together ({Array.from(new Set(g.names)).join(', ')})
@@ -793,13 +793,13 @@ export default function RenewedSchedules() {
 
             {effectiveSendCount > 0 && (
               <pre style={{
-                background: '#1e1f22',
+                background: '#ffffff',
                 border: '1px solid var(--card-border)',
                 borderRadius: 6,
                 padding: '0.9rem',
                 whiteSpace: 'pre-wrap',
                 fontSize: '0.84rem',
-                color: '#e2e8f0',
+                color: '#152d3b',
                 fontFamily: 'inherit',
                 maxHeight: 280,
                 overflowY: 'auto',

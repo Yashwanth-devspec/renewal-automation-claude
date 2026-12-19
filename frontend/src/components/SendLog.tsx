@@ -42,19 +42,19 @@ export default function SendLog() {
 
   const getStatusIcon = (status: string) => {
     switch (statusKind(status)) {
-      case 'SENT':    return <CheckCircle size={15} color="#23a559" />
-      case 'SKIPPED': return <AlertCircle size={15} color="#f59e0b" />
+      case 'SENT':    return <CheckCircle size={15} color="#14774f" />
+      case 'SKIPPED': return <AlertCircle size={15} color="#995505" />
       case 'FAILED':  return <XCircle size={15} color="#da373c" />
-      default:        return <Clock size={15} color="#b5bac1" />
+      default:        return <Clock size={15} color="#54697b" />
     }
   }
 
   const getStatusColor = (status: string) => {
     switch (statusKind(status)) {
-      case 'SENT':    return '#23a559'
-      case 'SKIPPED': return '#f59e0b'
+      case 'SENT':    return '#14774f'
+      case 'SKIPPED': return '#995505'
       case 'FAILED':  return '#da373c'
-      default:        return '#b5bac1'
+      default:        return '#54697b'
     }
   }
 
@@ -68,9 +68,9 @@ export default function SendLog() {
       {rows.length > 0 && (
         <div style={{ display: 'flex', gap: '1rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
           {[
-            { label: 'Total', value: rows.length, color: '#f2f3f5', bg: '#2b2d31' },
-            { label: 'Sent', value: sentCount, color: '#23a559', bg: 'rgba(35,165,89,0.12)' },
-            { label: 'Skipped', value: skippedCount, color: '#f59e0b', bg: 'rgba(245,158,11,0.12)' },
+            { label: 'Total', value: rows.length, color: '#152d3b', bg: '#f4f7fa' },
+            { label: 'Sent', value: sentCount, color: '#14774f', bg: 'rgba(35,165,89,0.12)' },
+            { label: 'Skipped', value: skippedCount, color: '#995505', bg: 'rgba(245,158,11,0.12)' },
             { label: 'Failed', value: failedCount, color: '#da373c', bg: 'rgba(218,55,60,0.12)' },
           ].map(s => (
             <div key={s.label} style={{
@@ -79,7 +79,7 @@ export default function SendLog() {
               display: 'flex', alignItems: 'center', gap: '8px'
             }}>
               <span style={{ color: s.color, fontWeight: 700, fontSize: '1.1rem' }}>{s.value}</span>
-              <span style={{ color: '#b5bac1', fontSize: '0.82rem' }}>{s.label}</span>
+              <span style={{ color: '#54697b', fontSize: '0.82rem' }}>{s.label}</span>
             </div>
           ))}
         </div>
@@ -87,20 +87,20 @@ export default function SendLog() {
 
       {/* Table */}
       {loading ? (
-        <div style={{ padding: '2rem', textAlign: 'center', color: '#b5bac1' }}>Loading log…</div>
+        <div style={{ padding: '2rem', textAlign: 'center', color: '#54697b' }}>Loading log…</div>
       ) : error ? (
         <div style={{ padding: '2rem', textAlign: 'center', color: '#da373c' }}>{error}</div>
       ) : rows.length === 0 ? (
-        <div style={{ padding: '2rem', textAlign: 'center', color: '#6b7280', border: '1px solid #3f4147', borderRadius: '8px' }}>
+        <div style={{ padding: '2rem', textAlign: 'center', color: '#6b7280', border: '1px solid #dfe6ec', borderRadius: '8px' }}>
           No customers in renewals.csv yet.
         </div>
       ) : (
         <div className="glass-card" style={{ overflowX: 'auto', borderRadius: '10px' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
-              <tr style={{ background: '#2b2d31' }}>
+              <tr style={{ background: '#f4f7fa' }}>
                 {['Customer Name', 'Phone', 'Policy No', 'Document', 'Status', 'Time'].map(h => (
-                  <th key={h} style={{ padding: '0.75rem 1rem', textAlign: 'left', color: '#b5bac1', fontWeight: 600, fontSize: '0.8rem', borderBottom: '1px solid #3f4147' }}>
+                  <th key={h} style={{ padding: '0.75rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.8rem', borderBottom: '1px solid #dfe6ec' }}>
                     {h}
                   </th>
                 ))}
@@ -108,20 +108,20 @@ export default function SendLog() {
             </thead>
             <tbody>
               {rows.map((row, i) => (
-                <tr key={i} style={{ background: i % 2 === 0 ? '#1e1f22' : '#232428' }}>
-                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035', color: '#f2f3f5', fontWeight: 500 }}>
+                <tr key={i} style={{ background: i % 2 === 0 ? '#ffffff' : '#f7f9fc' }}>
+                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#152d3b', fontWeight: 500 }}>
                     {row.name}
                   </td>
-                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontFamily: 'monospace', fontSize: '0.83rem' }}>
+                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b', fontFamily: 'monospace', fontSize: '0.83rem' }}>
                     {row.mobile}
                   </td>
-                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontFamily: 'monospace', fontSize: '0.83rem' }}>
+                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b', fontFamily: 'monospace', fontSize: '0.83rem' }}>
                     {row.policy_no}
                   </td>
-                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035', color: '#b5bac1', fontSize: '0.82rem', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b', fontSize: '0.82rem', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {row.pdf_path ? row.pdf_path.split('/').pop() : '—'}
                   </td>
-                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035' }}>
+                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #f7f9fc' }}>
                     <span style={{
                       display: 'inline-flex', alignItems: 'center', gap: '5px',
                       color: getStatusColor(row.send_status), fontWeight: 700, fontSize: '0.82rem'
@@ -129,7 +129,7 @@ export default function SendLog() {
                       {getStatusIcon(row.send_status)} {row.send_status || 'Not sent'}
                     </span>
                   </td>
-                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #2e3035', color: '#6b7280', fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
+                  <td style={{ padding: '0.7rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#6b7280', fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
                     {row.sent_at || '—'}
                   </td>
                 </tr>

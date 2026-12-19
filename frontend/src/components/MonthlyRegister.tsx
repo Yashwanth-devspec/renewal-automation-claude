@@ -182,7 +182,7 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <Calendar size={18} color="#818cf8" />
+            <Calendar size={18} color="#007b70" />
             <select
               className="input-field"
               value={selectedMonth}
@@ -230,9 +230,9 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
         <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
           {([
             ['all', `All (${counts.all})`, ''],
-            ['renewed', `Renewed (${counts.renewed})`, '#23a559'],
+            ['renewed', `Renewed (${counts.renewed})`, '#14774f'],
             ['not_renewed', `Not Renewed (${counts.not_renewed})`, '#da373c'],
-            ['pending', `Pending (${counts.pending})`, '#94a3b8'],
+            ['pending', `Pending (${counts.pending})`, '#54697b'],
           ] as const).map(([key, label, dot]) => {
             const active = filter === key
             return (
@@ -244,7 +244,7 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
                   padding: '0.32rem 0.72rem',
                   fontSize: '0.8rem',
                   fontWeight: active ? 700 : 500,
-                  borderColor: active ? (dot || '#6366f1') : undefined,
+                  borderColor: active ? (dot || '#007b70') : undefined,
                   background: active ? (dot ? `${dot}22` : 'rgba(99,102,241,0.16)') : undefined,
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -261,7 +261,7 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
 
       {error && (
         <div className="banner banner-warn" style={{ marginBottom: '1rem' }}>
-          <div className="grow"><div className="title" style={{ color: '#fbbf24' }}>{error}</div></div>
+          <div className="grow"><div className="title" style={{ color: '#925006' }}>{error}</div></div>
           <button className="outline-btn btn-sm" onClick={() => setError('')}>OK</button>
         </div>
       )}
@@ -278,16 +278,16 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
             padding: '0.75rem 1.25rem',
             borderRadius: '10px',
             marginBottom: '1rem',
-            background: 'linear-gradient(135deg, rgba(88, 101, 242, 0.18) 0%, rgba(88, 101, 242, 0.08) 100%)',
-            border: '1px solid rgba(88, 101, 242, 0.45)',
+            background: 'linear-gradient(135deg, rgba(0, 123, 112, 0.18) 0%, rgba(0, 123, 112, 0.08) 100%)',
+            border: '1px solid rgba(0, 123, 112, 0.45)',
             boxShadow: '0 4px 16px rgba(0, 0, 0, 0.25)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <span style={{ background: '#5865f2', color: '#fff', padding: '3px 8px', borderRadius: '999px', fontSize: '0.8rem', fontWeight: 700 }}>
+            <span style={{ background: '#007b70', color: '#fff', padding: '3px 8px', borderRadius: '999px', fontSize: '0.8rem', fontWeight: 700 }}>
               {selected.size}
             </span>
-            <span style={{ fontSize: '0.9rem', color: '#f2f3f5' }}>
+            <span style={{ fontSize: '0.9rem', color: '#152d3b' }}>
               <strong>Policies selected</strong> for VIP statement or Excel breakdown
             </span>
           </div>
@@ -320,7 +320,7 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
                   checked={allSelected}
                   ref={el => { if (el) el.indeterminate = indeterminate }}
                   onChange={toggleAll}
-                  style={{ cursor: 'pointer', accentColor: '#5865f2', width: 16, height: 16 }}
+                  style={{ cursor: 'pointer', accentColor: '#007b70', width: 16, height: 16 }}
                   title="Select all"
                 />
               </th>
@@ -344,7 +344,7 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
               const eff = effectiveState(r)
               const isSelected = selected.has(r.policy_no)
               const rowBg = isSelected
-                ? 'rgba(88, 101, 242, 0.14)'
+                ? 'rgba(0, 123, 112, 0.14)'
                 : eff === 'renewed'
                   ? 'rgba(35, 165, 89, 0.08)'
                   : eff === 'not_renewed'
@@ -365,24 +365,24 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
                       type="checkbox"
                       checked={isSelected}
                       onChange={() => toggleRow(r.policy_no)}
-                      style={{ cursor: 'pointer', accentColor: '#5865f2', width: 16, height: 16 }}
+                      style={{ cursor: 'pointer', accentColor: '#007b70', width: 16, height: 16 }}
                     />
                   </td>
                   <td style={{ color: '#6b7280' }}>{i + 1}</td>
                   <td className="nowrap" style={{ fontWeight: 500 }}>{r.name}</td>
-                  <td className="nowrap" style={{ fontFamily: 'JetBrains Mono, Menlo, monospace', fontSize: '0.82rem', color: '#c9cdfb' }}>
+                  <td className="nowrap" style={{ fontFamily: 'JetBrains Mono, Menlo, monospace', fontSize: '0.82rem', color: '#005e56' }}>
                     {String(r.policy_no || '').replace(/_split\d*$/i, '')}
                     {/_split\d*$/i.test(String(r.policy_no || '')) && (
-                      <span style={{ marginLeft: '6px', padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 600, background: 'rgba(129, 140, 248, 0.16)', color: '#a5b4fc', border: '1px solid rgba(129, 140, 248, 0.35)' }}>
+                      <span style={{ marginLeft: '6px', padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 600, background: 'rgba(129, 140, 248, 0.16)', color: '#005e56', border: '1px solid rgba(129, 140, 248, 0.35)' }}>
                         Split
                       </span>
                     )}
                   </td>
                   <td className="nowrap">{r.expiry_date}</td>
                   {grace && <td className="nowrap">{r.grace_expiry || '—'}</td>}
-                  <td className="nowrap">{r.mobile || <span style={{ color: '#f59e0b' }}>missing</span>}</td>
+                  <td className="nowrap">{r.mobile || <span style={{ color: '#995505' }}>missing</span>}</td>
                   <td className="nowrap" onClick={r.addon_premium ? e => e.stopPropagation() : undefined}>
-                    <div style={{ fontWeight: r.exclude_addon ? 700 : 500, color: r.exclude_addon ? '#fbbf24' : undefined }}>
+                    <div style={{ fontWeight: r.exclude_addon ? 700 : 500, color: r.exclude_addon ? '#925006' : undefined }}>
                       {r.premium ? `₹${r.premium}` : '—'}
                     </div>
                     {r.addon_premium && (
@@ -392,7 +392,7 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
                           : `Includes ₹${r.addon_premium} Add-on — untick if customer skips add-on (₹${r.base_premium})`}
                         style={{
                           display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 2,
-                          fontSize: '0.72rem', color: r.exclude_addon ? '#fbbf24' : 'var(--text-muted)',
+                          fontSize: '0.72rem', color: r.exclude_addon ? '#925006' : 'var(--text-muted)',
                           cursor: 'pointer', userSelect: 'none',
                         }}
                       >
@@ -401,7 +401,7 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
                           checked={!r.exclude_addon}
                           disabled={savingPno === r.policy_no}
                           onChange={() => toggleAddon(r)}
-                          style={{ cursor: 'pointer', accentColor: '#23a559', width: 13, height: 13 }}
+                          style={{ cursor: 'pointer', accentColor: '#14774f', width: 13, height: 13 }}
                         />
                         {r.exclude_addon ? `No add-on (was ₹${r.total_premium})` : `Add-on ₹${r.addon_premium}`}
                       </label>
@@ -439,9 +439,9 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
                           style={{
                             display: 'inline-flex', alignItems: 'center', gap: 4,
                             padding: '0.24rem 0.55rem', borderRadius: 6, fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer',
-                            border: eff === 'renewed' ? '1px solid #23a559' : '1px solid rgba(35,165,89,0.35)',
-                            background: eff === 'renewed' ? '#23a559' : 'rgba(35,165,89,0.1)',
-                            color: eff === 'renewed' ? '#fff' : '#5ed48c',
+                            border: eff === 'renewed' ? '1px solid #14774f' : '1px solid rgba(35,165,89,0.35)',
+                            background: eff === 'renewed' ? '#14774f' : 'rgba(35,165,89,0.1)',
+                            color: eff === 'renewed' ? '#fff' : '#096a49',
                           }}
                         >
                           <Check size={12} /> Renewed
@@ -456,7 +456,7 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
                             padding: '0.24rem 0.55rem', borderRadius: 6, fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer',
                             border: eff === 'not_renewed' ? '1px solid #da373c' : '1px solid rgba(218,55,60,0.35)',
                             background: eff === 'not_renewed' ? '#da373c' : 'rgba(218,55,60,0.1)',
-                            color: eff === 'not_renewed' ? '#fff' : '#ff8a8d',
+                            color: eff === 'not_renewed' ? '#fff' : '#ad3340',
                           }}
                         >
                           <XCircle size={12} /> Not Renewed

@@ -108,19 +108,19 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem',
     }}>
       <div style={{
-        background: '#1e1f22', border: '1px solid #3f4147', borderRadius: '12px',
+        background: '#ffffff', border: '1px solid #dfe6ec', borderRadius: '12px',
         width: '100%', maxWidth: '1000px', maxHeight: '96vh', display: 'flex', flexDirection: 'column', overflow: 'hidden',
       }}>
-        <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #3f4147', background: '#2b2d31', display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
-          <Monitor size={20} color="#a5b0ff" style={{ marginTop: 2 }} />
+        <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #dfe6ec', background: '#f4f7fa', display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
+          <Monitor size={20} color="#005e56" style={{ marginTop: 2 }} />
           <div style={{ flex: 1 }}>
-            <div style={{ fontWeight: 700, color: '#f2f3f5' }}>{TITLES[name]} — remote screen</div>
-            <div style={{ color: interactive ? '#b5bac1' : '#a5b0ff', fontSize: '0.85rem', marginTop: 4, lineHeight: 1.5 }}>
+            <div style={{ fontWeight: 700, color: '#152d3b' }}>{TITLES[name]} — remote screen</div>
+            <div style={{ color: interactive ? '#54697b' : '#005e56', fontSize: '0.85rem', marginTop: 4, lineHeight: 1.5 }}>
               {interactive ? HINTS[name]
                 : 'Watching live — the automation is using this screen, so clicking and typing are turned off. Closing this window does not stop the run.'}
             </div>
           </div>
-          <button onClick={close} style={{ background: 'none', border: 'none', color: '#b5bac1', cursor: 'pointer' }}><X size={22} /></button>
+          <button onClick={close} style={{ background: 'none', border: 'none', color: '#54697b', cursor: 'pointer' }}><X size={22} /></button>
         </div>
 
         {done && (
@@ -132,18 +132,18 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
           </div>
         )}
 
-        <div style={{ flex: 1, overflow: 'auto', background: '#111218', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 300 }}>
+        <div style={{ flex: 1, overflow: 'auto', background: '#102c3a', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 300 }}>
           {src ? (
             <img ref={imgRef} src={src} onClick={handleClick} alt={`${TITLES[name]} screen`}
               style={{ maxWidth: '100%', maxHeight: '62vh', cursor: interactive ? 'pointer' : 'default', display: 'block' }} />
           ) : (
-            <div style={{ color: '#b5bac1', padding: '3rem', display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ color: '#54697b', padding: '3rem', display: 'flex', alignItems: 'center', gap: 10 }}>
               {!error && <div className="spinner" />} {opening ? 'Opening the browser on the server…' : error || 'Loading…'}
             </div>
           )}
         </div>
 
-        <div style={{ padding: '0.9rem 1.25rem', borderTop: '1px solid #3f4147', background: '#2b2d31', display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+        <div style={{ padding: '0.9rem 1.25rem', borderTop: '1px solid #dfe6ec', background: '#f4f7fa', display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
           {interactive ? (
             <>
               <input className="input-field" style={{ flex: '1 1 220px' }} value={text} autoFocus
@@ -159,9 +159,9 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
           ) : (
             <span className="badge badge-blue"><span className="dot pulse" /> Watching live · watch only</span>
           )}
-          {error && src && <span style={{ color: '#f59e0b', fontSize: '0.82rem' }}>{error}</span>}
+          {error && src && <span style={{ color: '#995505', fontSize: '0.82rem' }}>{error}</span>}
           {interactive && typed && (
-            <div style={{ flexBasis: '100%', fontSize: '0.84rem', color: typed.ok ? '#5ed48c' : '#ff8a8d' }}>
+            <div style={{ flexBasis: '100%', fontSize: '0.84rem', color: typed.ok ? '#096a49' : '#ad3340' }}>
               {typed.ok ? '✓ ' : '⚠ '}{typed.msg}
             </div>
           )}

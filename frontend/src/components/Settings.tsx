@@ -172,7 +172,7 @@ export default function Settings() {
           <span>Preview (sample customer)</span>
           {key === 'WHATSAPP_MESSAGE' && (() => {
             const n = preview(config[key], config).length
-            return <span style={{ color: n > 1024 ? '#ff8a8d' : '#8b929c' }}>{n} / 1024 characters{n > 1024 && ' — too long for WhatsApp'}</span>
+            return <span style={{ color: n > 1024 ? '#ad3340' : '#54697b' }}>{n} / 1024 characters{n > 1024 && ' — too long for WhatsApp'}</span>
           })()}
         </label>
         <div style={{ background: '#0b141a', borderRadius: 10, padding: '1rem', height: 'calc(100% - 1.9rem)', minHeight: 200 }}>
@@ -192,7 +192,7 @@ export default function Settings() {
       style={{ gap: '1.25rem' }}>
 
       <section className="glass-card settings-section">
-        <h3><FlaskConical size={18} color="#fcd34d" /> Test mode</h3>
+        <h3><FlaskConical size={18} color="#925006" /> Test mode</h3>
         <p className="sub">While test mode is on, <b>every</b> WhatsApp message goes to your test number instead of the customer — use it to try things safely. Turn it off to message real customers.</p>
         <div className="form-grid" style={{ alignItems: 'start' }}>
           <div>
@@ -200,7 +200,7 @@ export default function Settings() {
             <label className="switch">
               <input type="checkbox" checked={config.SAFE_TEST_MODE} onChange={e => set('SAFE_TEST_MODE', e.target.checked)} />
               <span className="track" />
-              <span style={{ fontWeight: 600, color: config.SAFE_TEST_MODE ? '#fcd34d' : '#5ed48c' }}>
+              <span style={{ fontWeight: 600, color: config.SAFE_TEST_MODE ? '#925006' : '#096a49' }}>
                 {config.SAFE_TEST_MODE ? 'On — messages go to the test number' : 'Off — messages go to customers'}
               </span>
             </label>
@@ -213,7 +213,7 @@ export default function Settings() {
       </section>
 
       <section className="glass-card settings-section">
-        <h3><UserRound size={18} color="#a5b0ff" /> Your details</h3>
+        <h3><UserRound size={18} color="#005e56" /> Your details</h3>
         <p className="sub">Shown as your signature at the end of every message.</p>
         <div className="form-grid">
           {([
@@ -234,7 +234,7 @@ export default function Settings() {
       </section>
 
       <section className="glass-card settings-section">
-        <h3><MessageSquareText size={18} color="#5ed48c" /> Messages</h3>
+        <h3><MessageSquareText size={18} color="#096a49" /> Messages</h3>
         <p className="sub">
           Click a field to put it where your cursor is — it's filled in for each customer. <b>*text*</b> shows in bold on WhatsApp.
         </p>
@@ -246,7 +246,7 @@ export default function Settings() {
       </section>
 
       <section className="glass-card settings-section">
-        <h3><PhoneCall size={18} color="#a5b0ff" /> Voice calling</h3>
+        <h3><PhoneCall size={18} color="#005e56" /> Voice calling</h3>
         <p className="sub">
           The AI assistant calls customers about their renewal from the batches you and Dad approve (see the Calls tab).
           While <b>call test mode</b> is on, <b>every</b> call — customers and Dad's evening summary — goes to your test number.
@@ -307,7 +307,7 @@ export default function Settings() {
             <label className="switch">
               <input type="checkbox" checked={config.CALL_TEST_MODE} onChange={e => set('CALL_TEST_MODE', e.target.checked)} />
               <span className="track" />
-              <span style={{ fontWeight: 600, color: config.CALL_TEST_MODE ? '#fcd34d' : '#5ed48c' }}>
+              <span style={{ fontWeight: 600, color: config.CALL_TEST_MODE ? '#925006' : '#096a49' }}>
                 {config.CALL_TEST_MODE ? 'On — test number only' : 'Off — real customers'}
               </span>
             </label>
@@ -363,9 +363,9 @@ export default function Settings() {
       <div className="save-bar">
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.9rem' }}>
           {status.type === 'success' && <><CheckCircle2 size={18} color="var(--success)" /> <span style={{ color: 'var(--success)' }}>{status.msg}</span></>}
-          {status.type === 'error' && <><AlertCircle size={18} color="var(--danger)" /> <span style={{ color: '#ff8a8d' }}>{status.msg}</span></>}
-          {!status.type && (dirty ? <span style={{ color: '#fcd34d' }}>● You have unsaved changes</span>
-                                  : <span style={{ color: '#8b929c' }}>{status.msg || 'All changes saved'}</span>)}
+          {status.type === 'error' && <><AlertCircle size={18} color="var(--danger)" /> <span style={{ color: '#ad3340' }}>{status.msg}</span></>}
+          {!status.type && (dirty ? <span style={{ color: '#925006' }}>● You have unsaved changes</span>
+                                  : <span style={{ color: '#54697b' }}>{status.msg || 'All changes saved'}</span>)}
         </div>
         <button className="premium-btn" onClick={handleSave} disabled={!loaded}
           style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0.7rem 1.6rem', fontWeight: 600 }}>
@@ -373,7 +373,7 @@ export default function Settings() {
         </button>
       </div>
       <section className="glass-card settings-section">
-        <h3><Cake size={18} color="#f6c445" /> Birthday wishes</h3>
+        <h3><Cake size={18} color="#925006" /> Birthday wishes</h3>
         <p className="sub">
           The Dashboard lists customers and family members with a birthday today, each with a greeting card and a short
           wish. Turn this on for <b>one computer only</b> (usually dad's laptop) — each computer keeps its own list of who
@@ -390,7 +390,7 @@ export default function Settings() {
           <button className="outline-btn btn-sm" onClick={sendSample} disabled={sampleBusy}>
             Send a sample card to my test number
           </button>
-          <span className="desc" style={{ fontSize: '0.85rem', color: sampleMsg.startsWith('✓') ? '#86efac' : undefined }}>
+          <span className="desc" style={{ fontSize: '0.85rem', color: sampleMsg.startsWith('✓') ? '#096a49' : undefined }}>
             {sampleMsg || 'Each sample uses the next card design — see them all on your phone. Never goes to a customer.'}
           </span>
         </div>

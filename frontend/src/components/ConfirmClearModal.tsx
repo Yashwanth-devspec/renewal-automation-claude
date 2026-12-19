@@ -41,27 +41,27 @@ export default function ConfirmClearModal({ total, unsent, lastRun, nextRun, onC
       padding: '1.5rem',
     }}>
       <div style={{
-        background: '#1e1f22', border: '1px solid #3f4147', borderRadius: '12px',
+        background: '#ffffff', border: '1px solid #dfe6ec', borderRadius: '12px',
         width: '100%', maxWidth: '620px', overflow: 'hidden',
       }}>
         <div style={{
-          padding: '1.25rem 1.5rem', borderBottom: '1px solid #3f4147', background: '#2b2d31',
+          padding: '1.25rem 1.5rem', borderBottom: '1px solid #dfe6ec', background: '#f4f7fa',
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
         }}>
-          <h2 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#f2f3f5', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
-            <AlertTriangle size={18} color="#f59e0b" /> Download the CSV first?
+          <h2 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#152d3b', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
+            <AlertTriangle size={18} color="#995505" /> Download the CSV first?
           </h2>
           <button onClick={onCancel} disabled={downloading}
-            style={{ background: 'none', border: 'none', color: '#b5bac1', cursor: 'pointer', padding: '4px' }}>
+            style={{ background: 'none', border: 'none', color: '#54697b', cursor: 'pointer', padding: '4px' }}>
             <X size={20} />
           </button>
         </div>
 
-        <div style={{ padding: '1.5rem', color: '#b5bac1', fontSize: '0.95rem', lineHeight: 1.6 }}>
-          The renewals CSV still has <strong style={{ color: '#f2f3f5' }}>{total} customer{total !== 1 && 's'}</strong> from
+        <div style={{ padding: '1.5rem', color: '#54697b', fontSize: '0.95rem', lineHeight: 1.6 }}>
+          The renewals CSV still has <strong style={{ color: '#152d3b' }}>{total} customer{total !== 1 && 's'}</strong> from
           your {lastLabel} run{unsent > 0 && (
-            <> — <strong style={{ color: '#f59e0b' }}>{unsent} not sent yet</strong></>
-          )}. Starting <strong style={{ color: '#f2f3f5' }}>{nextRun}</strong> will clear them.
+            <> — <strong style={{ color: '#995505' }}>{unsent} not sent yet</strong></>
+          )}. Starting <strong style={{ color: '#152d3b' }}>{nextRun}</strong> will clear them.
           {error && (
             <div style={{ color: '#da373c', marginTop: '1rem', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.9rem' }}>
               <AlertTriangle size={15} /> {error}
@@ -70,7 +70,7 @@ export default function ConfirmClearModal({ total, unsent, lastRun, nextRun, onC
         </div>
 
         <div style={{
-          padding: '1rem 1.5rem', borderTop: '1px solid #3f4147', background: '#2b2d31',
+          padding: '1rem 1.5rem', borderTop: '1px solid #dfe6ec', background: '#f4f7fa',
           display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', flexWrap: 'wrap',
         }}>
           <button className="outline-btn" onClick={onCancel} disabled={downloading}>Cancel</button>

@@ -210,13 +210,13 @@ export default function CallsPage() {
         <div className="banner banner-warn"><FlaskConical size={16} /> Call test mode is on — every call, customers and Dad, goes to your test number.</div>
       )}
       <div className="kpis">
-        {([['plan', 'To call', cands.length, PhoneCall, '#a5b0ff'], ['payments', 'Payments due', payments.length, Wallet, '#f6c445'],
-          ['callback', 'Call back for Dad', ov?.call_back.length ?? 0, PhoneIncoming, '#ff8a8d'],
-          ['todos', 'To-dos', ov?.todos.length ?? 0, ListChecks, '#5ed48c']] as const).map(([id, label, n, Icon, color]) => (
-          <div key={id} className="glass-card kpi" onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' })}>
+        {([['plan', 'To call', cands.length, PhoneCall, '#005e56'], ['payments', 'Payments due', payments.length, Wallet, '#925006'],
+          ['callback', 'Call back for Dad', ov?.call_back.length ?? 0, PhoneIncoming, '#ad3340'],
+          ['todos', 'To-dos', ov?.todos.length ?? 0, ListChecks, '#096a49']] as const).map(([id, label, n, Icon, color]) => (
+          <button key={id} className="glass-card kpi" onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' })}>
             <span className="label"><Icon size={14} color={color} /> {label}</span>
             <span className="value" style={{ color: n ? undefined : 'var(--text-muted)' }}>{n}</span>
-          </div>
+          </button>
         ))}
       </div>
       <div className="glass-card strip">
@@ -235,7 +235,7 @@ export default function CallsPage() {
       )}
 
       {/* 2. Plan calls */}
-      <Section id="plan" icon={<PhoneCall size={18} color="#a5b0ff" />} title={`Plan calls (${cands.length})`}
+      <Section id="plan" icon={<PhoneCall size={18} color="#005e56" />} title={`Plan calls (${cands.length})`}
         sub="Customers due in the next 10 days who can be called. Untick anyone you don't want called, then send the list to Dad.">
         {cands.length ? (
           <table>
@@ -313,7 +313,7 @@ export default function CallsPage() {
       </Section>
 
       {/* 3. Current batch */}
-      <Section icon={<ListChecks size={18} color="#5ed48c" />} title="Current batch"
+      <Section icon={<ListChecks size={18} color="#096a49" />} title="Current batch"
         right={bState && <span className={`badge ${bState[1]}`}>{bState[0]}</span>}>
         {b ? (
           <>
@@ -354,7 +354,7 @@ export default function CallsPage() {
       </Section>
 
       {/* 4. Payments due */}
-      <Section id="payments" icon={<Wallet size={18} color="#f6c445" />} title={`Payments due (${payments.length})`}
+      <Section id="payments" icon={<Wallet size={18} color="#925006" />} title={`Payments due (${payments.length})`}
         sub="What customers promised on calls (or Dad told us). Overdue first.">
         {payments.length ? (
           <table>
@@ -364,7 +364,7 @@ export default function CallsPage() {
                 <tr key={p.policy_no}>
                   <td><b>{p.name}</b></td>
                   <td>{rupees(p.premium)}</td>
-                  <td className="nowrap" style={{ color: p.overdue ? '#ff8a8d' : p.promised_date === today ? '#fcd34d' : undefined }}>
+                  <td className="nowrap" style={{ color: p.overdue ? '#ad3340' : p.promised_date === today ? '#925006' : undefined }}>
                     {p.promised_date ? day(p.promised_date) : 'No date'}{p.overdue && ' (overdue)'}
                     {p.after_expiry ? <span className="badge badge-red" style={{ marginLeft: 6 }}>after expiry</span> : null}
                   </td>
@@ -379,7 +379,7 @@ export default function CallsPage() {
       </Section>
 
       {/* 5. Call back (for Dad) */}
-      <Section id="callback" icon={<PhoneIncoming size={18} color="#ff8a8d" />} title={`Call back — for Dad (${ov?.call_back.length ?? 0})`}
+      <Section id="callback" icon={<PhoneIncoming size={18} color="#ad3340" />} title={`Call back — for Dad (${ov?.call_back.length ?? 0})`}
         sub="Questions and requests only Dad can answer. Tick Done once he has called.">
         {ov?.call_back.length ? (
           <table><tbody>
@@ -395,7 +395,7 @@ export default function CallsPage() {
       </Section>
 
       {/* 6. To-dos and upcoming tries */}
-      <Section id="todos" icon={<ListChecks size={18} color="#5ed48c" />} title={`To-dos (${ov?.todos.length ?? 0})`}>
+      <Section id="todos" icon={<ListChecks size={18} color="#096a49" />} title={`To-dos (${ov?.todos.length ?? 0})`}>
         {ov?.todos.length ? (
           <table><tbody>
             {ov.todos.map(t => (
@@ -410,7 +410,7 @@ export default function CallsPage() {
         ) : <Empty text="Nothing to do." />}
       </Section>
 
-      <Section icon={<Clock size={18} color="#a5b0ff" />} title={`Upcoming tries (${upcoming.length})`}
+      <Section icon={<Clock size={18} color="#005e56" />} title={`Upcoming tries (${upcoming.length})`}
         sub="Automatic retries for customers who didn't pick up. Cancel to stop calling someone this cycle.">
         {upcoming.length ? (
           <table>
@@ -431,7 +431,7 @@ export default function CallsPage() {
       </Section>
 
       {/* 7. Recent calls */}
-      <Section icon={<History size={18} color="#b5bac1" />} title="Recent calls">
+      <Section icon={<History size={18} color="#54697b" />} title="Recent calls">
         {ov?.recent_calls.length ? (
           <table>
             <thead><tr><th /><th>Who</th><th>When</th><th>Language</th><th>Outcome</th><th>Summary</th></tr></thead>

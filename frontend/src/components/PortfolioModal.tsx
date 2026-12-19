@@ -58,7 +58,7 @@ export default function PortfolioModal({ selectedCount, onConfirm, onClose, mode
               width: '40px', height: '40px', borderRadius: '10px',
               background: 'rgba(99,102,241,0.15)', border: '1px solid rgba(99,102,241,0.3)',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              color: '#818cf8',
+              color: '#007b70',
             }}>
               <FileText size={20} />
             </div>
@@ -100,8 +100,8 @@ export default function PortfolioModal({ selectedCount, onConfirm, onClose, mode
                 padding: '0.6rem 0.85rem',
                 borderRadius: '10px',
                 cursor: 'pointer',
-                border: format === key ? '1.5px solid #6366f1' : '1px solid var(--card-border)',
-                background: format === key ? 'rgba(99,102,241,0.14)' : 'rgba(255,255,255,0.03)',
+                border: format === key ? '1.5px solid #007b70' : '1px solid var(--card-border)',
+                background: format === key ? 'rgba(99,102,241,0.14)' : 'rgba(23, 57, 79, 0.03)',
                 color: 'var(--text-primary)',
               }}
             >
@@ -128,13 +128,13 @@ export default function PortfolioModal({ selectedCount, onConfirm, onClose, mode
               padding: '0.65rem 0.9rem',
               borderRadius: '8px',
               border: '1px solid var(--card-border)',
-              background: 'rgba(255,255,255,0.05)',
+              background: 'rgba(23, 57, 79, 0.05)',
               color: 'var(--text-primary)',
               fontSize: '0.9rem',
               outline: 'none',
               boxSizing: 'border-box',
             }}
-            onFocus={(e) => { e.target.style.borderColor = '#6366f1' }}
+            onFocus={(e) => { e.target.style.borderColor = '#007b70' }}
             onBlur={(e) => { e.target.style.borderColor = 'var(--card-border)' }}
           />
           <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.4rem' }}>
@@ -144,7 +144,7 @@ export default function PortfolioModal({ selectedCount, onConfirm, onClose, mode
 
         {/* Error */}
         {error && (
-          <div style={{ padding: '0.5rem 0.75rem', borderRadius: '8px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#f87171', fontSize: '0.8rem', marginBottom: '1rem' }}>
+          <div style={{ padding: '0.5rem 0.75rem', borderRadius: '8px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#ad3340', fontSize: '0.8rem', marginBottom: '1rem' }}>
             {error}
           </div>
         )}

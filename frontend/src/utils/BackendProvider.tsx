@@ -41,11 +41,11 @@ export function BackendProvider({ children }: { children: ReactNode }) {
 
   if (standby) {
     return (
-      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--bg, #111214)',
-                    color: 'var(--text, #f2f3f5)', padding: 16, textAlign: 'center' }}>
+      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--bg-color)',
+                    color: 'var(--text-main)', padding: 16, textAlign: 'center' }}>
         <div style={{ display: 'grid', gap: 12, maxWidth: 420 }}>
           <div style={{ fontSize: '1.3rem', fontWeight: 600 }}>Star Renewals is open in another tab</div>
-          <div style={{ color: 'var(--text-muted, #b5bac1)' }}>
+          <div style={{ color: 'var(--text-muted, #54697b)' }}>
             Only one tab stays connected. Close this one, or use the dashboard here instead.
           </div>
           <div><button className="premium-btn" onClick={() => window.location.reload()}>Use here</button></div>
@@ -60,4 +60,3 @@ export function BackendProvider({ children }: { children: ReactNode }) {
     </BackendContext.Provider>
   )
 }
-

@@ -107,11 +107,11 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
 
   return (
     <motion.div className="stack" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
-      {error && <div className="banner banner-err"><AlertTriangle size={18} color="#ff8a8d" /><div className="grow"><div className="title">{error}</div></div></div>}
+      {error && <div className="banner banner-err"><AlertTriangle size={18} color="#ad3340" /><div className="grow"><div className="title">{error}</div></div></div>}
       {note && <div className="banner banner-ok"><div className="grow"><div className="title">{note}</div></div></div>}
       {broken.length > 0 && (
         <div className="banner banner-err">
-          <AlertTriangle size={20} color="#ff8a8d" />
+          <AlertTriangle size={20} color="#ad3340" />
           <div className="grow">
             <div className="title">The daily check found a problem for {broken.map(a => a.name).join(', ')} — a website may have changed</div>
             <div className="detail">Download the snapshot from their card below — it shows exactly what the page looked like. Runs may fail until it's fixed.</div>
@@ -147,7 +147,7 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
                     <div style={{ fontSize: '0.82rem' }}>
                       <span className={`badge ${hc}`}>{ht}</span>
                       {parts.map(([n, r]) => (
-                        <div key={n} style={{ color: r!.status === 'broken' ? '#ff8a8d' : '#fcd34d', marginTop: 4 }}>
+                        <div key={n} style={{ color: r!.status === 'broken' ? '#ad3340' : '#925006', marginTop: 4 }}>
                           {n === 'portal' ? 'Portal' : 'WhatsApp'}: {r!.message}
                         </div>
                       ))}
@@ -170,7 +170,7 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
                     )}
                     <button className="outline-btn btn-sm" onClick={() => { setResetFor(a.id); setNewPassword('') }}><KeyRound size={15} /> Password</button>
                     <button className="outline-btn btn-sm" onClick={() => remove(a)} disabled={a.running}
-                      style={{ color: '#ff8a8d' }}><Trash2 size={15} /> Remove</button>
+                      style={{ color: '#ad3340' }}><Trash2 size={15} /> Remove</button>
                   </div>
                 )}
               </div>
@@ -195,7 +195,7 @@ export default function AdminPage({ onOpen, onChanged }: Props) {
           <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
             <button className="premium-btn" onClick={create} disabled={!form.id || !form.name || !form.password || (!!form.phone && form.phone.length !== 10)}
               style={{ display: 'flex', alignItems: 'center', gap: 8 }}><UserPlus size={17} /> Add advisor</button>
-            <span style={{ color: '#8b929c', fontSize: '0.82rem' }}>
+            <span style={{ color: '#54697b', fontSize: '0.82rem' }}>
               New advisors start in test mode. They then link their own WhatsApp and log in to their own Star Health portal from Connections.
             </span>
           </div>

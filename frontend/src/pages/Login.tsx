@@ -51,13 +51,13 @@ export default function Login({ onLogin }: LoginProps) {
             <Star color="#f59e0b" size={36} fill="#f59e0b" />
           </div>
           <div style={{ textAlign: 'center' }}>
-            <h1 style={{ fontSize: '1.5rem', fontWeight: 700, color: '#f2f3f5' }}>Star Health</h1>
-            <p style={{ color: '#b5bac1', fontSize: '0.9rem', marginTop: 4 }}>Renewal Automation</p>
+            <h1 style={{ fontSize: '1.5rem', fontWeight: 700, color: '#152d3b' }}>Star Health</h1>
+            <p style={{ color: '#54697b', fontSize: '0.9rem', marginTop: 4 }}>Renewal Automation</p>
           </div>
         </div>
 
         <div className="glass-card" style={{ padding: '2rem', borderRadius: 12 }}>
-          <h2 style={{ fontSize: '1.15rem', fontWeight: 600, color: '#f2f3f5', marginBottom: '0.35rem' }}>Sign in</h2>
+          <h2 style={{ fontSize: '1.15rem', fontWeight: 600, color: '#152d3b', marginBottom: '0.35rem' }}>Sign in</h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1.5rem' }}>
             Use the login ID and password you were given.
           </p>
@@ -76,15 +76,15 @@ export default function Login({ onLogin }: LoginProps) {
                 style={{ paddingRight: '2.75rem' }} />
               <button type="button" onClick={() => setShowPw(v => !v)} aria-label={showPw ? 'Hide password' : 'Show password'}
                 style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', background: 'none',
-                         border: 'none', color: '#b5bac1', cursor: 'pointer', padding: 6, display: 'flex' }}>
+                         border: 'none', color: '#54697b', cursor: 'pointer', padding: 6, display: 'flex' }}>
                 {showPw ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
             </div>
 
             {error && (
               <div className="banner banner-err" style={{ padding: '0.7rem 0.9rem', marginBottom: '1.25rem', gap: 8 }}>
-                <AlertCircle size={16} color="#ff8a8d" style={{ flexShrink: 0 }} />
-                <span style={{ fontSize: '0.875rem', color: '#ff8a8d' }}>{error}</span>
+                <AlertCircle size={16} color="#ad3340" style={{ flexShrink: 0 }} />
+                <span style={{ fontSize: '0.875rem', color: '#ad3340' }}>{error}</span>
               </div>
             )}
 

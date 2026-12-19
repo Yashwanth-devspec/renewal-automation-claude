@@ -80,7 +80,7 @@ export default function BirthdaysCard() {
   return (
     <section className="glass-card" style={{ padding: '1rem 1.25rem', marginBottom: '1rem' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
-        <Cake size={20} color="#f6c445" />
+        <Cake size={20} color="#925006" />
         <b style={{ fontSize: '1.05rem' }}>Birthdays today{today ? ` (${today})` : ''}</b>
         {groups.length > today && <span className="badge badge-grey">{groups.length - today} belated</span>}
         <span style={{ flex: 1 }} />
@@ -95,11 +95,11 @@ export default function BirthdaysCard() {
           turn on <b>Settings → Birthday wishes</b>.
         </div>
       )}
-      {error && <div style={{ color: '#ff8a8d', fontSize: '0.88rem', marginBottom: 8 }}>{error}</div>}
+      {error && <div style={{ color: '#ad3340', fontSize: '0.88rem', marginBottom: 8 }}>{error}</div>}
       <div style={{ display: 'grid', gap: 6 }}>
         {groups.map(g => (
           <div key={g.key} style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '6px 0',
-                                    borderTop: '1px solid rgba(255,255,255,0.06)', opacity: g.wished ? 0.6 : 1 }}>
+                                    borderTop: '1px solid rgba(23, 57, 79, 0.06)', opacity: g.wished ? 0.6 : 1 }}>
             {g.wished
               ? <span className="badge badge-green">✓ wished</span>
               : <input type="checkbox" checked={picked.has(g.key)} onChange={() => toggle(g.key)} disabled={!enabled}
