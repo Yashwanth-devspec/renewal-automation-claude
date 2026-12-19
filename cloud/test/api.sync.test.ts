@@ -4,11 +4,11 @@ import { call, fakeMobile, reset, testEnv } from './helpers';
 
 const DB = () => testEnv.DB;
 const pol = (o: Record<string, unknown> = {}) => ({
-  policy_no: 'P/1', mobile: '9876543210', name: 'RAMESH KUMAR', product: 'Family Health Optima',
+  portal_run_at: '2026-12-19T03:00:00Z', checked_at: '2026-12-19T03:00:00Z', policy_no: 'P/1', mobile: '9876543210', name: 'RAMESH KUMAR', product: 'Family Health Optima',
   premium: '25000', sum_insured: '500000', to_date: '2026-12-29', renewed: false, ...o,
 });
 const sync = (policies: unknown[], synced_at = '2026-12-19T03:00:00.000Z') =>
-  call('/api/sync', { method: 'POST', body: JSON.stringify({ synced_at, policies }) });
+  call('/api/sync', { method: 'POST', body: JSON.stringify({ synced_at, portal_run_at: synced_at, policies }) });
 
 beforeEach(reset);
 
@@ -67,21 +67,21 @@ describe('POST /api/sync', () => {
     expect(Object.keys(p ?? {})).not.toContain('dob');
   });
 
-  it('data age is when the portal last showed each policy, capped at the push time (C1)', async () => {
-    await sync([pol({ checked_at: '2026-12-10T04:00:00Z' }), pol({ policy_no: 'P/2', checked_at: '2027-01-01T00:00:00Z' }),
-      pol({ policy_no: 'P/3' })], '2026-12-19T03:00:00.000Z');
+  it('future and missing sightings cannot borrow the push time (C1)', async () => {
+    await sync([pol({ portal_run_at: '2026-12-10T03:00:00Z', checked_at: '2026-12-10T04:00:00Z' }), pol({ policy_no: 'P/2', checked_at: '2027-01-01T00:00:00Z' }),
+      pol({ policy_no: 'P/3', checked_at: null })], '2026-12-19T03:00:00.000Z');
     const rows = await DB().prepare('SELECT policy_no, synced_at FROM policies ORDER BY policy_no').all();
     expect(rows.results).toEqual([
       { policy_no: 'P/1', synced_at: '2026-12-10T04:00:00.000Z' },
-      { policy_no: 'P/2', synced_at: '2026-12-19T03:00:00.000Z' },
-      { policy_no: 'P/3', synced_at: '2026-12-19T03:00:00.000Z' },
+      { policy_no: 'P/2', synced_at: '1970-01-01T00:00:00.000Z' },
+      { policy_no: 'P/3', synced_at: '1970-01-01T00:00:00.000Z' },
     ]);
   });
 
   it('a push of old portal data is refused as a batch (stale_data), however recently it was pushed (C1)', async () => {
     const old = new Date(Date.now() - 5 * 86400e3).toISOString();
     const due = new Date(Date.now() + 5 * 86400e3).toISOString().slice(0, 10);
-    await sync([pol({ to_date: due, checked_at: old })], new Date().toISOString());
+    await sync([pol({ to_date: due, checked_at: old, portal_run_at: old })], old);
     await DB().prepare("UPDATE contacts SET call_consent = 'yes'").run();
     const r = await call('/api/batches', { method: 'POST', body: JSON.stringify({ policy_nos: ['P/1'] }) });
     expect(r.status).toBe(409);

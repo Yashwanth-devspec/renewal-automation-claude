@@ -120,7 +120,7 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
                 : 'Watching live — the automation is using this screen, so clicking and typing are turned off. Closing this window does not stop the run.'}
             </div>
           </div>
-          <button onClick={close} style={{ background: 'none', border: 'none', color: '#54697b', cursor: 'pointer' }}><X size={22} /></button>
+          <button aria-label="Close remote screen" onClick={close} style={{ background: 'none', border: 'none', color: '#54697b', cursor: 'pointer' }}><X size={22} /></button>
         </div>
 
         {done && (

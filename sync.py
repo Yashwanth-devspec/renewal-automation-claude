@@ -209,6 +209,7 @@ def _decrypt(path: str, key: bytes) -> dict:
 def snapshot(db_path: str, history_path: str) -> dict:
     conn = book.connect(db_path)
     try:
+        checks = [dict(r) for r in conn.execute("SELECT * FROM portal_checks ORDER BY policy_no, to_date")]
         policies = [dict(r) for r in conn.execute("SELECT * FROM policies")]
         members = [dict(r) for r in conn.execute("SELECT * FROM members")]
         endorsements = [dict(r) for r in conn.execute("SELECT * FROM endorsements")]
@@ -217,7 +218,7 @@ def snapshot(db_path: str, history_path: str) -> dict:
         conn.close()
     for p in policies:
         p.pop("pdf_path", None)                           # a path on this computer only
-    return {"format": FORMAT, "policies": policies, "members": members, "endorsements": endorsements,
+    return {"format": FORMAT, "portal_checks": checks, "policies": policies, "members": members, "endorsements": endorsements,
             "wishes": wishes, "sent": read_history(history_path)}
 
 
@@ -264,6 +265,8 @@ def merge(db_path: str, history_path: str, data: dict) -> dict:
     try:
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(policies)")]
         with conn:
+            for check in data.get("portal_checks", []):
+                book.record_portal_check(conn, **check)
             for r in data.get("policies", []):
                 pno = r.get("policy_no")
                 if not pno:

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { CheckSquare, Square, Send, X, Users, AlertTriangle } from 'lucide-react'
+import { useBackend } from '../utils/backendState'
 import { apiFetch } from '../utils/api'
 import { describeScrapedAt } from '../utils/format'
 
@@ -29,6 +30,8 @@ interface ReviewModalProps {
  * says whether this is a renewal-notice or reminder run.
  */
 export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }: ReviewModalProps) {
+  const { status, connected } = useBackend()
+  const [revision, setRevision] = useState('')
   const [customers, setCustomers] = useState<Customer[]>([])
   const [mode, setMode] = useState<Mode>('notice')
   const [scrapedAt, setScrapedAt] = useState('')
@@ -39,9 +42,14 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
 
   useEffect(() => {
     apiFetch('/api/renewals/pending')
-      .then(r => r.json())
+      .then(r => {
+        if (!r.ok) throw new Error()
+        return r.json()
+      })
       .then(d => {
         const list: Customer[] = d.customers || []
+        setRevision(d.revision || '')
+        if (!d.revision) setError('Restart the updated backend and reopen review before sending.')
         setCustomers(list)
         setMode(d.mode === 'reminder' ? 'reminder' : 'notice')
         setScrapedAt(d.scraped_at || '')
@@ -56,6 +64,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
   }, [])
 
   const toggleRow = (policyNo: string) => {
+    if (confirming) return
     setExcluded(prev => {
       const next = new Set(prev)
       if (next.has(policyNo)) next.delete(policyNo)
@@ -67,30 +76,32 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
   const selectAll = () => setExcluded(new Set())
   const deselectAll = () => setExcluded(new Set(customers.map(c => c.policy_no)))
 
-  const selectedCount = customers.length - excluded.size
+  const selectedCount = customers.filter(c => !excluded.has(c.policy_no)).length
+  const blocked = confirming || !revision || !connected || status?.running || status?.checking || !selectedCount
 
   const handleConfirm = async () => {
+    if (blocked) return
     setConfirming(true)
     setError('')
     try {
       // Step 1: Update send_whatsapp flags in CSV
       const confirmRes = await apiFetch('/api/renewals/confirm-send', {
         method: 'PATCH',
-        body: JSON.stringify({ excluded: Array.from(excluded) })
+        body: JSON.stringify({ revision, excluded: Array.from(excluded) })
       })
       const confirmData = await confirmRes.json()
       // Never start sending if the ticks couldn't be saved — unticked customers would get messages
-      if (!confirmRes.ok || confirmData.error) {
+      if (!confirmRes.ok || confirmData.error || !confirmData.revision || confirmData.confirmed !== selectedCount) {
         throw new Error(confirmData.error || 'Could not save your selection — nothing was sent.')
       }
 
       // Step 2: Start Phase 2 — use the actual mode, not hardcoded 'notice'
       const phase2Res = await apiFetch('/api/run-phase2', {
         method: 'POST',
-        body: JSON.stringify({ mode: mode, from_date: fromDate, to_date: toDate })
+        body: JSON.stringify({ revision: confirmData.revision, mode, from_date: fromDate, to_date: toDate })
       })
       const phase2Data = await phase2Res.json()
-      if (!phase2Res.ok || phase2Data.status === 'error') throw new Error(phase2Data.message || 'Could not start sending.')
+      if (!phase2Res.ok || phase2Data.status !== 'started') throw new Error(phase2Data.message || 'Could not start sending.')
 
       onSendStarted()
     } catch (e: any) {
@@ -100,7 +111,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
   }
 
   return (
-    <div style={{
+    <div className="review-overlay" role="dialog" aria-label="Review recipients" style={{
       position: 'fixed', inset: 0, zIndex: 1000,
       background: 'rgba(0,0,0,0.75)',
       display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -139,7 +150,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
             })()}
           </div>
           <button
-            onClick={onClose} aria-label="Close review"
+            onClick={onClose} disabled={confirming} aria-label="Close review"
             style={{ background: 'none', border: 'none', color: '#54697b', cursor: 'pointer', padding: '4px' }}
           >
             <X size={22} />
@@ -165,10 +176,10 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
             )}
           </div>
           <div style={{ display: 'flex', gap: '0.75rem' }}>
-            <button className="outline-btn" style={{ fontSize: '0.82rem', padding: '0.35rem 0.9rem' }} onClick={selectAll}>
+            <button className="outline-btn" style={{ fontSize: '0.82rem', padding: '0.35rem 0.9rem' }} disabled={confirming} onClick={selectAll}>
               <CheckSquare size={14} /> Select All
             </button>
-            <button className="outline-btn" style={{ fontSize: '0.82rem', padding: '0.35rem 0.9rem' }} onClick={deselectAll}>
+            <button className="outline-btn" style={{ fontSize: '0.82rem', padding: '0.35rem 0.9rem' }} disabled={confirming} onClick={deselectAll}>
               <Square size={14} /> Deselect All
             </button>
           </div>
@@ -209,9 +220,8 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
                       }}
                     >
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc' }}>
-                        {isExcluded
-                          ? <Square size={18} color="#6b7280" />
-                          : <CheckSquare size={18} color="#14774f" />}
+                        <input type="checkbox" aria-label={`Include ${c.name}`} checked={!isExcluded}
+                          disabled={confirming} onClick={e => e.stopPropagation()} onChange={() => toggleRow(c.policy_no)} />
                       </td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#152d3b', fontWeight: 500 }}>{c.name}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b', fontFamily: 'monospace', fontSize: '0.85rem' }}>{c.policy_no}</td>
@@ -244,6 +254,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
           background: '#f4f7fa',
         }}>
           <div>
+            {!connected && <div role="alert">Reconnect before sending.</div>}
             {error && (
               <div style={{ color: '#da373c', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <AlertTriangle size={16} /> {error}
@@ -257,7 +268,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
             <button
               className="premium-btn success"
               onClick={handleConfirm}
-              disabled={confirming || selectedCount === 0}
+              disabled={blocked}
               style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: '240px', justifyContent: 'center' }}
             >
               {confirming ? (

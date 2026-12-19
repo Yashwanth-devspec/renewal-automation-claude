@@ -9,7 +9,7 @@ const pol = (n: number, name: string, o: Record<string, unknown> = {}) => ({
   sum_insured: '500000', to_date: addDays(today(), 5), renewed: false, ...o,
 });
 async function seed(policies = [pol(1, 'RAMESH K'), pol(2, 'LAKSHMI P')], syncedAt = new Date().toISOString()) {
-  await call('/api/sync', { method: 'POST', body: JSON.stringify({ synced_at: syncedAt, policies }) });
+  await call('/api/sync', { method: 'POST', body: JSON.stringify({ synced_at: syncedAt, portal_run_at: syncedAt, policies: policies.map(p => ({ ...p, checked_at: syncedAt, portal_run_at: syncedAt })) }) });
   await DB().prepare("UPDATE contacts SET call_consent = 'yes'").run();
 }
 const create = (policy_nos: string[], skip_dad = false) =>

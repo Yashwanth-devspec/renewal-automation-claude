@@ -1,8 +1,9 @@
+import { useLiveRead } from '../utils/useLiveRead'
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { FileDown, FileSpreadsheet, Search, Printer, Users, X, Calendar, Eye, Check, XCircle } from 'lucide-react'
 import {
-  apiFetch, downloadCsv, downloadPdfs, downloadPrintBundle,
+  downloadCsv, downloadPdfs, downloadPrintBundle,
   generatePortfolio, openRenewalPdf, setPolicyManualStatus, setPolicyAddonToggle,
   type PortfolioFormat, type ManualStatus,
 } from '../utils/api'
@@ -48,14 +49,11 @@ interface MonthlyRegisterProps {
 }
 
 export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: MonthlyRegisterProps) {
-  const status = useBackend().status
-  const lastEventId = status?.last_event?.id
-
+  const { refresh } = useBackend()
   const [months, setMonths] = useState<MonthSummary[]>([])
   const [selectedMonth, setSelectedMonth] = useState(requestedMonth)
   const [monthLabel, setMonthLabel] = useState('')
   const [rows, setRows] = useState<Row[]>([])
-  const [loading, setLoading] = useState(false)
   const [savingPno, setSavingPno] = useState('')
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
@@ -70,20 +68,17 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
     }
   }, [navSeq, requestedMonth])
 
-  useEffect(() => {
-    setLoading(true)
-    const qs = selectedMonth ? `?month=${encodeURIComponent(selectedMonth)}` : ''
-    apiFetch(`/api/renewals/monthly${qs}`)
-      .then(r => r.json())
-      .then(d => {
-        setMonths(d.months || [])
-        setRows(d.rows || [])
-        setMonthLabel(d.label || '')
-        if (!selectedMonth && d.month) setSelectedMonth(d.month)
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false))
-  }, [selectedMonth, lastEventId])
+  const qs = selectedMonth ? `?month=${encodeURIComponent(selectedMonth)}` : ''
+  const { loading, failed } = useLiveRead(savingPno ? '' : `/api/renewals/monthly${qs}`,
+    (d: { months: MonthSummary[], month: string, label: string, rows: Row[] }) => {
+      setMonths(d.months || [])
+      setMonthLabel(d.label || '')
+      if (!selectedMonth && d.month) setSelectedMonth(d.month)
+      const next = d.rows || []
+      setRows(next)
+      const ids = new Set(next.map(r => r.policy_no))
+      setSelected(prev => new Set([...prev].filter(id => ids.has(id))))
+    })
 
   const counts = {
     all: rows.length,
@@ -186,7 +181,7 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
             <select
               className="input-field"
               value={selectedMonth}
-              onChange={e => { setSelectedMonth(e.target.value); setSelected(new Set()); setFilter('all') }}
+              onChange={e => { setSelectedMonth(e.target.value); setRows([]); setMonthLabel(''); setSelected(new Set()); setFilter('all') }}
               style={{ minWidth: '230px', padding: '0.45rem 0.8rem', fontSize: '0.92rem', fontWeight: 600 }}
               title="Select any expiry month — stays saved even after Reminder or Grace scrapes"
             >
@@ -219,7 +214,7 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
             {monthLabel || 'Monthly Register'} · {rows.length} {rows.length === 1 ? 'policy' : 'policies'}
           </div>
           <div style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: 3 }}>
-            {loading
+            {loading && !rows.length
               ? 'Loading saved month…'
               : activeMonthMeta
                 ? `${activeMonthMeta.notices_sent} notices sent · ${activeMonthMeta.reminders_sent} reminders sent · stays saved even when you run Reminders or Grace`
@@ -259,6 +254,7 @@ export default function MonthlyRegister({ requestedMonth = '', navSeq = 0 }: Mon
         </div>
       </div>
 
+      {failed && <div className="banner banner-warn" role="alert">List may be out of date. <button className="outline-btn btn-sm" onClick={refresh}>Retry</button></div>}
       {error && (
         <div className="banner banner-warn" style={{ marginBottom: '1rem' }}>
           <div className="grow"><div className="title" style={{ color: '#925006' }}>{error}</div></div>

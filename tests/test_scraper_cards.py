@@ -262,12 +262,14 @@ class CardReading(unittest.TestCase):
         """)
         pre_seen = {f"70000000000000{i:02d}" for i in range(1, 16)}
         df = pd.DataFrame(columns=scraper.COLUMNS)
-        with patch.object(scraper, "SKIP_DOWNLOAD", True), \
+        with patch.dict(os.environ, PORTAL_RUN_AT="2026-12-19T00:00:00.000Z"), patch.object(scraper, "SKIP_DOWNLOAD", True), \
              patch.object(scraper, "SKIP_DOB", True), \
              patch.object(scraper, "_get_mobile_number", return_value="9876543210"), \
              patch.object(scraper, "save_csv"):
             out = scraper._process_all_cards(page, None, df, seen_ids=pre_seen)
         self.assertEqual(len(out), 10)
+        self.assertEqual(set(out["portal_run_at"]), {"2026-12-19T00:00:00.000Z"})
+        self.assertTrue(all(stamp.endswith("Z") for stamp in out["portal_seen_at"]))
         self.assertEqual(out["policy_no"].tolist(), [f"70000000000000{i:02d}" for i in range(16, 26)])
         page.close()
 

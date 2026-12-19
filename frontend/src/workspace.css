@@ -168,3 +168,28 @@ button:disabled { cursor: not-allowed; }
 .spinner.spinner-sm { width: 12px; height: 12px; border-width: 2px; vertical-align: -2px; margin-right: 4px; }
 .calls-page .live-note { font-size: 0.8rem; white-space: nowrap; }
 @media (max-width: 680px) { .calls-page .live-note { white-space: normal; } }
+
+.dashboard-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dashboard-tools .connection-line { flex: 1 1 600px; gap: 10px 14px; }
+.review-overlay input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent-color); }
+.clear-overlay > div { max-height: 92dvh; overflow: auto !important; }
+@media (max-width: 760px), (max-height: 580px) {
+  .review-overlay, .clear-overlay { padding: 8px !important; }
+  .review-overlay > div { overflow: auto !important; max-height: 95dvh !important; }
+  .review-overlay > div > div { padding: 12px !important; flex-wrap: wrap; gap: 10px; }
+  .review-overlay > div > div:first-child { flex-wrap: nowrap; }
+  .review-overlay > div > div:nth-child(3) { flex: none !important; padding: 0 !important; max-height: 40dvh; }
+  .review-overlay > div > div > div { flex-wrap: wrap; gap: 8px !important; }
+  .review-overlay button { min-width: 0 !important; }
+  .review-overlay > div > div:last-child > div:last-child { display: grid !important; width: 100%; }
+  .review-overlay h2 { font-size: 1rem !important; }
+}
+.call-table { max-width: 100%; overflow-x: auto; }
+.calls-page .strip span { flex-wrap: wrap; }
+@media (max-width: 540px) {
+  .settings-section { padding: 16px; }
+  .calls-page .strip { gap: 12px; }
+  .calls-page .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .calls-page .kpi { padding: 12px; }
+  .calls-page .actions button { width: 100%; }
+}

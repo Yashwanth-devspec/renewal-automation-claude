@@ -1,3 +1,4 @@
+import { useLiveRead } from '../utils/useLiveRead'
 import { useState, useEffect, useRef } from 'react'
 import BirthdaysCard from './BirthdaysCard'
 import type { CustomerFilter } from './CustomersPage'
@@ -53,10 +54,23 @@ const markSeen = (k: string) => { try { localStorage.setItem('lastSeenEvent', k)
 export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth }: {
   onOpenSettings: () => void, onOpenCustomers?: (f: CustomerFilter) => void, onOpenMonth?: (month: string) => void
 }) {
-  const { status, logs, clearLogs, connected } = useBackend()
+  const { status, logs, clearLogs, connected, refresh } = useBackend()
+  const [today, setToday] = useState(todayLocal)
   const [months, setMonths] = useState<{ month: string, label: string, total: number, notices_sent: number }[]>([])
   const [fromDate, setFromDate] = useState(todayLocal())
   const [toDate, setToDate] = useState(todayLocal())
+  useEffect(() => {
+    const checkDate = () => {
+      const day = todayLocal()
+      if (today !== day) {
+        if (fromDate === today && toDate === today) { setFromDate(day); setToDate(day) }
+        setToday(day)
+      }
+    }
+    const timer = setInterval(checkDate, 60000)
+    document.addEventListener('visibilitychange', checkDate)
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', checkDate) }
+  }, [today, fromDate, toDate])
   const [starting, setStarting] = useState<Mode | null>(null)  // clicked, waiting for the backend to confirm
   const [confirmRun, setConfirmRun] = useState<Mode | null>(null)
   const [reviewOpen, setReviewOpen] = useState(false)
@@ -65,14 +79,20 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
   const [actionError, setActionError] = useState('')
   const [screenOpen, setScreenOpen] = useState<ScreenName | null>(null)   // remote screen window
   const runDates = useRef({ from: fromDate, to: toDate })
+  const activity = useRef<HTMLDivElement>(null)
+  const showActivity = (next: 'log' | 'results') => {
+    setTab(next)
+    activity.current?.scrollIntoView({ block: 'center' })
+  }
   const consoleRef = useRef<HTMLDivElement>(null)
 
   const running = !!status?.running
   const csv = status?.csv
-  const busy = running || starting !== null || reviewOpen || !!status?.checking
+  const [syncing, setSyncing] = useState(false)
+  const busy = syncing || !connected || !status || running || starting !== null || reviewOpen || !!status?.checking
 
   // The backend confirmed the run → drop the local "starting" state
-  useEffect(() => { if (running) setStarting(null) }, [running])
+  useEffect(() => { if (running || status?.last_event?.at) setStarting(null) }, [running, status?.last_event?.at])
 
   // Tick the elapsed timer while something runs
   useEffect(() => {
@@ -98,13 +118,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight
   }, [logs, tab])
 
-  // Load saved monthly counts for quick navigation from Dashboard
-  useEffect(() => {
-    apiFetch('/api/renewals/months')
-      .then(r => r.json())
-      .then(d => setMonths(d.months || []))
-      .catch(() => {})
-  }, [lastEvent?.id, status?.sync?.last])   // after a run, and after the other computer's changes arrive
+  const monthRead = useLiveRead('/api/renewals/months', (d: { months: typeof months }) => setMonths(d.months || []))
 
   const handleRun = (mode: Mode) => {
     setActionError('')
@@ -119,6 +133,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
 
   const startRun = async (mode: Mode) => {
     setConfirmRun(null)
+    if (busy) { setActionError('Check the connection and current run before starting.'); return }
     setStarting(mode)
     setTab('log')
     runDates.current = { from: fromDate, to: toDate }
@@ -129,7 +144,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
         body: JSON.stringify({ mode, from_date: fromDate, to_date: toDate }),
       })
       const data = await res.json()
-      if (data.status !== 'started') throw new Error(data.message || data.detail || 'Could not start the run.')
+      if (!res.ok || data.status !== 'started') throw new Error(data.message || data.detail || 'Could not start the run.')
     } catch (e: any) {
       setStarting(null)
       setActionError(e.message || 'Could not reach the backend.')
@@ -137,7 +152,21 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
   }
 
   const handleStop = async () => {
-    try { await apiFetch('/api/stop', { method: 'POST' }) } catch { /* the status stream shows the outcome */ }
+    await postAction('/api/stop', 'Could not stop the run.')
+  }
+
+  const postAction = async (path: string, fallback: string) => {
+    setActionError('')
+    try {
+      const res = await apiFetch(path, { method: 'POST' })
+      const d = await res.json()
+      if (!res.ok || d.status === 'error' || d.status?.ok === false || d.error)
+        throw new Error(d.detail || d.status?.error || d.error || d.message || fallback)
+      return true
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : fallback)
+      return false
+    }
   }
 
   const download = () => { downloadCsv().catch(e => setActionError(e.message)) }
@@ -167,29 +196,23 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
   const runUses = (name: ScreenName) => running && ((name === 'portal' && status?.phase === 'scrape') || (name === 'whatsapp' && status?.phase === 'send'))
 
   const [updating, setUpdating] = useState(false)
-  const [syncing, setSyncing] = useState(false)
   const [runMode, setRunMode] = useState<'notice' | 'reminder' | 'grace'>('notice')
   // How many policies in the customer book fall in the chosen dates
   const [dueCount, setDueCount] = useState<number | null>(null)
-  useEffect(() => {
-    if (!fromDate || !toDate || toDate < fromDate) { setDueCount(null); return }
-    const t = setTimeout(() => apiFetch(`/api/customers/due?start=${fromDate}&end=${toDate}`)
-      .then(r => r.ok ? r.json() : { count: null }).then(d => setDueCount(d.count)).catch(() => {}), 250)
-    return () => clearTimeout(t)
-  }, [fromDate, toDate])
-  const openPdfs = () => { apiFetch('/api/open/pdfs', { method: 'POST' }).catch(() => {}) }
+  const duePath = fromDate && toDate && fromDate <= toDate && runMode !== 'grace'
+    ? `/api/customers/due?start=${fromDate}&end=${toDate}` : ''
+  useEffect(() => setDueCount(null), [duePath])
+  const dueRead = useLiveRead(duePath, (d: { count: number | null }) => setDueCount(d.count), 250)
+  const openPdfs = () => postAction('/api/open/pdfs', 'Could not open the PDF folder.')
   const syncNow = async () => {
     setSyncing(true)
-    try { await apiFetch('/api/sync/now', { method: 'POST' }) } catch { /* the banner stays */ }
-    finally { setSyncing(false) }
+    if (await postAction('/api/sync/now', 'Drive sync failed.')) refresh()
+    setSyncing(false)
   }
-  // The customer book's outlook for the 'Coming up' tiles
   const [book, setBook] = useState<{ due_7_days?: number, due_30_days?: number, lapsed_30_days?: number, renewed_30_days?: number, policies?: number }>({})
-  const bookEvent = status?.last_event?.id
-  const syncedAt = status?.sync?.last
-  useEffect(() => {
-    apiFetch('/api/customers/summary').then(r => r.ok ? r.json() : {}).then(setBook).catch(() => {})
-  }, [bookEvent, syncedAt])
+  const summaryRead = useLiveRead('/api/customers/summary', setBook)
+  const stale = [monthRead, dueRead, summaryRead].some(r => r.failed)
+  const refreshing = [monthRead, dueRead, summaryRead].some(r => r.loading)
   // While the new version installs, this tab waits for it and then reloads itself into it,
   // so the old page never sits there saying "installing"
   const fromVersion = status?.update?.current
@@ -342,7 +365,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
             <div className="detail">{sy?.error || 'Is Google Drive running on this computer?'} — until it syncs, anything the other computer
               scraped or sent isn't known here.</div>
           </div>
-          <button className="outline-btn btn-sm" onClick={syncNow} disabled={syncing}>{syncing ? 'Syncing…' : 'Sync now'}</button>
+          <button className="outline-btn btn-sm" onClick={syncNow} disabled={busy}>{syncing ? 'Syncing…' : 'Sync now'}</button>
         </div>
       )
     }
@@ -356,7 +379,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
             <div className="title">{ev.type === 'failed' ? 'Last run failed' : 'Last run was stopped'}</div>
             <div className="detail">{ev.message}</div>
           </div>
-          <button className="outline-btn btn-sm" onClick={() => setTab('log')}>See log</button>
+          <button className="outline-btn btn-sm" onClick={() => showActivity('log')}>See log</button>
         </div>
       )
     }
@@ -407,7 +430,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
             <div className="title">{ev.message}</div>
             <div className="detail">{describeScrapedAt(ev.at).label}</div>
           </div>
-          <button className="outline-btn btn-sm" onClick={() => setTab('results')}>View results</button>
+          <button className="outline-btn btn-sm" onClick={() => showActivity('results')}>View results</button>
           {pendingCount > 0 && (
             <button className="btn-warn btn-sm" onClick={() => setReviewOpen(true)}
               style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -434,7 +457,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
           </div>
           <button className="btn-warn btn-sm" onClick={() => setReviewOpen(true)}
             style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Send size={15} /> Review &amp; send
+            <Send size={15} /> Review list
           </button>
         </div>
       )
@@ -512,6 +535,10 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
           </div>
         )}
 
+        {stale && <div className="banner banner-warn" role="alert">
+          Some figures could not be refreshed. Check the connection before using these counts.
+          <button className="outline-btn btn-sm" onClick={refresh}>Retry</button>
+        </div>}
         {renderNow()}
 
         <section className="metrics" aria-label="Customer book">
@@ -574,15 +601,24 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
                 : `Fetch ${runMode === 'notice' ? 'notices' : 'reminders'} · ${shortRange(fromDate, toDate)}`}
               <ArrowRight size={18} />
             </button>
+            {runMode !== 'grace' && fromDate > toDate && <div role="alert" className="run-hint">Choose an end date on or after the start date.</div>}
             {runMode !== 'grace' && <div className="run-hint"><ShieldCheck size={15} /> Review the list before sending on WhatsApp.</div>}
           </section>
           <MonthlyChart months={months} onOpen={onOpenMonth} renewed={book.renewed_30_days} />
         </div>
 
+        <div className="dashboard-tools">
         <TodayBar status={status}
           onOpenScreen={n => setScreenOpen(n)} canOpen={n => !(running && !runUses(n))}
           onOpenSettings={onOpenSettings} health={<HealthLine health={status?.health} checking={!!status?.checking} onCheck={checkNow} disabled={busy} />} />
 
+          <button className="outline-btn btn-sm" disabled={refreshing} onClick={refresh}>
+            <RefreshCw size={14} className={refreshing ? 'spin' : ''} /> {refreshing ? 'Refreshing…' : 'Refresh'}
+          </button>
+          {status?.sync?.on && status.sync.last && status.sync.ok !== false &&
+            Date.now() - Date.parse(status.sync.last) <= 1800000 &&
+            <button className="outline-btn btn-sm" onClick={syncNow} disabled={busy}>{syncing ? 'Syncing…' : 'Sync now'}</button>}
+        </div>
         <BirthdaysCard />
 
         {/* Numbers for the list currently in renewals.csv */}
@@ -667,7 +703,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
 
         {/* Activity */}
         <section>
-          <div className="tabs">
+          <div className="tabs" ref={activity}>
             <button className={`tab ${tab === 'log' ? 'active' : ''}`} onClick={() => setTab('log')}>Live log</button>
             <button className={`tab ${tab === 'results' ? 'active' : ''}`} onClick={() => setTab('results')}>
               Send results{csv && csv.sent + csv.not_sent > 0 ? ` (${csv.sent + csv.not_sent})` : ''}
@@ -768,7 +804,7 @@ function TodayBar({ status, onOpenScreen, canOpen, onOpenSettings, health }: {
           <span style={{ fontWeight: 500, fontSize: '0.9rem' }}>{n === 'portal' ? 'Portal' : 'WhatsApp'}</span>
           <ConnectionBadge state={status.connections?.[n]?.state} checkedAt={status.connections?.[n]?.checked_at}
             expires={status.connections?.[n]?.expires} />
-          <button className="link-btn" onClick={() => onOpenScreen(n)} disabled={!canOpen(n)} title={`Open the ${n} screen`}>
+          <button className="link-btn" aria-label={`Open ${n} screen`} onClick={() => onOpenScreen(n)} disabled={!canOpen(n)} title={`Open the ${n} screen`}>
             <Monitor size={14} />
           </button>
         </span>
@@ -777,7 +813,7 @@ function TodayBar({ status, onOpenScreen, canOpen, onOpenSettings, health }: {
       {up && <span className={`badge ${up.available ? 'badge-amber' : 'badge-grey'}`}
         title={up.available ? `Version ${up.latest} is ready — use Update now` : 'Installed version'}>
         {up.available ? 'Update available' : up.current}</span>}
-      {status.health?.overall && status.health.overall !== 'ok' && <span>{health}</span>}
+      {status.connections?.portal?.state === 'logged_in' && status.connections?.whatsapp?.state === 'linked' && <span>{health}</span>}
     </section>
   )
 }

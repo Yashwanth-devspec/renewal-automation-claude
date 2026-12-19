@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Calendar,
   CheckCircle2,
@@ -88,7 +88,7 @@ function matchesDateWindow(
 }
 
 export default function RenewedSchedules() {
-  const { status, logs } = useBackend()
+  const { status, logs, refreshKey, connected } = useBackend()
   const [rows, setRows] = useState<RenewedScheduleRow[]>([])
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState('')
@@ -107,25 +107,30 @@ export default function RenewedSchedules() {
   const [showLogs, setShowLogs] = useState(false)
   const [busyFallback, setBusyFallback] = useState('')
 
+  const request = useRef(0)
   const reload = useCallback(async (silent = false) => {
+    const id = ++request.current
     if (!silent) {
       setLoading(true)
       setErr('')
     }
     try {
       const data = await fetchScheduleRows()
+      if (id !== request.current) return
       setRows(data)
+      const ids = new Set(data.map(r => r.policy_no))
+      setSelected(prev => new Set([...prev].filter(p => ids.has(p))))
       setErr('')
     } catch (e: unknown) {
-      if (!silent) setErr(e instanceof Error ? e.message : 'Failed to load renewed schedules')
+      if (id === request.current) setErr(e instanceof Error ? e.message : 'Failed to load renewed schedules')
     } finally {
-      if (!silent) setLoading(false)
+      if (id === request.current) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    reload(false)
-  }, [reload])
+    if (!reviewOpen) reload(true)
+  }, [reload, refreshKey, reviewOpen])
 
   const isRunningSchedules = !!status?.running && (status?.mode as string) === 'schedules'
 
@@ -135,13 +140,6 @@ export default function RenewedSchedules() {
     const id = setInterval(() => reload(true), 4000)
     return () => clearInterval(id)
   }, [isRunningSchedules, reload])
-
-  useEffect(() => {
-    const t = status?.last_event?.type
-    if (!status?.running && (t === 'schedules_done' || t === 'schedules_send_done' || t === 'stopped')) {
-      reload(false)
-    }
-  }, [status?.running, status?.last_event?.id, status?.last_event?.type, reload])
 
   const activeFilterLabel = FILTER_OPTIONS.find(o => o.value === filterRange)?.label || 'Selected Period'
 
@@ -265,11 +263,18 @@ export default function RenewedSchedules() {
   )
   const effectiveSendCount = includeAlreadySent ? selectedReadyRows.length : selectedFreshRows.length
 
+  const previewId = useRef(0)
+  const [previewError, setPreviewError] = useState('')
   const loadSendPreview = async (forceResend: boolean) => {
+    const id = ++previewId.current
+    setSendPreview(null)
+    setPreviewError('')
     try {
       const p = await previewScheduleSend(selectedReadyRows.map(r => r.policy_no), forceResend)
-      setSendPreview(p)
-    } catch { /* fallback to local state */ }
+      if (id === previewId.current) setSendPreview(p)
+    } catch {
+      if (id === previewId.current) setPreviewError('Could not verify recipients. Close and reopen this review.')
+    }
   }
 
   const handleOpenReview = async () => {
@@ -285,8 +290,9 @@ export default function RenewedSchedules() {
     await loadSendPreview(checked)
   }
 
+  const canSend = connected && !status?.running && effectiveSendCount > 0 && sendPreview?.policy_count === effectiveSendCount
   const handleConfirmSend = async () => {
-    if (effectiveSendCount === 0) return
+    if (!canSend) return
     setErr('')
     setReviewOpen(false)
     try {
@@ -299,9 +305,10 @@ export default function RenewedSchedules() {
 
   const handleStop = async () => {
     try {
-      await apiFetch('/api/stop', { method: 'POST' })
+      const res = await apiFetch('/api/stop', { method: 'POST' })
+      if (!res.ok) throw new Error()
       setNotice('Stopping cleanly after current card…')
-    } catch { /* ignore */ }
+    } catch { setErr('Could not stop the run. Check the connection and retry.') }
   }
 
   const cleanLogs = logs.filter(l => l.text && !l.text.includes('======'))
@@ -808,11 +815,15 @@ export default function RenewedSchedules() {
               </pre>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem' }}>
+            {previewError && <div role="alert">{previewError}</div>}
+            {!connected && <div role="alert">Reconnect before sending.</div>}
+            {sendPreview && sendPreview.policy_count !== effectiveSendCount &&
+              <div role="alert">The recipient count changed. Close and review the updated list.</div>}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', flexWrap: 'wrap' }}>
               <button className="outline-btn" onClick={() => setReviewOpen(false)}>Cancel</button>
               <button
                 className="premium-btn success"
-                disabled={effectiveSendCount === 0}
+                disabled={!canSend}
                 onClick={handleConfirmSend}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
               >

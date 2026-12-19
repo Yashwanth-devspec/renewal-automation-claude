@@ -28,7 +28,7 @@ import sys
 import time
 import signal
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pandas as pd
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
@@ -265,7 +265,7 @@ COLUMNS = [
     "send_whatsapp",
     "send_status",    # Sent / Not on WhatsApp / No mobile / PDF failed / Failed: … (filled by phase 2)
     "sent_at",        # DD-MM-YYYY HH:MM of the send attempt
-    "scraped_at",
+    "scraped_at", "portal_run_at", "portal_seen_at", "reminder_from", "reminder_to",
 ]
 
 # Backward-compat: old CSVs used "whatsapp_sent" instead of "notice_sent"
@@ -740,6 +740,11 @@ def _process_all_cards(page, ctx, df: pd.DataFrame, seen_ids: Optional[set] = No
             card_data["reminder_sent"] = "No" if RENEWAL_MODE == "reminder" else ""
             card_data["send_whatsapp"] = "" if IS_GRACE or RENEWAL_MODE == "book" else "Yes"
 
+            if RENEWAL_MODE == "reminder":
+                card_data["reminder_from"] = os.environ.get("RENEWAL_FROM", "")
+                card_data["reminder_to"] = os.environ.get("RENEWAL_TO", "")
+            card_data["portal_run_at"] = os.environ.get("PORTAL_RUN_AT", "")
+            card_data["portal_seen_at"] = datetime.fromtimestamp(card_start, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
             card_data["scraped_at"] = datetime.now().isoformat(timespec="seconds")
             df = upsert_row(df, card_data)
             save_csv(df)

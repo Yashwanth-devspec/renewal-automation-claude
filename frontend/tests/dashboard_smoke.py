@@ -1,0 +1,244 @@
+"""After npm run build, run python tests/dashboard_smoke.py with Playwright Chromium.
+All HTTP requests are intercepted. No service, personal data or credentials needed.
+"""
+import calendar
+import os
+import urllib.parse
+from datetime import datetime
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+dist = Path(__file__).resolve().parents[1] / "dist"
+assert (dist / "index.html").is_file(), "Build the frontend first"
+status = dict(
+    running=False, phase=None, mode=None, progress=dict(done=0, total=0), last_event=None,
+    csv=dict(total=2, notices=0, reminders=0, pending=2, sent=0, not_sent=0,
+             run_label="Notice", scraped_at="", pending_mode="notice", pending_scraped_at="", version=1),
+    safe_test_mode=True, test_number="test", screens={}, advisor=dict(id="demo", name="Demo"),
+    connections=dict(portal=dict(state="logged_in"), whatsapp=dict(state="linked")),
+    details_ready=True, checking=False, health=dict(overall="ok"),
+    sync=dict(on=True, ok=True, last=datetime.now().isoformat()), update=dict(current="demo"),
+)
+months = [dict(month=f"2026-{i:02}", label=calendar.month_name[i]+" 2026", total=i, notices_sent=0)
+          for i in range(6, 13)]
+rows = [dict(portal_seen_at="2026-12-19T03:00:00Z", name=name, policy_no=str(i), mobile="test", premium="1200", preselected=True,
+             expiry_date="20-12-2026", to_date="2026-12-20", product_type="Example", send_status="")
+        for i, name in enumerate(["Asha", "Kiran"], 1)]
+summary = dict(policies=50, due_7_days=2, due_30_days=10, renewed_30_days=5, lapsed_30_days=1)
+data = {
+    "/api/auth/status": dict(authenticated=True, user="demo", name="Demo", role="advisor", laptop=True),
+    "/api/renewals/months": dict(months=months),
+    "/api/renewals/monthly": dict(months=months, rows=rows, label="December 2026", month="2026-12"),
+    "/api/customers/summary": summary, "/api/customers/due": dict(count=2),
+    "/api/customers": dict(summary=summary, customers=[]), "/api/csv": dict(rows=rows),
+    "/api/renewals/pending": dict(customers=rows, mode="notice", revision="first"),
+    "/api/renewals/confirm-send": dict(error="List changed"),
+    "/api/voice/candidates": dict(candidates=[dict(rows[0], whatsapp_reminder="Sent"), rows[1]], reminder_range=["2026-12-19","2026-12-25"], excluded=[
+        dict(policy_no="3a", name="Older", reason="portal_old", portal_seen_at="2026-12-03T05:00:00Z", portal_age_days=16),
+        dict(policy_no="3b", name="Missing", reason="portal_missing", portal_seen_at="2026-12-18T04:00:00Z", portal_age_days=1)]),
+    "/api/voice/overview": dict(last_scrape_at="2026-12-19T03:00:00Z", call_back=[], todos=[], payments_due=[], recent_calls=[], test_mode=True),
+    "/api/voice/batch": dict(batch=dict(id="b", state="stale"), policies=[dict(rows[0], portal_skipped=True, cycle_attempts=0)]), "/api/voice/upcoming": dict(upcoming=[]),
+    "/api/sync": dict(on=True, status=dict(ok=True), computers=[], suggested=[]),
+    "/api/sync/now": dict(status=dict(ok=True)), "/api/run-phase2": dict(status="started"),
+    "/api/config": dict(SAFE_TEST_MODE=True), "/api/health/check": dict(status="started"),
+}
+writes, errors, failures = [], [], set()
+
+
+def serve(route):
+    request = route.request
+    path = urllib.parse.urlparse(request.url).path
+    if request.method != "GET":
+        writes.append((path, request.post_data_json if request.post_data else None))
+    if path in failures:
+        return route.fulfill(status=503, json=dict(detail="Test failure"))
+    if path.startswith("/api/"):
+        return route.fulfill(json=data.get(path, dict(rows=[], groups=[], items=[])))
+    file = (dist / (path[1:] or "index.html")).resolve()
+    if file.is_relative_to(dist) and file.is_file():
+        return route.fulfill(path=file)
+    route.abort()
+
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"))
+    p = browser.new_page(service_workers="block")
+    p.set_default_timeout(4000)
+    p.route("**/*", serve)
+    p.on("pageerror", lambda e: errors.append(str(e)))
+    p.add_init_script("""
+      localStorage.setItem('guideSeen','1')
+      window.EventSource = class extends EventTarget {
+        constructor(){super(); window.stream=this}
+        close(){}
+      }
+    """)
+    p.clock.install()
+    p.goto("http://dashboard.test/")
+    p.wait_for_function("!!window.stream")
+
+    def emit():
+        p.evaluate("""s => stream.dispatchEvent(new MessageEvent('status', {data: JSON.stringify(s)}))""", status)
+
+    def click(label):
+        p.get_by_text(label, exact=True).first.click()
+
+    def page(name):
+        p.locator("aside nav").get_by_text(name, exact=True).click()
+        expect(p.locator("h1")).to_have_text(name)
+
+    expect(p.locator(".prepare-action")).to_be_disabled()
+    emit()
+    expect(p.locator(".prepare-action")).to_be_enabled()
+    for width in [1440, 1280, 1065, 920, 768, 390, 320]:
+        p.set_viewport_size(dict(width=width, height=820))
+        assert p.locator(".main-content").evaluate("e => e.scrollWidth <= e.clientWidth"), width
+    p.get_by_label("Open navigation").click()
+    p.locator("dialog nav button").first.click()
+    expect(p.locator("dialog")).not_to_be_visible()
+    click("Review list")
+    expect(p.get_by_label("Include Asha")).to_be_checked()
+    assert p.locator(".review-overlay .success").bounding_box()["width"] < 320
+    p.get_by_label("Close review").click()
+    p.set_viewport_size(dict(width=1440, height=920))
+    for preset in ["Next month", "Rest of month", "Next 7 days"]:
+        click(preset)
+    dates = p.locator(".date-big")
+    assert dates.last.input_value() != dates.first.input_value()
+    dates.first.fill("2099-12-01")
+    expect(p.locator(".prepare-action")).to_be_disabled()
+    click("Next 7 days")
+    p.locator(".run-choice-grace").click()
+    expect(dates).to_have_count(0)
+    p.locator(".run-choice-reminder").click()
+    p.locator(".prepare-action").click()
+    click("Cancel")
+    p.locator(".run-choice-notice").click()
+
+    summary["policies"] = 63
+    data["/api/customers/due"]["count"] = 5
+    months[-1]["total"] = 29
+    status["sync"]["last"] = datetime.now().isoformat()
+    emit()
+    expect(p.locator(".metric.all strong")).to_have_text("63")
+    expect(p.locator(".plot b").last).to_have_text("29")
+    expect(p.locator(".chip-info")).to_contain_text("5 in your book")
+    failures.add("/api/customers/summary")
+    click("Refresh")
+    expect(p.get_by_text("Retry", exact=True)).to_be_visible()
+    expect(p.locator(".metric.all strong")).to_have_text("63")
+    failures.clear()
+    click("Retry")
+    expect(p.get_by_text("Retry", exact=True)).to_have_count(0)
+    p.evaluate("stream.onerror()")
+    expect(p.locator(".prepare-action")).to_be_disabled()
+    summary["policies"] = 65
+    p.evaluate("stream.onopen()")
+    emit()
+    expect(p.locator(".metric.all strong")).to_have_text("65")
+    summary["policies"] = 66
+    p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(p.locator(".metric.all strong")).to_have_text("66")
+    summary["policies"] = 67
+    p.clock.fast_forward(61000)
+    expect(p.locator(".metric.all strong")).to_have_text("67")
+    for label in ["PDFs (zip)", "Print Bundle", "Download CSV"]:
+        with p.expect_download():
+            click(label)
+    for screen in ["portal", "whatsapp"]:
+        p.get_by_label("Open "+screen+" screen").click()
+        p.get_by_label("Close remote screen").click()
+    click("PDF folder")
+    click("Sync now")
+    click("Check now")
+    assert {"/api/open/pdfs", "/api/sync/now", "/api/health/check"} <= {w[0] for w in writes}
+    click("Review list")
+    click("Deselect All")
+    send = p.locator(".review-overlay .success")
+    expect(send).to_be_disabled()
+    click("Select All")
+    p.get_by_label("Include Asha").uncheck()
+    send.click()
+    expect(p.get_by_text("List changed")).to_be_visible()
+    assert writes[-1] == ("/api/renewals/confirm-send", dict(revision="first", excluded=["1"]))
+    assert not any(w[0] == "/api/run-phase2" for w in writes)
+    data["/api/renewals/confirm-send"] = dict(confirmed=1, revision="second")
+    send.click()
+    expect(send).to_have_count(0)
+    assert writes[-1][0] == "/api/run-phase2" and writes[-1][1]["revision"] == "second"
+    p.get_by_label("Earlier months").click()
+    expect(p.locator(".plot button")).to_have_count(1)
+    p.get_by_label("Later months").click()
+    p.locator(".plot button").last.click()
+    expect(p.locator(".page-container select").first).to_have_value("2026-12")
+    for metric in ["week", "month", "lapsed", "all"]:
+        page("Dashboard")
+        p.locator(".metric."+metric).click()
+        expect(p.locator("h1")).to_have_text("Customers")
+    data["/api/customers"]["customers"] = [dict(
+        key="shared", names=["Asha", "Kiran"], policies=2, mobile="test", flags=[],
+        next_due="2026-12-01", next_status=dict(key="expired", days=-18, label="Past"),
+        terms=[dict(date="2026-12-01", status=dict(key="expired", days=-18, label="Past")),
+               dict(date="2026-12-21", status=dict(key="due", days=2, label="Due in 2 days"))])]
+    page("Dashboard")
+    p.locator(".metric.week").click()
+    expect(p.get_by_text("Due in 2 days", exact=False)).to_be_visible()
+    page("Calls")
+    boxes = p.locator("#plan tbody tr td:first-child input")
+    expect(boxes).to_have_count(2)
+    expect(p.get_by_text("Everyone listed was seen unpaid on the portal on or after 19 Dec", exact=False)).to_be_visible()
+    p.get_by_text("Left out (2)", exact=False).click()
+    expect(p.get_by_text("Last seen on the portal 3 Dec (16 days ago)")).to_be_visible()
+    expect(p.get_by_text("Probably paid:", exact=False)).to_be_visible()
+    expect(p.get_by_text("Skipped: portal data old")).to_be_visible()
+    expect(p.get_by_text("Stale: scrape again")).to_be_visible()
+    expect(p.locator("#plan").get_by_text("WhatsApp reminder range:", exact=False)).to_be_visible()
+    expect(p.locator("#plan").get_by_text("Sent", exact=True)).to_be_visible()
+    expect(p.locator("#plan").get_by_text("Unknown", exact=True)).to_be_visible()
+    boxes.first.uncheck()
+    data["/api/voice/candidates"]["candidates"].append(dict(rows[0], policy_no="3"))
+    p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(boxes).to_have_count(3)
+    expect(boxes.first).not_to_be_checked()
+    expect(boxes.last).not_to_be_checked()
+    expect(boxes.nth(1)).to_be_checked()
+    data["/api/voice/candidates"]["candidates"].pop()
+    p.clock.fast_forward(31000)
+    expect(boxes).to_have_count(2)
+    click("Refresh")
+    expect(boxes.first).not_to_be_checked()
+    click("Scrape first")
+    expect(p.locator("h1")).to_have_text("Dashboard")
+    for title in ["Calls", "Customers", "Monthly Register", "Renewed Schedules", "Renewals CSV", "Settings", "Guide", "Dashboard"]:
+        p.set_viewport_size(dict(width=1440, height=900))
+        page(title)
+        p.wait_for_timeout(320)
+        for width in [390, 320]:
+            p.set_viewport_size(dict(width=width, height=820))
+            assert p.locator(".main-content").evaluate("e => e.scrollWidth <= e.clientWidth"), (title, width)
+    p.set_viewport_size(dict(width=1440, height=900))
+    data["/api/run"] = dict(status="started")
+    p.locator(".prepare-action").click()
+    click("Continue without downloading")
+    expect(p.locator(".prepare-action")).to_be_disabled()
+    status.update(running=True, phase="scrape", mode="notice", started_at=datetime.now().isoformat())
+    emit()
+    click("Stop")
+    assert writes[-1][0] == "/api/stop"
+    status.update(running=False, last_event=dict(id=1, type="stopped", message="Stopped", at=datetime.now().isoformat()))
+    status["csv"]["pending"] = 0
+    emit()
+    expect(p.locator(".prepare-action")).to_be_enabled()
+    click("See log")
+    click("Clear")
+    data["/api/renewals/months"]["months"] = []
+    status["last_event"].update(id=2, type="scrape_done", count=2)
+    emit()
+    expect(p.get_by_label("Close review")).to_be_visible()
+    p.get_by_label("Close review").click()
+    expect(p.locator(".empty-chart")).to_be_visible()
+    assert not errors, errors
+    assert not [w for w in writes if w[0].startswith("/api/voice/") and w[0] != "/api/voice/sync"]
+    print("Dashboard smoke checks passed. All network traffic mocked.")
+    browser.close()

@@ -1,3 +1,4 @@
+import { lastRun, portalReason, staleAtApproval } from './portal';
 import { getSettings, loadPolicyFacts, nowIso, policiesByNo, uid } from './db';
 import { istDate } from './time';
 import type { BatchRow, Disposition, Env } from './types';
@@ -88,10 +89,15 @@ export async function approvalPage(_req: Request, env: Env, params: Record<strin
 
   const nos: string[] = JSON.parse(b.policy_nos);
   const facts = await loadPolicyFacts(env.DB, await policiesByNo(env.DB, nos));
+  const latest = await lastRun(env.DB);
+  const today = istDate(new Date());
   const rows = nos.flatMap((no, i) => {
     const f = facts.find((x) => x.policy.policy_no === no);
     if (!f) return [];
     const p = f.policy;
+    if (portalReason(p, latest, today)) {
+      return [`<li><b>${esc(p.name)}</b> · Skipped: portal data old. Scrape again.</li>`];
+    }
     const id = `p${i}`;
     const v = esc(no);
     const last = f.ctx.openPromiseDate ? `Will pay ${day(f.ctx.openPromiseDate)}`
@@ -129,10 +135,12 @@ export async function approvalSubmit(req: Request, env: Env, params: Record<stri
     reasons[p] = (REASONS as readonly string[]).includes(r) ? r : '';
   }
   const now = nowIso();
-  const finalState = excluded.length === inBatch.length ? 'done' : 'approved';
-  const won = await db.prepare(`UPDATE batches SET state = ?, dad_approval = 'approved', dad_excluded = ?, decided_at = ?
+  const requested = inBatch.filter(no => !excludedSet.has(no));
+  const skipped = await staleAtApproval(db, requested, istDate(new Date(now)));
+  const finalState = !requested.length ? 'done' : requested.length === skipped.length ? 'stale' : 'approved';
+  const won = await db.prepare(`UPDATE batches SET state = ?, portal_skipped = ?, dad_approval = 'approved', dad_excluded = ?, decided_at = ?
       WHERE id = ? AND state = 'awaiting_dad' AND expires_at > ? AND policy_nos = ?`)
-    .bind(finalState, JSON.stringify(reasons), now, b.id, now, b.policy_nos).run();
+    .bind(finalState, JSON.stringify(skipped), JSON.stringify(reasons), now, b.id, now, b.policy_nos).run();
   if (won.meta.changes !== 1) {
     const fresh = await findBatch(env, params.token);
     const fst = fresh ? stateOf(fresh) : 'replaced';
@@ -159,7 +167,8 @@ export async function approvalSubmit(req: Request, env: Env, params: Record<stri
     }
   }
   if (effects.length) await db.batch(effects);
-  const calls = inBatch.length - excluded.length;
+  const calls = requested.length - skipped.length;
+  if (skipped.length) return message('Scrape again', `${calls} approved. ${skipped.length} skipped because portal data is old or missing.`, 200, s.callTestMode);
   return message('Approved', calls ? `Approved — ${calls} call${calls === 1 ? '' : 's'} will be made. Thank you.`
     : 'Done — nobody will be called. Thank you.', 200, s.callTestMode);
 }

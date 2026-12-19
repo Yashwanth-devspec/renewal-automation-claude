@@ -430,6 +430,7 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
 
             for idx, status, reason in results:
                 row = pending.loc[idx]
+                df.loc[idx, "send_target"] = "test" if SAFE_TEST_MODE or DRY_RUN_WHATSAPP else "customer"
                 if status == "Sent":
                     df.loc[idx, TRACKING_COLUMN] = "Yes"
                     df.loc[idx, "send_status"] = "Sent"      # exactly "Sent": the dashboard counts it

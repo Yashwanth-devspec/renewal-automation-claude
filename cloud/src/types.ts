@@ -106,6 +106,7 @@ export interface PolicyRow {
   next_try_at: string | null;
   last_slot: Slot | null;
   batch_id: string | null;
+  portal_run_at?: string | null;
   synced_at: string;
 }
 
@@ -120,6 +121,7 @@ export interface BatchRow {
   expires_at: string | null;
   decided_at: string | null;
   data_synced_at: string;
+  portal_skipped?: string;
 }
 
 export interface CallRow {

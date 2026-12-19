@@ -105,14 +105,12 @@ export async function openRenewalPdf(policyNo: string): Promise<void> {
     throw new Error(msg)
   }
   const url = URL.createObjectURL(await res.blob())
-  const win = window.open(url, '_blank', 'noopener')
-  if (!win) {
-    const a = document.createElement('a')
-    a.href = url
-    a.target = '_blank'
-    a.rel = 'noopener'
-    a.click()
-  }
+  // With noopener the browser can return null even when a tab was opened.
+  const link = document.createElement('a')
+  link.href = url
+  link.target = '_blank'
+  link.rel = 'noopener'
+  link.click()
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
@@ -290,7 +288,8 @@ export type VoiceReply<T> = { ok: boolean, status: number, data: T, error: strin
 export async function voice<T = Record<string, unknown>>(path: string, method = 'GET', body?: unknown): Promise<VoiceReply<T>> {
   try {
     const res = await apiFetch(`/api/voice${path}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) })
-    const data = await res.json().catch(() => ({}))
+    const data = await res.json().catch(() => null)
+    if (!data || typeof data !== 'object') return { ok: false, status: res.status, data: {} as T, error: 'Invalid voice response' }
     const error = res.ok ? '' : String(data?.error || data?.detail || `Failed (${res.status})`)
     return { ok: res.ok, status: res.status, data: data as T, error }
   } catch {

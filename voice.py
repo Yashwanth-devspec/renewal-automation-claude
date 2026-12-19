@@ -6,7 +6,7 @@ The cloud helper (cloud/, a Cloudflare Worker) places the calls; this module onl
   • relays the dashboard's Calls tab requests to it (worker_call).
 
 Only these fields ever leave the laptop: policy_no, mobile, name, product, premium,
-sum_insured, cumulative_bonus, addon_premium, members (relations only), to_date, renewed.
+sum_insured, cumulative_bonus, addon_premium, members (relations only), to_date, renewed, checked_at and portal_run_at.
 No dates of birth, no family members' names, no PDFs.
 """
 import hashlib
@@ -41,23 +41,24 @@ def is_renewed(row) -> bool:
 
 
 def checked_at(row) -> str:
-    """When the portal last showed this policy (its book update time), in UTC. Unknown reads as very old,
-    so the cloud helper treats it as stale rather than fresh."""
-    for key in ("updated_at", "first_seen"):
-        v = str(row[key] or "").strip()
-        if v:
-            try:
-                return datetime.fromisoformat(v).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            except ValueError:
-                continue
-    return "1970-01-01T00:00:00Z"
+    """Only a portal card for this term is evidence. No updated_at or first_seen fallback."""
+    value = row["portal_seen_at"] if "portal_seen_at" in row.keys() else None
+    try:
+        stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if stamp.tzinfo is not None:
+            return stamp.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    except ValueError:
+        pass
+    return ""
 
 
 def policies_payload(conn, today: date, horizon_days: int = 30) -> list:
     """Policies due from LOOKBACK_DAYS ago to horizon_days ahead that have a usable mobile, in due-date order."""
     start = (today - timedelta(days=LOOKBACK_DAYS)).isoformat()
     end = (today + timedelta(days=horizon_days)).isoformat()
-    rows = conn.execute("SELECT * FROM policies WHERE to_date BETWEEN ? AND ? ORDER BY to_date, policy_no",
+    rows = conn.execute("SELECT p.*, c.seen_at AS portal_seen_at, c.run_at AS portal_run_at "
+                        "FROM policies p LEFT JOIN portal_checks c USING (policy_no, to_date) "
+                        "WHERE p.to_date BETWEEN ? AND ? ORDER BY p.to_date, p.policy_no",
                         (start, end)).fetchall()
     relations = {}
     for m in conn.execute("SELECT policy_no, relation FROM members ORDER BY policy_no, n"):
@@ -83,7 +84,7 @@ def policies_payload(conn, today: date, horizon_days: int = 30) -> list:
             "members": relations.get(r["policy_no"], []),
             "to_date": r["to_date"],
             "renewed": is_renewed(r),
-            "checked_at": checked_at(r),
+            "checked_at": checked_at(r), "portal_run_at": r["portal_run_at"] or "",
         })
     return out
 
@@ -173,18 +174,20 @@ def sync(s: dict, conn, today: date, force: bool = False) -> dict:
     force=True (the Refresh button) always sends, e.g. after the cloud helper's database was reset."""
     policies = policies_payload(conn, today)
     key = str(s.get("VOICE_WORKER_URL") or "").rstrip("/")
-    fingerprint = hashlib.sha256(json.dumps([settings_payload(s), policies], sort_keys=True, default=str)
+    latest = conn.execute("SELECT run_at FROM portal_checks WHERE policy_no=''").fetchone()
+    run_at = latest[0] if latest else ""
+    fingerprint = hashlib.sha256(json.dumps([settings_payload(s), policies, run_at], sort_keys=True, default=str)
                                  .encode()).hexdigest()
     last = _LAST_PUSH.get(key)
     if not force and last and last[0] == fingerprint and time.monotonic() - last[1] < SYNC_MAX_AGE:
         return {"upserted": 0, "renewed_now": 0, "unchanged": True}
     _LAST_PUSH.pop(key, None)
     push_settings(s)
-    synced_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    synced_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     total = {"upserted": 0, "renewed_now": 0}
     # Small groups: each request stays well inside the time limit and the free plan's per-request database limit
     for i in range(0, max(len(policies), 1), SYNC_GROUP):
-        r = worker_call(s, "POST", "/api/sync", {"synced_at": synced_at, "policies": policies[i:i + SYNC_GROUP]})
+        r = worker_call(s, "POST", "/api/sync", {"synced_at": synced_at, "portal_run_at": run_at, "policies": policies[i:i + SYNC_GROUP]})
         for k in total:
             total[k] += int(r.get(k) or 0)
     _LAST_PUSH[key] = (fingerprint, time.monotonic())

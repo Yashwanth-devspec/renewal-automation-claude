@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLiveRead } from '../utils/useLiveRead'
+import { useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Search, RefreshCw, Upload, ChevronDown, ChevronRight, AlertTriangle, Phone } from 'lucide-react'
 import { apiFetch, uploadFile } from '../utils/api'
@@ -13,6 +14,7 @@ interface Card {
   policies: number
   next_due: string
   next_status: Status | null
+  terms?: { date: string, status: Status }[]
   flags: string[]
 }
 interface Policy {
@@ -55,13 +57,21 @@ const phone = (m: string) => (m ? `+91 ${m.slice(0, 5)} ${m.slice(5)}` : '')
 export type CustomerFilter = 'all' | 'week' | 'month' | 'lapsed'
 const FILTERS: [CustomerFilter, string][] = [['all', 'All'], ['week', 'Due this week'], ['month', 'Due in 30 days'],
                                             ['lapsed', 'Lapsed, not renewed']]
-const matches = (c: Card, f: CustomerFilter) => {
-  const st = c.next_status
-  if (f === 'all') return true
-  if (!st) return false
+const matches = (st: Status, f: CustomerFilter) => {
   if (f === 'week') return st.key === 'due' && (st.days ?? 99) <= 7
   if (f === 'month') return st.key === 'due'
-  return st.key === 'expired' && (st.days ?? -999) >= -30
+  if (f === 'lapsed') return st.key === 'expired' && (st.days ?? -999) >= -30
+  return true
+}
+
+function matchingCards(cards: Card[], filter: CustomerFilter) {
+  if (filter === 'all') return cards
+  return cards.flatMap(c => {
+    const terms = c.terms ?? (c.next_status ? [{ date: c.next_due, status: c.next_status }] : [])
+    const matching = terms.filter(t => matches(t.status, filter))
+    if (!matching.length) return []
+    return [{ ...c, next_status: matching[0].status, next_due: matching[0].date }]
+  })
 }
 
 /** The customer book: every customer and policy, kept up to date from the portal. */
@@ -79,30 +89,28 @@ export default function CustomersPage({ filter = 'all', onFilter }: { filter?: C
   const [uploading, setUploading] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
-  const shown = cards.filter(c => matches(c, filter))
+  const [limit, setLimit] = useState(100)
+  const shown = matchingCards(cards, filter)
   const running = !!status?.running
   const bookRunning = running && status?.mode === 'book'
-  const lastEventId = status?.last_event?.id
-
-  const load = (q = query) =>
-    apiFetch(`/api/customers?q=${encodeURIComponent(q)}`).then(r => r.json())
-      .then(d => { setSummary(d.summary); setCards(d.customers || []) }).catch(() => {})
-
-  useEffect(() => { const t = setTimeout(() => load(query), 250); return () => clearTimeout(t) }, [query])
-  useEffect(() => { load(); if (open) openCard(open, true) }, [lastEventId])   // a run finished → fresh numbers
-
-  const openCard = async (key: string, keepOpen = false) => {
-    if (open === key && !keepOpen) { setOpen(''); setDetail(null); return }
-    setOpen(key); setDetail(null)
-    const res = await apiFetch(`/api/customers/${encodeURIComponent(key)}`)
-    if (res.ok) setDetail(await res.json())
+  const { refresh, connected } = useBackend()
+  const list = useLiveRead(`/api/customers?q=${encodeURIComponent(query)}`, (d: { summary: Summary, customers: Card[] }) => {
+    setSummary(d.summary)
+    setCards(d.customers || [])
+  }, 250)
+  const card = useLiveRead(open ? `/api/customers/${encodeURIComponent(open)}` : '', setDetail)
+  const openCard = (key: string) => {
+    setOpen(open === key ? '' : key)
+    setDetail(null)
   }
 
   const updateBook = async () => {
     setError(''); setNote('')
-    const d = await (await apiFetch('/api/run', { method: 'POST', body: JSON.stringify({ mode: 'book', from_date: from, to_date: to }) })).json()
-    if (d.status === 'started') setNote('Reading customers from the portal — nothing is sent. You can leave this page; it carries on.')
-    else setError(d.message || d.detail || 'Could not start')
+    try {
+      const d = await (await apiFetch('/api/run', { method: 'POST', body: JSON.stringify({ mode: 'book', from_date: from, to_date: to }) })).json()
+      if (d.status === 'started') setNote('Reading customers from the portal — nothing is sent. You can leave this page; it carries on.')
+      else setError(d.message || d.detail || 'Could not start')
+    } catch { setError('Could not reach the server.') }
   }
 
   const upload = async (file: File) => {
@@ -111,7 +119,7 @@ export default function CustomersPage({ filter = 'all', onFilter }: { filter?: C
       const d = await uploadFile('/api/customers/report', file)
       setNote(`Premium report added: ${d.added} new and ${d.updated} updated policies, ${d.renewals_linked} renewal(s) linked`
               + (d.mobiles_carried ? `, ${d.mobiles_carried} mobile number(s) carried forward` : '') + '.')
-      load()
+      refresh()
     } catch (e: any) {
       setError(e.message || 'Could not read that file')
     } finally {
@@ -122,6 +130,7 @@ export default function CustomersPage({ filter = 'all', onFilter }: { filter?: C
 
   return (
     <motion.div className="stack" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
+      {(list.failed || card.failed) && <div className="banner banner-warn" role="alert">Customer data may be out of date. <button className="outline-btn btn-sm" onClick={refresh}>Retry</button></div>}
       {error && <div className="banner banner-err"><AlertTriangle size={18} color="#ad3340" /><div className="grow"><div className="title">{error}</div></div></div>}
       {note && <div className="banner banner-ok"><div className="grow"><div className="title">{note}</div></div></div>}
 
@@ -144,9 +153,9 @@ export default function CustomersPage({ filter = 'all', onFilter }: { filter?: C
             the renewal notice. <b>Nothing is sent</b>, and your current send list isn't touched.</p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <input className="input-field" type="date" value={from} onChange={e => setFrom(e.target.value)} style={{ flex: 1, minWidth: 140 }} />
-            <input className="input-field" type="date" value={to} onChange={e => setTo(e.target.value)} style={{ flex: 1, minWidth: 140 }} />
+            <input className="input-field" type="date" value={to} min={from} onChange={e => setTo(e.target.value)} style={{ flex: 1, minWidth: 140 }} />
           </div>
-          <button className="premium-btn" onClick={updateBook} disabled={running}
+          <button className="premium-btn" onClick={updateBook} disabled={!connected || running || !from || !to || from > to}
             style={{ display: 'flex', alignItems: 'center', gap: 8, alignSelf: 'flex-start' }}>
             <RefreshCw size={16} className={bookRunning ? 'spin' : ''} />
             {bookRunning ? `Reading… ${status?.progress?.done || 0} customers` : running ? 'Another run is going' : 'Read from portal'}
@@ -169,27 +178,30 @@ export default function CustomersPage({ filter = 'all', onFilter }: { filter?: C
 
       <section>
         <div className="section-head" style={{ gap: 12 }}>
-          <span className="section-title">Customers ({shown.length}{cards.length === 300 ? '+' : ''})</span>
+          <span className="section-title">Customers ({shown.length})</span>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {FILTERS.map(([id, label]) => (
-              <button key={id} className={filter === id ? 'premium-btn btn-sm' : 'outline-btn btn-sm'} onClick={() => onFilter?.(id)}>
-                {label}{id !== 'all' ? ` (${cards.filter(c => matches(c, id)).length})` : ''}
+              <button key={id} className={filter === id ? 'premium-btn btn-sm' : 'outline-btn btn-sm'} onClick={() => { setLimit(100); onFilter?.(id) }}>
+                {label}{id !== 'all' ? ` (${matchingCards(cards, id).length})` : ''}
               </button>
             ))}
           </div>
           <div className="search-box" style={{ position: 'relative', flex: 1, maxWidth: 360, marginLeft: 'auto' }}>
             <Search size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-            <input className="input-field" placeholder="Name, mobile or policy number" value={query} onChange={e => setQuery(e.target.value)} />
+            <input className="input-field" placeholder="Name, mobile or policy number" value={query} onChange={e => { setLimit(100); setQuery(e.target.value) }} />
           </div>
         </div>
-        {shown.length === 0 && (
+        {filter !== 'all' && !!shown.length && <p className="desc" style={{ marginBottom: 12 }}>
+          Each number appears once. The date shown is the first matching renewal. Expand a number to see all its policies.
+        </p>}
+        {shown.length === 0 && !list.failed && (
           <div className="glass-card" style={{ padding: '1.25rem', color: 'var(--text-muted)' }}>
             {query ? 'No customer matches that.' : cards.length ? 'Nobody in this group right now.'
               : 'The book is empty — use "Read from portal" above to fill it with the next 3 months of customers.'}
           </div>
         )}
         <div className="glass-card" style={{ padding: 0, overflow: 'hidden', display: shown.length ? 'block' : 'none' }}>
-          {shown.map(c => (
+          {shown.slice(0, limit).map(c => (
             <div key={c.key} style={{ borderBottom: '1px solid var(--border-color, rgba(23, 57, 79, 0.06))' }}>
               <button onClick={() => openCard(c.key)}
                 style={{ all: 'unset', boxSizing: 'border-box', width: '100%', cursor: 'pointer', padding: '0.8rem 1.1rem',
@@ -208,12 +220,15 @@ export default function CustomersPage({ filter = 'all', onFilter }: { filter?: C
                   {!detail && <span className="desc">Loading…</span>}
                   {detail?.flags.map(f => <div key={f} className="badge badge-amber" style={{ alignSelf: 'start' }}>{f}</div>)}
                   {detail?.policies.map(p => <PolicyBlock key={p.policy_no} p={p} needsMobile={!detail.mobile}
-                    onMobileSet={() => { load(); setOpen(''); setDetail(null) }} />)}
+                    onMobileSet={() => { refresh(); setOpen(''); setDetail(null) }} />)}
                 </div>
               )}
             </div>
           ))}
         </div>
+        {shown.length > limit && <button className="outline-btn" style={{ margin: '12px auto' }} onClick={() => setLimit(n => n + 100)}>
+          Show more ({shown.length - limit} remaining)
+        </button>}
       </section>
     </motion.div>
   )
@@ -224,8 +239,10 @@ function PolicyBlock({ p, needsMobile, onMobileSet }: { p: Policy, needsMobile: 
   const [err, setErr] = useState('')
   const save = async () => {
     setErr('')
-    const res = await apiFetch(`/api/customers/policy/${encodeURIComponent(p.policy_no)}/mobile`, { method: 'POST', body: JSON.stringify({ mobile }) })
-    if (res.ok) onMobileSet(); else setErr((await res.json()).detail || 'Could not save')
+    try {
+      const res = await apiFetch(`/api/customers/policy/${encodeURIComponent(p.policy_no)}/mobile`, { method: 'POST', body: JSON.stringify({ mobile }) })
+      if (res.ok) onMobileSet(); else setErr((await res.json()).detail || 'Could not save')
+    } catch { setErr('Could not save the mobile number. Check your connection.') }
   }
   const row = (label: string, value: React.ReactNode) => (
     <div style={{ display: 'flex', gap: 8, fontSize: '0.88rem' }}>

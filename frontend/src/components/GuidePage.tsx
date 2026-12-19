@@ -28,7 +28,7 @@ export default function GuidePage({ onOpenSettings, onOpenDashboard }: Props) {
     if (status?.last_event?.type === 'send_done' && status.safe_test_mode && (status.last_event as any).sent > 0) {
       store.set('testSendDone', '1'); setTested(true)
     }
-  }, [status?.last_event?.id])
+  }, [status?.last_event, status?.safe_test_mode])
 
   const conn = status?.connections
   const live = status ? !status.safe_test_mode : false

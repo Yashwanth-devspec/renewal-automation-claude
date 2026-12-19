@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react'
+import { useLiveRead } from '../utils/useLiveRead'
+import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { FileDown, FileSpreadsheet, Search, Printer, Users, X, Eye } from 'lucide-react'
-import { apiFetch, downloadCsv, downloadPdfs, downloadPrintBundle, generatePortfolio, openRenewalPdf, setPolicyAddonToggle, type PortfolioFormat } from '../utils/api'
+import { downloadCsv, downloadPdfs, downloadPrintBundle, generatePortfolio, openRenewalPdf, setPolicyAddonToggle, type PortfolioFormat } from '../utils/api'
 import { useBackend } from '../utils/backendState'
 import { describeScrapedAt } from '../utils/format'
 import PortfolioModal from './PortfolioModal'
@@ -28,13 +29,14 @@ export default function DataTable() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [savingPno, setSavingPno] = useState('')
   const [showModal, setShowModal] = useState(false)
-  const status = useBackend().status
+  const { status, refresh } = useBackend()
   const csv = status?.csv
-
-  // Live: re-read whenever renewals.csv changes (fills in during a scrape)
-  useEffect(() => {
-    apiFetch('/api/csv').then(r => r.json()).then(d => setRows(d.rows || [])).catch(() => {})
-  }, [csv?.version])
+  const { failed } = useLiveRead(savingPno ? '' : '/api/csv', (d: { rows: Row[] }) => {
+    const next = d.rows || []
+    setRows(next)
+    const ids = new Set(next.map(r => r.policy_no))
+    setSelected(prev => new Set([...prev].filter(id => ids.has(id))))
+  }, 0, csv?.version)
 
   const download = (fn: () => Promise<void>) => async () => {
     setError('')
@@ -122,6 +124,7 @@ export default function DataTable() {
         </div>
       </div>
 
+      {failed && <div className="banner banner-warn" role="alert">List may be out of date. <button className="outline-btn btn-sm" onClick={refresh}>Retry</button></div>}
       {error && (
         <div className="banner banner-warn" style={{ marginBottom: '1rem' }}>
           <div className="grow"><div className="title" style={{ color: '#925006' }}>{error}</div></div>

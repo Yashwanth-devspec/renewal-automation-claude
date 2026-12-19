@@ -25,7 +25,7 @@ import shutil
 import secrets
 import ipaddress
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 from typing import List, Optional
@@ -1093,6 +1093,10 @@ def get_pending_renewals(ws: Workspace = Depends(workspace_for)):
     """Customers scraped but not sent yet — for the review screen (right after a scrape or later)."""
     if LAPTOP_MODE and not ws.running:
         run_sync(ws)            # show what the other computer sent a moment ago, too
+    return _pending_snapshot(ws)
+
+
+def _pending_snapshot(ws: Workspace):
     rows = read_rows(ws)
     addon_map = _policy_addon_lookup(ws, [r.get("policy_no", "") for r in rows])
     mode = "reminder" if any((r.get("reminder_sent") or "").strip().lower() == "no" for r in rows) else "notice"
@@ -1109,7 +1113,11 @@ def get_pending_renewals(ws: Workspace = Depends(workspace_for)):
         if extra:
             c["note"] = " · ".join(x for x in (c["note"], extra) if x)
     scraped_at = max((c.get("scraped_at") or "" for c in customers), default="")
-    return {"mode": mode, "count": len(customers), "scraped_at": scraped_at, "customers": customers}
+    cfg = settings(ws)
+    snapshot = [mode, customers, cfg.get("SAFE_TEST_MODE"), cfg.get("TEST_NUMBER")]
+    revision = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+    return {"mode": mode, "count": len(customers), "scraped_at": scraped_at,
+            "customers": customers, "revision": revision}
 
 
 def _indian(val) -> str:
@@ -1439,9 +1447,9 @@ def _available_months(ws: Workspace) -> tuple:
     if not months:
         return [], ""
     now_ym = datetime.now().strftime("%Y-%m")
-    # Prefer current month or newest upcoming month if scraped; otherwise newest month present
+    # Prefer current month or nearest upcoming month if scraped; otherwise newest month present
     upcoming = [m["month"] for m in months if m["month"] >= now_ym]
-    default_month = upcoming[0] if upcoming else months[0]["month"]
+    default_month = upcoming[-1] if upcoming else months[0]["month"]
     return months, default_month
 
 
@@ -1497,7 +1505,13 @@ class AddonToggleRequest(BaseModel):
 
 @app.patch("/api/renewals/policy/{policy_no:path}/addon")
 def set_policy_addon_toggle(policy_no: str, req: AddonToggleRequest, ws: Workspace = Depends(workspace_for)):
-    """Toggle whether the optional Add-on Premium is excluded ('True' = base premium only)."""
+    with ws.start_lock:
+        if ws.running or ws.checking:
+            raise HTTPException(status_code=409, detail="Wait until the current run finishes to edit premiums.")
+        return _save_addon(ws, policy_no, req)
+
+
+def _save_addon(ws: Workspace, policy_no: str, req: AddonToggleRequest):
     if not os.path.exists(ws.book_db):
         raise HTTPException(status_code=404, detail="Customer book not found")
     pno = _clean_str(policy_no)
@@ -1885,12 +1899,12 @@ def check_dates(req: RunRequest):
     if (end - start).days > 92:
         raise HTTPException(status_code=400, detail="That's more than 3 months of renewals at once — pick a shorter range")
 
-def save_to_book(ws: Workspace, csv_path: str) -> dict:
+def save_to_book(ws: Workspace, csv_path: str, portal_run: str = "") -> dict:
     """Every scrape also updates the customer book. Never fails a run."""
     try:
         conn = customers.connect(ws.book_db)
         try:
-            result = customers.ingest_scrape(conn, csv_path)
+            result = customers.ingest_scrape(conn, csv_path, portal_run)
             result["members"] = customers.ingest_members(conn, os.path.splitext(csv_path)[0] + "_members.csv")
         finally:
             conn.close()
@@ -1924,12 +1938,30 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
         log_append(ws, f"=== {label}: {req.from_date} → {req.to_date} ===")
 
     def worker():
+        # Invalidate the previous list even if Chrome fails before it writes a CSV.
+        portal_run = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        env["PORTAL_RUN_AT"] = portal_run
+        try:
+            conn = book_conn(ws)
+            try:
+                with conn:
+                    customers.record_portal_check(conn, portal_run)
+            finally:
+                conn.close()
+        except Exception as exc:
+            finish(ws, "failed", f"Could not record portal run: {exc}")
+            return
+        cfg = settings(ws)
+        if cfg.get("VOICE_WORKER_URL") and cfg.get("VOICE_TOKEN"):
+            try:
+                voice.worker_call(cfg, "POST", "/api/sync", {"portal_run_at": portal_run, "policies": []})
+            except voice.VoiceError as exc:
+                log_append(ws, f"⚠ Voice service could not receive the new scrape marker: {exc}", "warn")
         log_append(ws, "▶ Phase 1: Scraping Star Health portal…")
         p1_ok = run_script(ws, PHASE1_SCRIPT, env)
         if req.mode == "book":
-            book = save_to_book(ws, ws.book_csv)
-            if p1_ok and not ws.stop_requested:
-                voice_sync_quietly(ws, "after the book update")
+            book = save_to_book(ws, ws.book_csv, portal_run)
+            voice_sync_quietly(ws, "after the book update")
             if ws.stop_requested:
                 log_append(ws, "🛑 Stopped — customers read so far are saved in the book.", "err")
                 finish(ws, "stopped", f"Stopped — {book['read']} customer(s) read so far are saved in the book.")
@@ -1944,9 +1976,8 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
                 log_append(ws, "❌ " + msg, "err")
                 finish(ws, "failed", msg)
             return
-        save_to_book(ws, ws.csv)       # every notice / reminder / grace scrape feeds the book too
-        if p1_ok and not ws.stop_requested:
-            voice_sync_quietly(ws, "after the scrape")
+        save_to_book(ws, ws.csv, portal_run)
+        voice_sync_quietly(ws, "after the scrape")
         if ws.stop_requested:
             log_append(ws, "🛑 Scrape stopped by user.", "err")
             finish(ws, "stopped", "Scrape stopped — customers scraped so far are kept.")
@@ -2039,7 +2070,33 @@ def voice_sync(force: bool = False, ws: Workspace = Depends(workspace_for)):
 
 @app.get("/api/voice/candidates")
 def voice_candidates(ws: Workspace = Depends(workspace_for)):
-    return voice_relay(ws, "GET", "/api/candidates")
+    result = voice_relay(ws, "GET", "/api/candidates")
+    if not isinstance(result, dict) or not result.get("candidates"):
+        return result
+    # Local CSV only. Never carry a WhatsApp result to another term, phone or scrape.
+    reminders = {(r.get("policy_no"), customers.iso_date(r.get("expiry_date")),
+                  customers.ten_digits(r.get("mobile")), r["portal_run_at"]): r
+                 for r in read_rows(ws) if r.get("portal_run_at") and r.get("reminder_sent")}
+    for policy in result["candidates"]:
+        row = reminders.get((policy.get("policy_no"), policy.get("to_date"),
+                             customers.ten_digits(policy.get("mobile")), policy.get("portal_run_at")))
+        if not row:
+            continue
+        if row.get("reminder_from") and row.get("reminder_to"):
+            result["reminder_range"] = [row["reminder_from"], row["reminder_to"]]
+        state = row.get("send_status", "")
+        if row.get("send_target") == "test":
+            label = "Test only"
+        elif state == "Sent" and row.get("send_target") == "customer":
+            label = "Sent"
+        elif state.startswith("Already sent"):
+            label = "Previously logged"
+        elif state.startswith(("Failed", "Unconfirmed")):
+            label = state.split(":")[0]
+        else:
+            label = "Skipped" if state else "Pending"
+        policy["whatsapp_reminder"] = label
+    return result
 
 
 @app.post("/api/voice/batches")
@@ -2124,7 +2181,7 @@ def voice_send_dad_link(ws: Workspace = Depends(workspace_for)):
     if b.get("state") == "awaiting_dad" and b.get("approval_url"):
         text = voice.dad_link_text(b["approval_url"], len(pols))
     elif b.get("dad_approval") == "skipped_by_operator" and b.get("state") in ("approved", "calling"):
-        text = voice.fyi_text(list(dict.fromkeys(p.get("name", "") for p in pols if p.get("dad_excluded") is None)))
+        text = voice.fyi_text(list(dict.fromkeys(p.get("name", "") for p in pols if p.get("dad_excluded") is None and not p.get("portal_skipped"))))
     else:
         return JSONResponse(status_code=409, content={"error": "Nothing to send to Dad — no batch is waiting for him"})
     job = voice.dad_link_job(settings(ws), text)
@@ -2162,7 +2219,7 @@ def list_customers(q: str = "", ws: Workspace = Depends(workspace_for)):
     conn = book_conn(ws)
     try:
         return {"summary": customers.summary(conn),
-                "customers": customers.customers(conn, q, settings(ws)["ADVISOR_PHONE"])}
+                "customers": customers.customers(conn, q, settings(ws)["ADVISOR_PHONE"], limit=None)}
     finally:
         conn.close()
 
@@ -2171,7 +2228,7 @@ def list_customers(q: str = "", ws: Workspace = Depends(workspace_for)):
 def customers_summary(ws: Workspace = Depends(workspace_for)):
     """The book's numbers only — for the Dashboard's 'Coming up' tiles."""
     if not os.path.exists(ws.book_db):
-        return {}
+        return dict(policies=0, due_7_days=0, due_30_days=0, renewed_30_days=0, lapsed_30_days=0)
     conn = book_conn(ws)
     try:
         return customers.summary(conn)
@@ -2209,7 +2266,7 @@ def open_pdf_folder(ws: Workspace = Depends(workspace_for)):
     return {"folder": folder}
 
 
-@app.get("/api/customers/{key}")
+@app.get("/api/customers/{key:path}")
 def get_customer(key: str, ws: Workspace = Depends(workspace_for)):
     conn = book_conn(ws)
     try:
@@ -2224,7 +2281,7 @@ def get_customer(key: str, ws: Workspace = Depends(workspace_for)):
 class MobileRequest(BaseModel):
     mobile: str
 
-@app.post("/api/customers/policy/{policy_no}/mobile")
+@app.post("/api/customers/policy/{policy_no:path}/mobile")
 def set_policy_mobile(policy_no: str, req: MobileRequest, ws: Workspace = Depends(workspace_for)):
     conn = book_conn(ws)
     try:
@@ -2274,10 +2331,28 @@ async def upload_report(file: UploadFile = File(...), ws: Workspace = Depends(wo
 
 class ConfirmSendRequest(BaseModel):
     excluded: List[str] = []
+    revision: str = ""
+
 
 @app.patch("/api/renewals/confirm-send")
 def confirm_send(req: ConfirmSendRequest, ws: Workspace = Depends(workspace_for)):
-    """send_whatsapp = "No" for every excluded policy_no, "Yes" for the rest."""
+    with ws.start_lock:
+        if ws.running or ws.checking:
+            return {"error": "Another operation is running. Review the list again when it finishes."}
+        return _confirm_selection(ws, req)
+
+
+def _confirm_selection(ws: Workspace, req: ConfirmSendRequest):
+    reviewed = None
+    if req.revision:
+        current = _pending_snapshot(ws)
+        if current["revision"] != req.revision:
+            return {"error": "The list or test settings changed. Close and reopen review before sending."}
+        reviewed = {_clean_str(c.get("policy_no")) for c in current["customers"]}
+        if "" in reviewed or len(reviewed) != len(current["customers"]):
+            return {"error": "Missing or duplicate policy numbers. Fetch a fresh list."}
+        if not reviewed.difference(_clean_str(p) for p in req.excluded):
+            return {"error": "Select at least one policy."}
     if not os.path.exists(ws.csv):
         return {"error": "renewals.csv not found"}
     try:
@@ -2291,7 +2366,8 @@ def confirm_send(req: ConfirmSendRequest, ws: Workspace = Depends(workspace_for)
         addon_map = _policy_addon_lookup(ws, [r.get("policy_no", "") for r in rows])
         for row in rows:
             pno = _clean_str(row.get("policy_no", ""))
-            row["send_whatsapp"] = "No" if (pno in excluded or row.get("policy_no", "") in excluded) else "Yes"
+            skip = pno in excluded or (reviewed is not None and pno not in reviewed)
+            row["send_whatsapp"] = "No" if skip else "Yes"
             if pno in addon_map:
                 tmp_item = dict(row)
                 _apply_effective_addon(tmp_item, addon_map[pno])
@@ -2304,12 +2380,14 @@ def confirm_send(req: ConfirmSendRequest, ws: Workspace = Depends(workspace_for)
             writer.writerows(rows)
         safe_replace(tmp, ws.csv)
         n_ex = sum(r["send_whatsapp"] == "No" for r in rows)
-        return {"confirmed": len(rows) - n_ex, "excluded": n_ex}
+        return {"confirmed": len(rows) - n_ex, "excluded": n_ex,
+                "revision": _pending_snapshot(ws)["revision"]}
     except Exception as e:
         return {"error": str(e)}
 
 
 class Phase2Request(BaseModel):
+    revision: str = ""
     mode: str
     from_date: str
     to_date: str
@@ -2321,13 +2399,27 @@ def start_phase2(req: Phase2Request, ws: Workspace = Depends(workspace_for)):
     if s["SAFE_TEST_MODE"] and not _show_phone(s["TEST_NUMBER"]):
         return {"status": "error", "message": "Test mode is on but there's no test number — add it in Settings "
                                               "(or turn test mode off for real customers). Nothing was sent."}
-    if not try_begin(ws, "send", req.mode):
-        return {"status": "error", "message": "The daily check is running — try again in a minute." if ws.checking else "Already running"}
+    with ws.start_lock:
+        if ws.running or ws.checking:
+            return {"status": "error", "message": "The daily check is running — try again in a minute." if ws.checking else "Already running"}
+        if req.revision:
+            current = _pending_snapshot(ws)
+            if current["revision"] != req.revision or current["mode"] != req.mode:
+                return {"status": "error", "message": "Selection changed. Close and reopen review."}
+        begin(ws, "send", req.mode)
     env = ws.script_env(RENEWAL_MODE=req.mode, RENEWAL_FROM=req.from_date, RENEWAL_TO=req.to_date)
     log_append(ws, "▶ Phase 2: Sending WhatsApp messages…")
 
     def worker():
         run_sync(ws, "before sending")       # know what the other computer sent a moment ago
+        if req.revision:
+            try:
+                unchanged = _pending_snapshot(ws)["revision"] == req.revision
+            except Exception:
+                unchanged = False
+            if not unchanged:
+                finish(ws, "failed", "The list changed or could not be verified after sync. Review again before sending.")
+                return
         p2_ok = run_script(ws, PHASE2_SCRIPT, env)
         summary = csv_summary(ws)
         counts = {"sent": summary["sent"], "not_sent": summary["not_sent"]}

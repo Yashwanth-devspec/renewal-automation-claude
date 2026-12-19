@@ -1,5 +1,5 @@
 /** Opens the single live connection (see backendState.ts) and shares it with every screen. */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { eventsUrl } from './api'
 import { BackendContext, type LogLine, type Status } from './backendState'
 
@@ -7,19 +7,43 @@ const MAX_LINES = 2000
 
 export function BackendProvider({ children }: { children: ReactNode }) {
   const [connected, setConnected] = useState(false)
+  const [standby, setStandby] = useState(false)
+  const [generation, setGeneration] = useState(0)
+  const refresh = useCallback(() => setGeneration(n => n + 1), [])
+  // Keep the last good snapshot during outages. Resume reads on return to this tab.
+  useEffect(() => {
+    if (standby) return
+    const update = () => { if (!document.hidden && navigator.onLine) refresh() }
+    const id = window.setInterval(update, 60000)
+    document.addEventListener('visibilitychange', update)
+    window.addEventListener('online', update)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', update)
+      window.removeEventListener('online', update)
+    }
+  }, [refresh, standby])
   // Only the newest dashboard tab stays live. Each live tab holds one connection open, and
   // Chrome allows just 6 per site — old tabs piling up (every update opens one) would
   // leave the newest one "offline". An older tab steps aside, like WhatsApp Web does.
-  const [standby, setStandby] = useState(false)
   const [status, setStatus] = useState<Status | null>(null)
   const [logs, setLogs] = useState<LogLine[]>([])
 
   useEffect(() => {
     // EventSource reconnects by itself and sends Last-Event-ID, so no line is lost or repeated
     const es = new EventSource(eventsUrl(), { withCredentials: true })
-    es.onopen = () => setConnected(true)
+    let reconnecting = false
+    es.onopen = () => { reconnecting = true }
     es.onerror = () => setConnected(false)
-    es.addEventListener('status', (e) => setStatus(JSON.parse((e as MessageEvent).data)))
+    es.addEventListener('status', (e) => {
+      try {
+        const snapshot = JSON.parse((e as MessageEvent).data)
+        if (!snapshot?.csv || typeof snapshot.running !== 'boolean') throw new Error()
+        setStatus(snapshot)
+        setConnected(true)
+        if (reconnecting) { reconnecting = false; refresh() }
+      } catch { setConnected(false) }
+    })
     es.addEventListener('log', (e) => {
       const line: LogLine = JSON.parse((e as MessageEvent).data)
       setLogs(prev => {
@@ -37,7 +61,7 @@ export function BackendProvider({ children }: { children: ReactNode }) {
       channel.postMessage('opened')       // tell older tabs to step aside
     } catch { /* very old browser: every tab stays live */ }
     return () => { es.close(); channel?.close() }
-  }, [])
+  }, [refresh])
 
   if (standby) {
     return (
@@ -54,8 +78,10 @@ export function BackendProvider({ children }: { children: ReactNode }) {
     )
   }
 
+  const refreshKey = JSON.stringify([generation, status?.last_event?.id, status?.last_event?.at,
+    status?.sync?.last, status?.sync?.ok, status?.sync?.on])
   return (
-    <BackendContext.Provider value={{ connected, status, logs, clearLogs: () => setLogs([]) }}>
+    <BackendContext.Provider value={{ refreshKey, refresh, connected, status, logs, clearLogs: () => setLogs([]) }}>
       {children}
     </BackendContext.Provider>
   )

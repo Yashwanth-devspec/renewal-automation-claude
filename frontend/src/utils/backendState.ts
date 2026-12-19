@@ -99,12 +99,14 @@ export interface LogLine {
 }
 
 export interface Backend {
+  refreshKey: string
+  refresh: () => void
   connected: boolean
   status: Status | null
   logs: LogLine[]
   clearLogs: () => void
 }
 
-export const BackendContext = createContext<Backend>({ connected: false, status: null, logs: [], clearLogs: () => {} })
+export const BackendContext = createContext<Backend>({ refreshKey: '', refresh: () => {}, connected: false, status: null, logs: [], clearLogs: () => {} })
 
 export const useBackend = () => useContext(BackendContext)

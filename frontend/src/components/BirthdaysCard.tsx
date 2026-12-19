@@ -1,3 +1,4 @@
+import { useLiveRead } from '../utils/useLiveRead'
 import { useEffect, useState } from 'react'
 import { Cake, Eye, Send, X } from 'lucide-react'
 import { apiFetch } from '../utils/api'
@@ -28,7 +29,7 @@ function Caption({ text }: { text: string }) {
 
 /** Dashboard: today's birthdays (and up to 2 days late), each with its card, and Send wishes. */
 export default function BirthdaysCard() {
-  const { status } = useBackend()
+  const { status, connected, refresh } = useBackend()
   const [groups, setGroups] = useState<Group[]>([])
   const [enabled, setEnabled] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
@@ -37,17 +38,12 @@ export default function BirthdaysCard() {
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
   const running = !!status?.running
-  const eventId = status?.last_event?.id
-
-  useEffect(() => {
-    if (running) return
-    apiFetch('/api/birthdays').then(r => r.json()).then(d => {
-      const list: Group[] = d.groups || []
-      setGroups(list)
-      setEnabled(!!d.enabled)
-      setPicked(new Set(list.filter(g => !g.wished).map(g => g.key)))
-    }).catch(() => { /* the card simply doesn't show */ })
-  }, [running, eventId])
+  const { failed } = useLiveRead(running || sending ? '' : '/api/birthdays', (d: { groups: Group[], enabled: boolean }) => {
+    const list = d.groups || []
+    setGroups(list)
+    setEnabled(!!d.enabled)
+    setPicked(prev => new Set(list.filter(g => !g.wished && (!groups.length || prev.has(g.key))).map(g => g.key)))
+  })
 
   useEffect(() => {
     if (!preview) return
@@ -60,6 +56,7 @@ export default function BirthdaysCard() {
     return () => { if (url) URL.revokeObjectURL(url) }
   }, [preview])
 
+  if (failed) return <div className="banner banner-warn">Birthdays could not be refreshed. <button className="outline-btn btn-sm" onClick={refresh}>Retry</button></div>
   if (!groups.length) return null
   const toSend = groups.filter(g => !g.wished && picked.has(g.key))
   const toggle = (key: string) => setPicked(prev => {
@@ -84,7 +81,7 @@ export default function BirthdaysCard() {
         <b style={{ fontSize: '1.05rem' }}>Birthdays today{today ? ` (${today})` : ''}</b>
         {groups.length > today && <span className="badge badge-grey">{groups.length - today} belated</span>}
         <span style={{ flex: 1 }} />
-        <button className="premium-btn btn-sm" onClick={send} disabled={!enabled || running || sending || !toSend.length}
+        <button className="premium-btn btn-sm" onClick={send} disabled={!connected || !enabled || running || sending || !toSend.length}
           style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <Send size={15} /> Send wishes{toSend.length ? ` (${toSend.length})` : ''}
         </button>

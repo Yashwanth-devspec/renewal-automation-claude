@@ -128,7 +128,7 @@ class WindowsBehaviour(unittest.TestCase):
                "LOCALAPPDATA": r"C:\Users\dad\AppData\Local"}
         edge = os.path.join(env["PROGRAMFILES(X86)"], "Microsoft", "Edge", "Application", "msedge.exe")
         with mock.patch.object(browser.sys, "platform", "win32"), mock.patch.dict(os.environ, env), \
-                mock.patch.object(browser, "CHROME_BINARY", ""), mock.patch("os.path.exists", lambda p: p == edge):
+                mock.patch.object(browser, "CHROME_BINARY", ""), mock.patch("shutil.which", return_value=None), mock.patch("os.path.exists", lambda p: p == edge):
             self.assertEqual(browser.find_chrome(), edge, "no Chrome installed → Edge, which every Windows PC has")
 
     def test_stuck_chrome_closed_without_pkill_on_windows(self):

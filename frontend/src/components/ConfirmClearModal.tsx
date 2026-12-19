@@ -34,7 +34,7 @@ export default function ConfirmClearModal({ total, unsent, lastRun, nextRun, onC
   const lastLabel = lastRun === 'Renewals' ? 'last' : `last ${lastRun}`
 
   return (
-    <div style={{
+    <div className="clear-overlay" role="dialog" aria-label="Replace current list" style={{
       position: 'fixed', inset: 0, zIndex: 1000,
       background: 'rgba(0,0,0,0.75)',
       display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -51,7 +51,7 @@ export default function ConfirmClearModal({ total, unsent, lastRun, nextRun, onC
           <h2 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#152d3b', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
             <AlertTriangle size={18} color="#995505" /> Download the CSV first?
           </h2>
-          <button onClick={onCancel} disabled={downloading}
+          <button aria-label="Close" onClick={onCancel} disabled={downloading}
             style={{ background: 'none', border: 'none', color: '#54697b', cursor: 'pointer', padding: '4px' }}>
             <X size={20} />
           </button>

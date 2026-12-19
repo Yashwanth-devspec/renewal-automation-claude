@@ -1,3 +1,4 @@
+import { lastRun, portalReason } from './portal';
 import { getSettings, loadPolicyFacts, type PolicyFacts, titleCase, uid } from './db';
 import { webhookUrl } from './http';
 import { bestSlot, callable, differentPeople, factLine, inr, MAX_TRIES, policyLine, totalPremium } from './rules';
@@ -9,9 +10,6 @@ export type Placer = (env: Env, s: Settings, req: PlaceCall) => Promise<{ attemp
 
 export const ADVISOR_NAME = 'Shiva';
 const MAX_PER_TICK = 5;
-const DAY_MS = 86_400_000;
-const STALE_BATCH_MS = 3 * DAY_MS;
-const RETRY_SYNC_MS = 7 * DAY_MS;
 const UNKNOWN_AFTER_MS = 2 * 3600_000;
 const SLOT_ORDER: Record<Slot, number> = { morning: 0, lunch: 1, evening: 2 };
 
@@ -84,6 +82,7 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
   const policies = (await db.prepare(`SELECT p.* FROM policies p JOIN batches b ON b.id = p.batch_id
       WHERE b.state IN ('approved', 'calling')`).all<PolicyRow>()).results;
   const facts = await loadPolicyFacts(db, policies);
+  const latest = await lastRun(db);
   const due: Due[] = [];
   // Test mode rehearses each customer once per batch on the test number, and leaves their tries alone.
   const test = s.callTestMode;
@@ -95,36 +94,45 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
 
   for (const b of batches) {
     const mine = facts.filter((f) => f.policy.batch_id === b.id);
-    if (b.state === 'approved') {
-      const fresh = Math.max(Date.parse(b.data_synced_at) || 0, ...mine.map((f) => Date.parse(f.policy.synced_at) || 0));
-      if (nowMs - fresh > STALE_BATCH_MS) { stale.push(b.id); continue; }
-    }
+    const skippedPortal = new Set<string>(JSON.parse(b.portal_skipped || '[]'));
     const dadExcluded: Record<string, string> = JSON.parse(b.dad_excluded || '{}');
     const inBatch = new Set<string>(JSON.parse(b.policy_nos));
     const createdDay = istDate(new Date(b.created_at));
     let pending = 0;
     for (const f of mine) {
       const p = f.policy;
-      if (!inBatch.has(p.policy_no) || p.policy_no in dadExcluded) continue;
+      if (skippedPortal.has(p.policy_no) || !inBatch.has(p.policy_no) || p.policy_no in dadExcluded) continue;
       if (test && rehearsed.has(`${b.id}|${p.policy_no}`)) continue;
       const first = test || p.cycle_attempts === 0;
       const retry = !first && p.next_try_at !== null && p.cycle_attempts < MAX_TRIES;
       if (!first && !retry) continue;
       const reason = callable(p, f.contact, f.ctx, today, s, { allowPastDue: first && p.to_date < createdDay });
-      if (retry && !reason && nowMs - (Date.parse(p.synced_at) || 0) > RETRY_SYNC_MS) { skip('stale_sync'); continue; }
+      const blocked = portalReason(p, latest, today);
+      if (!p.renewed && blocked) {
+        skippedPortal.add(p.policy_no);
+        skip(blocked);
+        continue;
+      }
       const dueNow = first ? SLOT_ORDER[slot] >= SLOT_ORDER[bestSlot(f.contact)] : Date.parse(p.next_try_at ?? '') <= nowMs;
       if (reason) { if (dueNow) skip(reason); continue; }
       pending += 1;
       if (dueNow) due.push({ f, batch: b, tryNo: p.cycle_attempts + 1 });
     }
+    if (skippedPortal.size) {
+      const ids = JSON.stringify([...skippedPortal]);
+      await db.batch([
+        db.prepare('UPDATE batches SET portal_skipped = ? WHERE id = ?').bind(ids, b.id),
+        ...(test ? [] : [db.prepare('UPDATE policies SET next_try_at = NULL WHERE batch_id = ? AND policy_no IN (SELECT value FROM json_each(?))').bind(b.id, ids)]),
+      ]);
+    }
     if (!pending) {
       const waiting = await db.prepare(`SELECT COUNT(*) AS n FROM calls WHERE batch_id = ? AND result_at IS NULL
           AND disposition IS NULL`).bind(b.id).first<number>('n');
-      if (!waiting) finished.push(b.id);
+      if (!waiting) (skippedPortal.size ? stale : finished).push(b.id);
     }
   }
   const mark = (ids: string[], state: string) => ids.length
-    ? db.prepare(`UPDATE batches SET state = ? WHERE id IN (SELECT value FROM json_each(?))`).bind(state, JSON.stringify(ids)).run()
+    ? db.prepare(`UPDATE batches SET state = ? WHERE state IN ('approved','calling') AND id IN (SELECT value FROM json_each(?))`).bind(state, JSON.stringify(ids)).run()
     : null;
   await mark(stale, 'stale');
   await mark(finished, 'done');
@@ -138,8 +146,40 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
   });
 
   let placed = 0;
-  for (const group of ordered) {
+  for (const planned of ordered) {
     if (placed >= (test ? 1 : MAX_PER_TICK)) { skip('paced'); continue; }
+    // A sync can arrive between two phone calls. Never reuse a changed group payload.
+    const current = (await db.prepare(`SELECT p.* FROM policies p JOIN batches b ON b.id=p.batch_id
+      WHERE b.state IN ('approved','calling') AND p.policy_no IN (SELECT value FROM json_each(b.policy_nos))
+        AND p.policy_no IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(planned.map(d => d.f.policy.policy_no))).all<PolicyRow>()).results;
+    const watermark = await lastRun(db);
+    const changed: D1PreparedStatement[] = [];
+    const group = planned.filter(d => {
+      const prev = d.f.policy;
+      const p = current.find(row => row.policy_no === prev.policy_no);
+      if (p && p.batch_id === d.batch.id && !p.renewed && portalReason(p, watermark, today)) {
+        changed.push(
+          db.prepare("UPDATE batches SET portal_skipped=json_insert(portal_skipped, '$[#]', ?) WHERE id=?").bind(p.policy_no, d.batch.id),
+          ...(test ? [] : [db.prepare("UPDATE policies SET next_try_at=NULL WHERE batch_id=? AND policy_no=?").bind(d.batch.id, p.policy_no)]),
+        );
+        skip('changed_before_call');
+        return false;
+      }
+      if (!p || p.batch_id !== d.batch.id || p.mobile !== prev.mobile || p.renewed ||
+          p.to_date !== prev.to_date || p.synced_at !== prev.synced_at || p.cycle_attempts !== prev.cycle_attempts ||
+          p.next_try_at !== prev.next_try_at || p.portal_run_at !== prev.portal_run_at) {
+        skip('changed_before_call');
+        return false;
+      }
+      return true;
+    });
+    if (changed.length) {
+      await db.batch(changed);
+      // Don't dial any member of a changed group on this tick.
+      continue;
+    }
+    if (!group.length) continue;
     const mobile = group[0].f.policy.mobile;
     const nos = group.map((d) => d.f.policy.policy_no);
     const tryNo = Math.max(...group.map((d) => d.tryNo));

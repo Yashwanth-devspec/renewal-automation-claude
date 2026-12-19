@@ -24,6 +24,12 @@ from datetime import date, timedelta, datetime
 import pandas as pd
 
 SCHEMA = """
+-- Separate from mutable customer data. Empty policy_no marks even an empty run.
+CREATE TABLE IF NOT EXISTS portal_checks (
+    policy_no TEXT NOT NULL, to_date TEXT NOT NULL, run_at TEXT NOT NULL, seen_at TEXT NOT NULL,
+    PRIMARY KEY (policy_no, to_date)
+);
+
 CREATE TABLE IF NOT EXISTS policies (
     policy_no          TEXT PRIMARY KEY,
     previous_policy_no TEXT DEFAULT '',
@@ -240,8 +246,21 @@ def ingest_members(conn, path: str) -> int:
     return count
 
 
-def ingest_scrape(conn, csv_path: str) -> dict:
-    """Save every customer from a renewal scrape (renewals.csv format) into the book."""
+def record_portal_check(conn, run_at: str, policy_no: str = "", to_date: str = "", seen_at: str = ""):
+    """UTC ISO timestamps. Older laptop snapshots must never move a check backwards."""
+    if not run_at or (policy_no and (not to_date or not seen_at or seen_at < run_at)):
+        return
+    conn.execute("""INSERT INTO portal_checks VALUES (?, ?, ?, ?)
+        ON CONFLICT(policy_no, to_date) DO UPDATE SET run_at=excluded.run_at, seen_at=excluded.seen_at
+        WHERE (excluded.run_at, excluded.seen_at) > (portal_checks.run_at, portal_checks.seen_at)""",
+        (policy_no, to_date, run_at, seen_at))
+
+
+def ingest_scrape(conn, csv_path: str, portal_run: str = "") -> dict:
+    """An imported or leftover CSV can update the book but cannot authorise calls."""
+    if portal_run:
+        with conn:
+            record_portal_check(conn, portal_run)
     try:
         df = pd.read_csv(csv_path, dtype=str).fillna("")
     except (FileNotFoundError, pd.errors.EmptyDataError):
@@ -264,6 +283,8 @@ def ingest_scrape(conn, csv_path: str) -> dict:
                 "dob": clean(r.get("dob")),
                 "pdf_path": clean(r.get("pdf_path")),
             }
+            if portal_run and r.get("portal_run_at") == portal_run:
+                record_portal_check(conn, portal_run, pno, values["to_date"], clean(r.get("portal_seen_at")))
             if _upsert(conn, pno, values, "scrape", ten_digits(r.get("mobile")), "portal"):
                 added += 1
             else:
@@ -558,7 +579,7 @@ def _flags(mobile: str, names: list, advisor_phone: str) -> list:
     return flags
 
 
-def customers(conn, query: str = "", advisor_phone: str = "", limit: int = 300) -> list:
+def customers(conn, query: str = "", advisor_phone: str = "", limit: int | None = 300) -> list:
     """One card per mobile number (a policy without a number gets its own card), current policies only."""
     today = date.today()
     q = clean(query)
@@ -584,6 +605,7 @@ def customers(conn, query: str = "", advisor_phone: str = "", limit: int = 300) 
         upcoming = [v for v in views if v["to_date"]]
         nxt = min(upcoming, key=lambda v: v["to_date"]) if upcoming else None
         cards.append({"mobile": mobile, "names": [n.title() for n in names], "policies": len(pols),
+                      "terms": [{"date": v["to_date"], "status": v["status"]} for v in views],
                       "next_due": nxt["to_date"] if nxt else "", "next_status": nxt["status"] if nxt else None,
                       "key": key, "flags": _flags(mobile, names, advisor_phone)})
     cards.sort(key=lambda c: (c["next_due"] or "9999", c["mobile"] or "z"))

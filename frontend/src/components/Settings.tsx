@@ -91,9 +91,12 @@ export default function Settings() {
 
   useEffect(() => {
     apiFetch('/api/config')
-      .then(r => r.json())
+      .then(r => {
+        if (!r.ok) throw new Error()
+        return r.json()
+      })
       .then(d => {
-        if (!d || typeof d !== 'object') return
+        if (!d || typeof d !== 'object' || !('SAFE_TEST_MODE' in d)) throw new Error()
         const c: Config = {
           SAFE_TEST_MODE: Boolean(d.SAFE_TEST_MODE),
           TEST_NUMBER: toTenDigits(d.TEST_NUMBER ?? ''),
@@ -139,11 +142,15 @@ export default function Settings() {
     requestAnimationFrame(() => { box?.focus(); box?.setSelectionRange(at + token.length, at + token.length) })
   }
 
+  const [saving, setSaving] = useState(false)
   const handleSave = async () => {
+    if (!loaded || saving) return
+    setSaving(true)
     setStatus({ type: '', msg: 'Saving…' })
     try {
       const res = await apiFetch('/api/config', { method: 'POST', body: JSON.stringify(config) })
       const data = await res.json()
+      if (!res.ok) throw new Error()
       if (data.status === 'ok' && data.warning) {
         setSaved(config)
         setStatus({ type: 'error', msg: data.warning })
@@ -152,15 +159,15 @@ export default function Settings() {
         setStatus({ type: 'success', msg: 'Settings saved successfully' })
         setTimeout(() => setStatus(s => (s.type === 'success' ? { type: '', msg: '' } : s)), 3000)
       } else {
-        setStatus({ type: 'error', msg: (data.errors || []).join(' · ') })
+        setStatus({ type: 'error', msg: (data.errors || []).join(' · ') || data.detail || 'Could not save settings.' })
       }
     } catch {
       setStatus({ type: 'error', msg: 'Could not save — check the connection.' })
-    }
+    } finally { setSaving(false) }
   }
 
   const template = (key: TemplateKey, title: string, help: string) => (
-    <div style={{ display: 'grid', gap: '1rem', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', marginBottom: '1.5rem' }}>
+    <div style={{ display: 'grid', gap: '1rem', gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))', marginBottom: '1.5rem' }}>
       <div>
         <label className="field-label" style={{ color: 'var(--text-main)', fontWeight: 600 }}>{title}</label>
         <div className="field-help" style={{ marginTop: 0, marginBottom: '0.5rem' }}>{help}</div>
@@ -367,7 +374,7 @@ export default function Settings() {
           {!status.type && (dirty ? <span style={{ color: '#925006' }}>● You have unsaved changes</span>
                                   : <span style={{ color: '#54697b' }}>{status.msg || 'All changes saved'}</span>)}
         </div>
-        <button className="premium-btn" onClick={handleSave} disabled={!loaded}
+        <button className="premium-btn" onClick={handleSave} disabled={!loaded || saving}
           style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0.7rem 1.6rem', fontWeight: 600 }}>
           <Save size={18} /> Save Settings
         </button>

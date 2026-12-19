@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
-from datetime import date, datetime, timezone
+from datetime import date
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,7 +21,7 @@ import voice  # noqa: E402
 
 TODAY = date(2026, 12, 19)
 KEYS = {"policy_no", "mobile", "name", "product", "premium", "sum_insured", "cumulative_bonus", "addon_premium",
-        "members", "to_date", "renewed", "checked_at"}
+        "members", "to_date", "renewed", "checked_at", "portal_run_at"}
 
 
 def PN(n: int) -> str:
@@ -74,21 +74,65 @@ class Payload(unittest.TestCase):
         for secret in ("LAKSHMI", "1980"):
             self.assertNotIn(secret, text)
 
-    def test_checked_at_is_when_the_portal_last_showed_the_policy(self):
-        """Data age must come from the last scrape that saw the policy, not from when the dashboard pushed."""
-        self.policy(PN(1), fake_mobile(1), "2026-12-29")
-        with self.conn:
-            self.conn.execute("UPDATE policies SET updated_at = ? WHERE policy_no = ?", ("2026-12-10T09:30:00", PN(1)))
-        [p] = voice.policies_payload(self.conn, TODAY)
-        local = datetime(2026, 12, 10, 9, 30).astimezone(timezone.utc)
-        self.assertEqual(p["checked_at"], local.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    def scrape(self, run="2026-12-10T04:00:00.000Z", seen="2026-12-10T04:01:00.000Z"):
+        path = os.path.join(self.dir, "renewals.csv")
+        with open(path, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["policy_no", "expiry_date", "mobile", "portal_run_at", "portal_seen_at"])
+            writer.writerow([PN(1), "29-12-2026", fake_mobile(1), run, seen])
+        book.ingest_scrape(self.conn, path, run)
+        return path
 
-    def test_checked_at_unknown_reads_as_very_old(self):
-        self.policy(PN(1), fake_mobile(1), "2026-12-29")
-        with self.conn:
-            self.conn.execute("UPDATE policies SET updated_at = '', first_seen = '' WHERE policy_no = ?", (PN(1),))
+    def test_portal_date_survives_reports_and_hand_edits(self):
+        self.scrape()
+        report = os.path.join(self.dir, "report.csv")
+        with open(report, "w") as f:
+            f.write("policy_number,premium\n" + PN(1) + ",23000\n")
+        book.ingest_report(self.conn, report)
+        book.set_mobile(self.conn, PN(1), fake_mobile(9))
+        book.set_manual_status(self.conn, PN(1), "pending")
+        book.set_exclude_addon(self.conn, PN(1), True)
         [p] = voice.policies_payload(self.conn, TODAY)
-        self.assertEqual(p["checked_at"], "1970-01-01T00:00:00Z")
+        self.assertEqual(p["checked_at"], "2026-12-10T04:01:00.000Z")
+        self.assertEqual(p["portal_run_at"], "2026-12-10T04:00:00.000Z")
+
+    def test_legacy_data_has_no_portal_date(self):
+        self.policy(PN(1), fake_mobile(1), "2026-12-29")
+        [p] = voice.policies_payload(self.conn, TODAY)
+        self.assertEqual(p["checked_at"], "")
+        self.assertEqual(p["portal_run_at"], "")
+
+    def test_different_term_never_inherits_sighting(self):
+        self.scrape()
+        self.policy(PN(1), fake_mobile(1), "2026-12-30")
+        [p] = voice.policies_payload(self.conn, TODAY)
+        self.assertFalse(p["checked_at"])
+
+    def test_empty_or_interrupted_scrape_cannot_refresh_old_csv(self):
+        old = self.scrape()
+        run = "2026-12-19T04:00:00.000Z"
+        book.ingest_scrape(self.conn, old, run)
+        with mock.patch.object(voice, "worker_call") as send:
+            voice.sync(SETTINGS, self.conn, TODAY)
+        payload = send.call_args.args[-1]
+        self.assertEqual(payload["portal_run_at"], run)
+        self.assertEqual(payload["policies"][0]["portal_run_at"], "2026-12-10T04:00:00.000Z")
+
+    def test_sync_keeps_newest_sighting_across_devices(self):
+        import sync
+        self.scrape()
+        db = self.conn.execute("PRAGMA database_list").fetchone()[2]
+        history = os.path.join(self.dir, "history.csv")
+        old = sync.snapshot(db, history)
+        self.scrape("2026-12-19T04:00:00.000Z", "2026-12-19T04:01:00.000Z")
+        new = sync.snapshot(db, history)
+        other = os.path.join(self.dir, "other.db")
+        for snapshot in [new, old, old]:
+            sync.merge(other, history, snapshot)
+        conn = book.connect(other)
+        self.addCleanup(conn.close)
+        [p] = voice.policies_payload(conn, TODAY)
+        self.assertEqual(p["checked_at"], "2026-12-19T04:01:00.000Z")
 
     def test_excluded_addon_is_not_sent(self):
         self.policy(PN(1), fake_mobile(1), "2026-12-29", addon_premium="1200", premium="25000")

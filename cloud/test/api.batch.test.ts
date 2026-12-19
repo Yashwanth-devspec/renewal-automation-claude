@@ -6,9 +6,10 @@ const post = (path: string, body: unknown = {}) => call(path, { method: 'POST', 
 const batchRow = (id = 'b1') => DB().prepare('SELECT * FROM batches WHERE id = ?').bind(id).first<Record<string, unknown>>();
 
 async function seed(state = 'approved', nos = ['A', 'B'], id = 'b1') {
+  const seen = new Date().toISOString();
   await DB().batch([
-    ...nos.map((no, i) => DB().prepare(`INSERT OR REPLACE INTO policies (policy_no, mobile, name, to_date, synced_at, batch_id)
-        VALUES (?, ?, ?, '2026-12-28', 'x', ?)`).bind(no, fakeMobile(i + 1), `CUSTOMER ${i + 1}`, id)),
+    ...nos.map((no, i) => DB().prepare(`INSERT OR REPLACE INTO policies (policy_no, mobile, name, to_date, synced_at, portal_run_at, batch_id)
+        VALUES (?, ?, ?, '2026-12-28', ?, ?, ?)`).bind(no, fakeMobile(i + 1), `CUSTOMER ${i + 1}`, seen, seen, id)),
     DB().prepare(`INSERT INTO batches (id, created_at, state, dad_approval, policy_nos, token, expires_at, data_synced_at)
         VALUES (?, '2026-12-19T03:00:00.000Z', ?, ?, ?, ?, '2999-01-01T00:00:00.000Z', 'x')`)
       .bind(id, state, state === 'awaiting_dad' ? 'pending' : 'approved', JSON.stringify(nos), `tok-${id}`),

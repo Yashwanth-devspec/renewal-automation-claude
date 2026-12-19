@@ -23,7 +23,7 @@ async function contact(n: number, o: Record<string, unknown> = {}) {
 }
 async function policy(no: string, n: number, o: Record<string, unknown> = {}, now = MON_1030) {
   const row = { policy_no: no, mobile: fakeMobile(n), name: `CUSTOMER ${n}`, product: 'FAMILY HEALTH OPTIMA',
-    premium: '12500', sum_insured: '500000', to_date: '2026-12-28', synced_at: hoursBefore(now, 1), batch_id: 'b1', ...o };
+    premium: '12500', sum_insured: '500000', to_date: '2026-12-28', portal_run_at: hoursBefore(now, 1), synced_at: hoursBefore(now, 1), batch_id: 'b1', ...o };
   const keys = Object.keys(row);
   await DB().prepare(`INSERT INTO policies (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`)
     .bind(...Object.values(row)).run();
@@ -141,7 +141,7 @@ describe('dispatchTick — retries', () => {
     await batch(['A'], { state: 'calling' });
     const r = await tick();
     expect(r.placed).toBe(0);
-    expect(r.skipped.stale_sync).toBe(1);
+    expect(r.skipped.portal_old).toBe(1);
   });
 
   it('never retries after the due date', async () => {
@@ -312,5 +312,45 @@ describe('dispatchTick — test mode is a rehearsal that leaves customers untouc
     expect((await tick(later)).placed).toBe(0);
     expect(placed).toHaveLength(1);
     expect(await batchState()).toBe('done');
+  });
+});
+
+describe('recheck portal evidence at dial time', () => {
+  it.each([0, 1])('blocks an aged policy after approval, attempts=%i', async attempts => {
+    await contact(1);
+    const old = hoursBefore(MON_1030, 48);
+    await policy('A', 1, { portal_run_at: old, synced_at: old, cycle_attempts: attempts,
+      next_try_at: attempts ? hoursBefore(MON_1030, 1) : null });
+    await batch(['A'], { state: attempts ? 'calling' : 'approved' });
+    expect((await tick()).placed).toBe(0);
+    expect(await batchState()).toBe('stale');
+    expect((await pol('A'))?.next_try_at).toBeNull();
+  });
+  it('permits a yesterday retry but leaves out a policy missing from a newer scrape', async () => {
+    const run = hoursBefore(MON_1030, 24);
+    await DB().prepare('INSERT INTO portal_snapshot VALUES (1, ?)').bind(run).run();
+    for (const n of [1, 2]) {
+      const time = n === 1 ? run : hoursBefore(MON_1030, 25);
+      await contact(n);
+      await policy(String(n), n, { portal_run_at: time, synced_at: time,
+        cycle_attempts: 1, next_try_at: hoursBefore(MON_1030, 1) });
+    }
+    await batch(['1','2'], { state:'calling' });
+    expect((await tick()).placed).toBe(1);
+    expect(placed[0].to).toBe(fakeMobile(1));
+    await DB().prepare("UPDATE calls SET disposition='will_pay'").run();
+    await tick();
+    expect(await batchState()).toBe('stale');
+    expect(await DB().prepare('SELECT portal_skipped FROM batches').first('portal_skipped')).toBe('["2"]');
+  });
+  it('a newer scrape arriving between calls blocks the second dial', async () => {
+    await contact(1); await contact(2); await policy('A',1); await policy('B',2); await batch(['A','B']);
+    const result = await dispatchTick(testEnv, MON_1030, async () => {
+      await DB().prepare('INSERT INTO portal_snapshot VALUES (1, ?)').bind(MON_1030.toISOString()).run();
+      return { attemptId:'one' };
+    });
+    expect(result.placed).toBe(1);
+    expect(result.skipped.changed_before_call).toBe(1);
+    expect(await DB().prepare('SELECT portal_skipped FROM batches').first('portal_skipped')).toBe('["B"]');
   });
 });

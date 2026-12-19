@@ -157,7 +157,7 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
             onOpenMonth={m => { setMonthNav(prev => ({ month: m, seq: prev.seq + 1 })); setActiveTab('monthly') }} />}
           {tab === 'customers' && <CustomersPage filter={customersFilter} onFilter={setCustomersFilter} />}
           {tab === 'monthly' && <MonthlyRegister requestedMonth={monthNav.month} navSeq={monthNav.seq} />}
-          {tab === 'calls' && <CallsPage />}
+          {tab === 'calls' && <CallsPage onScrape={() => setActiveTab('dashboard')} />}
           {tab === 'schedules' && <RenewedSchedules />}
           {tab === 'notices' && <DataTable />}
           {tab === 'settings' && <SettingsPage />}

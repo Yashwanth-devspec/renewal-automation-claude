@@ -19,8 +19,9 @@ const json = (path: string, body?: unknown) =>
   call(path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) });
 const hook = (payload: unknown) => call(`/sarvam/webhook?key=test-webhook-secret`,
   { method: 'POST', body: JSON.stringify(payload), headers: { 'Content-Type': 'application/json' } }, false);
+const scrape = new Date().toISOString();
 const pol = (n: number, name: string, o: Record<string, unknown> = {}) => ({
-  policy_no: `P/${n}`, mobile: fakeMobile(n), name, product: 'Family Health Optima', premium: '12500',
+  portal_run_at: scrape, checked_at: scrape, policy_no: `P/${n}`, mobile: fakeMobile(n), name, product: 'Family Health Optima', premium: '12500',
   sum_insured: '500000', to_date: addDays(today, 6), renewed: false, ...o,
 });
 const policies = [pol(1, 'RAMESH K'), pol(2, 'LAKSHMI P'), pol(3, 'ANU S')];
@@ -41,7 +42,7 @@ describe('end-to-end acceptance (Sarvam faked)', () => {
     await call('/api/settings', { method: 'PUT', body: JSON.stringify({ callTestMode: false, testNumber: '9876543210',
       dadPhone: '9999999999', consentRequired: true }) });
     // 1. Operator's laptop syncs; the 3 test policies appear once they agreed to calls; a batch goes to Dad.
-    await json('/api/sync', { synced_at: new Date().toISOString(), policies });
+    await json('/api/sync', { portal_run_at: scrape, synced_at: new Date().toISOString(), policies });
     for (const n of [1, 2, 3]) await call(`/api/contacts/${fakeMobile(n)}`, { method: 'PATCH', body: JSON.stringify({ call_consent: 'yes' }) });
     const cand = await (await json(`/api/candidates?today=${today}`)).json<{ candidates: { policy_no: string }[] }>();
     expect(cand.candidates.map((c) => c.policy_no).sort()).toEqual(['P/1', 'P/2', 'P/3']);
@@ -88,7 +89,7 @@ describe('end-to-end acceptance (Sarvam faked)', () => {
     expect(await DB().prepare("SELECT dialled_number FROM calls WHERE kind = 'dad_evening'").first('dialled_number')).toBe('9999999999');
 
     // 7. A later sync showing Ramesh renewed keeps his promise.
-    await json('/api/sync', { synced_at: new Date().toISOString(), policies: [pol(1, 'RAMESH K', { renewed: true })] });
+    await json('/api/sync', { portal_run_at: scrape, synced_at: new Date().toISOString(), policies: [pol(1, 'RAMESH K', { renewed: true })] });
     expect(await DB().prepare("SELECT state FROM promises WHERE policy_no = 'P/1'").first('state')).toBe('kept');
   });
 });

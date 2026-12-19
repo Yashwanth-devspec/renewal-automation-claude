@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react'
+import { useLiveRead } from '../utils/useLiveRead'
+import { useState } from 'react'
 import { CheckCircle, XCircle, AlertCircle, Clock } from 'lucide-react'
-import { apiFetch } from '../utils/api'
 import { useBackend } from '../utils/backendState'
 
 // One row of renewals.csv — send_status / sent_at are written by phase 2.
@@ -21,24 +21,8 @@ const statusKind = (s: string) =>
 export default function SendLog() {
   const csvVersion = useBackend().status?.csv.version
   const [rows, setRows] = useState<LogRow[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-
-  const fetchLog = async () => {
-    setError('')
-    try {
-      const res = await apiFetch('/api/csv')
-      const data = await res.json()
-      setRows(data.rows || [])
-    } catch (e: any) {
-      setError(e.message || 'Failed to load log.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  // Re-read whenever renewals.csv changes (each send updates it)
-  useEffect(() => { fetchLog() }, [csvVersion])
+  const { loading, failed } = useLiveRead('/api/csv', (data: { rows: LogRow[] }) => setRows(data.rows || []), 0, csvVersion)
+  const error = failed ? 'Could not refresh results. Retry from the dashboard.' : ''
 
   const getStatusIcon = (status: string) => {
     switch (statusKind(status)) {
@@ -86,7 +70,7 @@ export default function SendLog() {
       )}
 
       {/* Table */}
-      {loading ? (
+      {loading && !rows.length ? (
         <div style={{ padding: '2rem', textAlign: 'center', color: '#54697b' }}>Loading log…</div>
       ) : error ? (
         <div style={{ padding: '2rem', textAlign: 'center', color: '#da373c' }}>{error}</div>

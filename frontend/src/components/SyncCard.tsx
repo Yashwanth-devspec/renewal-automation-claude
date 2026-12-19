@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useLiveRead } from '../utils/useLiveRead'
+import { useState } from 'react'
+import { useBackend } from '../utils/backendState'
 import { RefreshCw, Lock, Eye, EyeOff, KeyRound } from 'lucide-react'
 import { apiFetch } from '../utils/api'
 import { describeScrapedAt } from '../utils/format'
@@ -36,13 +38,9 @@ export default function SyncCard() {
     // sync off (first time, or just turned off): fill in the most likely Drive folder
     if (!x.on) setFolder(f => f || (x.suggested.find(s => s.exists) || x.suggested[0])?.path || '')
   }
-  const load = (d?: SyncInfo) => {
-    if (d) { show(d); return }
-    apiFetch('/api/sync').then(r => r.ok ? r.json() : null).then(x => { if (x) show(x) })
-      .catch(() => { /* not the desktop install */ })
-  }
-  useEffect(() => { load() }, [])
-  if (!info) return null
+  const { status, refresh } = useBackend()
+  const { failed } = useLiveRead(status?.sync && !busy ? '/api/sync' : '', show)
+  if (!info) return failed ? <button className="outline-btn" onClick={refresh}>Retry loading Drive settings</button> : null
 
   const call = async (path: string, body?: object) => {
     setBusy(true); setMsg({ type: '', text: '' })
@@ -50,7 +48,8 @@ export default function SyncCard() {
       const res = await apiFetch(path, { method: 'POST', ...(body ? { body: JSON.stringify(body) } : {}) })
       const d = await res.json()
       if (!res.ok) { setMsg({ type: 'error', text: d.detail || 'That did not work' }); return }
-      load(d)
+      show(d)
+      if (d.status?.ok === false) setMsg({ type: 'error', text: d.status.error || 'Drive sync failed' })
       if (path.endsWith('/setup')) { setPass(''); setPass2(''); setMsg({ type: 'ok', text: 'Sync is on.' }) }
     } catch { setMsg({ type: 'error', text: 'Could not reach the app.' }) }
     finally { setBusy(false) }
@@ -63,10 +62,11 @@ export default function SyncCard() {
       <h3><RefreshCw size={18} color="#005e56" /> Sync between computers</h3>
       <p className="sub">
         Keeps <b>one customer register</b> on every computer (dad's laptop, your Mac): customers, family members and
-        birthdays, what was already sent and who was already wished — never a duplicate. It goes through a shared
+        birthdays, send history and birthday wishes. Wait for both computers to sync before switching devices. It goes through a shared
         Google Drive folder, <b>encrypted with your passphrase</b>: Google only ever sees scrambled files.
       </p>
 
+      {failed && <div className="banner banner-warn" role="alert">Drive status may be out of date. <button className="outline-btn btn-sm" onClick={refresh}>Retry</button></div>}
       {info.on ? (
         <div style={{ display: 'grid', gap: 8, fontSize: '0.9rem' }}>
           <div>Status: {info.status.ok === false
