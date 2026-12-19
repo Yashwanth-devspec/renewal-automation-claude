@@ -153,3 +153,11 @@ button:disabled { cursor: not-allowed; }
 .calls-page .kpi:hover { border-color: var(--accent-color); }
 .current-list .section-title { text-transform: none; color: var(--text-main); }
 .btn-warn { background: #a95106; }
+.calls-steps { list-style: none; margin: 0; padding: 14px 16px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.calls-steps li { display: flex; flex-direction: column; gap: 3px; font-size: .84rem; padding-left: 12px; border-left: 3px solid #9dd8cd; }
+.calls-steps li span { color: var(--text-muted); font-size: .78rem; line-height: 1.4; }
+.reason-group { margin-top: 14px; border-top: 1px solid var(--card-border); padding-top: 12px; }
+.reason-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 4px; }
+.reason-head .desc { font-size: .8rem; margin-top: 2px; }
+@media (max-width: 900px) { .calls-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 680px) { .calls-steps { grid-template-columns: 1fr; } .reason-head { flex-direction: column; } }

@@ -95,6 +95,16 @@ describe('POST /api/sync', () => {
 });
 
 describe('GET /api/candidates', () => {
+  it('left out lists only policies still to come, each with its due date, so marking one never makes it vanish', async () => {
+    await sync([
+      pol({ policy_no: 'P/OLD', mobile: fakeMobile(1), name: 'EXPIRED', to_date: '2026-12-15' }),
+      pol({ policy_no: 'P/NEW', mobile: fakeMobile(2), name: 'SOON', to_date: '2026-12-23', premium: '18000' }),
+    ]);
+    const b = await (await call('/api/candidates?today=2026-12-19'))
+      .json<{ excluded: { policy_no: string; reason: string; to_date: string; premium: string }[] }>();
+    expect(b.excluded).toEqual([expect.objectContaining({ policy_no: 'P/NEW', reason: 'no_consent', to_date: '2026-12-23', premium: '18000' })]);
+  });
+
   it('lists due policies in order, with exclusions and their reasons', async () => {
     await testEnv.DB.prepare("INSERT INTO settings (key, value) VALUES ('consentRequired', 'false')").run();
     await sync([
@@ -107,7 +117,7 @@ describe('GET /api/candidates', () => {
     const r = await call('/api/candidates?today=2026-12-19');
     const b = await r.json<{ candidates: { policy_no: string }[]; excluded: { policy_no: string; reason: string }[] }>();
     expect(b.candidates.map((c) => c.policy_no)).toEqual(['P/1', 'P/2', 'P/3']);
-    expect(b.excluded).toEqual([{ policy_no: 'P/4', name: 'Done', mobile: fakeMobile(4), reason: 'renewed' }]);
+    expect(b.excluded).toEqual([{ policy_no: 'P/4', name: 'Done', mobile: fakeMobile(4), reason: 'renewed', to_date: '2026-12-22', premium: '25000' }]);
   });
 
   it('a number shared by different people is left out and flagged; one person with several policies is not (I6)', async () => {

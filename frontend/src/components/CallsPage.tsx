@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   PhoneCall, RefreshCw, Send, CheckCircle2, AlertCircle, Copy, Wallet, PhoneIncoming, ListChecks, Clock,
@@ -14,7 +14,7 @@ type Candidate = {
   policy_no: string, mobile: string, name: string, display_name: string, premium: string, to_date: string,
   preferred_language: string | null, call_consent: string, last_outcome: Outcome, claimed_paid_but_pending: boolean,
 }
-type Excluded = { policy_no: string, name: string, mobile: string, reason: string }
+type Excluded = { policy_no: string, name: string, mobile: string, reason: string, to_date?: string, premium?: string }
 type BatchPolicy = { policy_no: string, name: string, premium: string, to_date: string, renewed: number,
   cycle_attempts: number, next_try_at: string | null, dad_excluded: string | null, last_outcome: Outcome }
 type Batch = { id: string, state: string, dad_approval: string, created_at: string, expires_at: string | null,
@@ -43,6 +43,21 @@ const REASON: Record<string, string> = {
   claims_paid: 'Said they paid', open_promise: 'Promised to pay', past_due: 'Due date passed', too_early: 'Not due yet',
   retry_scheduled: 'Retry already booked (see Upcoming tries)', shared_mobile: 'One number, different names',
 }
+// Left out, grouped: what each reason means and what (if anything) to do — the ones you can act on first
+const REASON_HELP: [string, string][] = [
+  ['no_consent', 'Mark a customer once Dad is happy for them to get a call from his assistant. It is remembered for every later renewal.'],
+  ['shared_mobile', 'This mobile is on policies of different people (an office or agent number?). Call together only if they are one family.'],
+  ['wrong_number', 'A call reached the wrong person. Correct the mobile on the portal, then mark it fixed.'],
+  ['invalid_mobile', 'The portal has no usable 10-digit mobile for this customer.'],
+  ['do_not_call', 'The customer asked not to be called.'],
+  ['attempts', 'Called 3 times this renewal without a result — a personal call from Dad works best now.'],
+  ['retry_scheduled', 'Another try is already booked — see Upcoming tries.'],
+  ['open_promise', 'Promised to pay on a call — see Payments due.'],
+  ['claims_paid', 'Said on a call that they paid — waiting for the portal to show it.'],
+  ['dad_says_paid', 'Dad marked them as paid.'],
+  ['renewed', 'Already renewed — no call needed.'],
+  ['own_number', 'Your or Dad\'s own number — never called.'],
+]
 const BATCH_STATE: Record<string, [string, string]> = {
   awaiting_dad: ['Waiting for Dad', 'badge-amber'], approved: ['Approved — calls start in calling hours', 'badge-blue'],
   calling: ['Calling', 'badge-blue'], done: ['Done', 'badge-green'], cancelled: ['Cancelled', 'badge-grey'],
@@ -83,7 +98,7 @@ export default function CallsPage() {
   const [cands, setCands] = useState<Candidate[]>([])
   const [excluded, setExcluded] = useState<Excluded[]>([])
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  const [showExcluded, setShowExcluded] = useState(false)
+  const [showExcluded, setShowExcluded] = useState<boolean | null>(null)   // null: open it when nobody can be called
   const [batch, setBatch] = useState<{ batch: Batch | null, policies: BatchPolicy[] }>({ batch: null, policies: [] })
   const [ov, setOv] = useState<Overview | null>(null)
   const [upcoming, setUpcoming] = useState<Upcoming[]>([])
@@ -106,12 +121,17 @@ export default function CallsPage() {
     return o
   }, [])
 
+  const listed = useRef<Set<string>>(new Set())
   const loadCandidates = useCallback(async () => {
     const c = await voice<{ candidates: Candidate[], excluded: Excluded[] }>('/candidates')
     if (!c.ok) return c
     setCands(c.data.candidates || [])
     setExcluded(c.data.excluded || [])
-    setTicked(new Set((c.data.candidates || []).map(x => x.policy_no)))
+    // New customers come in ticked; anyone you unticked stays unticked after a reload
+    const now = (c.data.candidates || []).map(x => x.policy_no)
+    const before = listed.current   // read now: the update below runs later, after listed.current changes
+    setTicked(prev => new Set(now.filter(p => prev.has(p) || !before.has(p))))
+    listed.current = new Set(now)
     return c
   }, [])
 
@@ -139,10 +159,33 @@ export default function CallsPage() {
 
   const linked = status?.connections?.operator_whatsapp?.state === 'linked'
 
-  const patchContact = async (mobile: string, body: Record<string, unknown>) => {
+  const patchContact = async (mobile: string, body: Record<string, unknown>, who = '') => {
+    setShowExcluded(v => v ?? true)   // you are working in the list: keep it open
     const r = await voice(`/contacts/${encodeURIComponent(mobile)}`, 'PATCH', body)
-    if (!r.ok) say(false, r.error)
+    if (!r.ok) { say(false, r.error); return }
+    const c = await loadCandidates()
+    if (!who || !c.ok) return
+    // Say where the customer went, so a row never just disappears
+    const data = c.data as { candidates?: Candidate[], excluded?: Excluded[] }
+    const still = data.excluded?.find(x => x.mobile === mobile)
+    say(true, data.candidates?.some(x => x.mobile === mobile)
+      ? `Saved — ${who} is now in Plan calls (ticked). Nothing is called until you send the list and Dad approves.`
+      : `Saved — ${who} is still left out: ${still ? REASON[still.reason] ?? still.reason : 'not due in the next 10 days'}.`)
+  }
+
+  const agreeAll = async (rows: Excluded[]) => {
+    const mobiles = [...new Set(rows.map(x => x.mobile))]
+    if (!window.confirm(`Mark all ${mobiles.length} as agreed to calls?\n\nThey move to Plan calls. Nobody is called until you send the list and Dad approves it.`)) return
+    setShowExcluded(v => v ?? true)
+    setBusy(true)
+    let failed = 0
+    for (const m of mobiles) {
+      const r = await voice(`/contacts/${encodeURIComponent(m)}`, 'PATCH', { call_consent: 'yes' })
+      if (!r.ok) failed += 1
+    }
     await loadCandidates()
+    setBusy(false)
+    say(!failed, failed ? `${failed} could not be saved — try again.` : `Saved — ${mobiles.length} marked as agreed. They are now in Plan calls.`)
   }
 
   const sendDad = async () => {
@@ -206,9 +249,17 @@ export default function CallsPage() {
   return (
     <motion.div className="stack calls-page" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ gap: '1.25rem' }}>
       {/* 1. Status strip */}
-      {ov?.test_mode && (
-        <div className="banner banner-warn"><FlaskConical size={16} /> Call test mode is on — every call, customers and Dad, goes to your test number.</div>
-      )}
+      {ov?.test_mode && (status?.test_number ? (
+        <div className="banner banner-warn"><FlaskConical size={16} /> Call test mode is on — every call, customers and Dad, rings only your test number ({status.test_number}).</div>
+      ) : (
+        <div className="banner banner-err"><FlaskConical size={16} /> Call test mode is on but no test number is set — no call can be placed. Add it in Settings → Test number.</div>
+      ))}
+      <ol className="glass-card calls-steps" aria-label="How calling works">
+        <li><b>1. Mark who may be called</b><span>“Agreed to calls” in Left out — once per customer</span></li>
+        <li><b>2. Send the list to Dad</b><span>He gets a WhatsApp link from your number</span></li>
+        <li><b>3. Dad approves</b><span>Unticks anyone, taps Approve (link lasts 24 h)</span></li>
+        <li><b>4. Calls go out</b><span>10 am – 7 pm; results land below, summary call to Dad at 6:30 pm</span></li>
+      </ol>
       <div className="kpis">
         {([['plan', 'To call', cands.length, PhoneCall, '#005e56'], ['payments', 'Payments due', payments.length, Wallet, '#925006'],
           ['callback', 'Call back for Dad', ov?.call_back.length ?? 0, PhoneIncoming, '#ad3340'],
@@ -275,33 +326,60 @@ export default function CallsPage() {
               })}
             </tbody>
           </table>
-        ) : <Empty text="Nobody to call right now." />}
-        {excluded.length > 0 && (
-          <div className="excluded">
-            <button className="link-btn" onClick={() => setShowExcluded(v => !v)}>
-              {showExcluded ? <ChevronDown size={14} /> : <ChevronRight size={14} />} Left out ({excluded.length})
-            </button>
-            {showExcluded && (
-              <table style={{ marginTop: 6 }}>
-                <tbody>
-                  {excluded.map(x => (
-                    <tr key={x.policy_no}>
-                      <td>{x.name}<div className="row-sub">{x.policy_no}</div></td>
-                      <td className="desc">{REASON[x.reason] ?? x.reason}</td>
-                      <td className="col-act">
-                        {x.reason === 'no_consent' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { call_consent: 'yes' })}>Agreed to calls</button>}
-                        {x.reason === 'do_not_call' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { do_not_call: false })}>Allow calls again</button>}
-                        {x.reason === 'wrong_number' && <button className="outline-btn btn-sm" onClick={() => patchContact(x.mobile, { wrong_number: false })}>Number is fixed</button>}
-                        {x.reason === 'shared_mobile' && <button className="outline-btn btn-sm" title="Only if everyone on this number is one family who can hear each other's renewal details"
-                          onClick={() => patchContact(x.mobile, { family_ok: true })}>Same family — call together</button>}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        )}
+        ) : <Empty text={(() => {
+          const waiting = excluded.filter(x => x.reason === 'no_consent').length
+          return waiting
+            ? `Nobody can be called yet — ${waiting} customer${waiting === 1 ? ' is' : 's are'} due soon but not marked “Agreed to calls”. Mark them in Left out below.`
+            : 'Nobody due in the next 10 days can be called. Customers appear here 10 days before their due date.'
+        })()} />}
+        {excluded.length > 0 && (() => {
+          const open = showExcluded ?? cands.length === 0
+          const order = REASON_HELP.map(([r]) => r)
+          const groups = [...new Set(excluded.map(x => x.reason))]
+            .sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99))
+          return (
+            <div className="excluded">
+              <button className="link-btn" onClick={() => setShowExcluded(!open)}>
+                {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />} Left out ({excluded.length}) — due in the next 10 days but not ready to call
+              </button>
+              {open && groups.map(reason => {
+                const rows = excluded.filter(x => x.reason === reason)
+                const help = REASON_HELP.find(([r]) => r === reason)?.[1]
+                return (
+                  <div key={reason} className="reason-group">
+                    <div className="reason-head">
+                      <div><b>{REASON[reason] ?? reason} ({rows.length})</b>{help && <div className="desc">{help}</div>}</div>
+                      {reason === 'no_consent' && rows.length > 1 && (
+                        <button className="outline-btn btn-sm" disabled={busy} onClick={() => agreeAll(rows)}>Mark all {rows.length} as agreed</button>
+                      )}
+                    </div>
+                    <table>
+                      <tbody>
+                        {rows.map(x => {
+                          const left = x.to_date ? daysLeft(x.to_date) : null
+                          return (
+                            <tr key={x.policy_no}>
+                              <td>{x.name}<div className="row-sub">{x.policy_no}</div></td>
+                              <td className="nowrap">{x.to_date ? <>Due {day(x.to_date)} <span className="desc">({left === 0 ? 'today' : `in ${left} day${left === 1 ? '' : 's'}`})</span></> : null}</td>
+                              <td className="nowrap">{x.premium ? rupees(x.premium) : ''}</td>
+                              <td className="col-act">
+                                {x.reason === 'no_consent' && <button className="outline-btn btn-sm" disabled={busy} onClick={() => patchContact(x.mobile, { call_consent: 'yes' }, x.name)}>Agreed to calls</button>}
+                                {x.reason === 'do_not_call' && <button className="outline-btn btn-sm" disabled={busy} onClick={() => patchContact(x.mobile, { do_not_call: false }, x.name)}>Allow calls again</button>}
+                                {x.reason === 'wrong_number' && <button className="outline-btn btn-sm" disabled={busy} onClick={() => patchContact(x.mobile, { wrong_number: false }, x.name)}>Number is fixed</button>}
+                                {x.reason === 'shared_mobile' && <button className="outline-btn btn-sm" disabled={busy} title="Only if everyone on this number is one family who can hear each other's renewal details"
+                                  onClick={() => patchContact(x.mobile, { family_ok: true }, x.name)}>Same family — call together</button>}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )
+              })}
+            </div>
+          )
+        })()}
         <div className="actions">
           <button className="premium-btn" disabled={busy || !ticked.size} onClick={() => createBatch(false)}>
             <Send size={16} /> Send to Dad ({ticked.size})

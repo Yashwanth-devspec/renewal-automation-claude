@@ -120,12 +120,14 @@ export async function loadCandidates(env: Env, todayYmd: string, s: Settings, lo
       ORDER BY to_date, name, policy_no`)
     .bind(addDays(todayYmd, -lookbackDays), addDays(todayYmd, FIRST_CALL_DAYS)).all<PolicyRow>()).results;
   const candidates: CandidateOut[] = [];
-  const excluded: { policy_no: string; name: string; mobile: string; reason: Exclusion | 'retry_scheduled' }[] = [];
+  const excluded: { policy_no: string; name: string; mobile: string; to_date: string; premium: string;
+    reason: Exclusion | 'retry_scheduled' }[] = [];
   const booked = await retryBooked(env.DB, policies.map((p) => p.policy_no));
   for (const { policy: p, contact: c, ctx, last } of await loadPolicyFacts(env.DB, policies)) {
     const reason = callable(p, c, ctx, todayYmd, s) || (booked.has(p.policy_no) ? 'retry_scheduled' : null);
     if (reason) {
-      excluded.push({ policy_no: p.policy_no, name: c.display_name || titleCase(p.name), mobile: p.mobile, reason });
+      excluded.push({ policy_no: p.policy_no, name: c.display_name || titleCase(p.name), mobile: p.mobile,
+        to_date: p.to_date, premium: p.premium, reason });
       continue;
     }
     candidates.push({
@@ -141,7 +143,9 @@ export async function candidates(req: Request, env: Env): Promise<Response> {
   const today = q && YMD.test(q) ? q : istDate(new Date());
   const out = await loadCandidates(env, today, await getSettings(env.DB));
   // Lapsed policies are listed only when the operator looks back; the default view starts today.
-  out.excluded = out.excluded.filter((e) => e.reason !== 'past_due');
+  // Judge by the date, not the first reason found: an expired policy "not agreed to calls" would
+  // otherwise vanish the moment it is marked as agreed.
+  out.excluded = out.excluded.filter((e) => e.to_date >= today);
   return json(out);
 }
 
