@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import worker from '../src/index';
-import type { ContactRow, Env, PolicyRow } from '../src/types';
+import type { CallRow, ContactRow, Env, PolicyRow } from '../src/types';
 
 export const testEnv = env as Env;
 export const AUTH = { Authorization: 'Bearer test-operator-token', 'Content-Type': 'application/json' };
@@ -35,5 +35,14 @@ export function contactRow(o: Partial<ContactRow> = {}): ContactRow {
     streak_language: null, streak_count: 0, call_consent: 'yes', do_not_call: 0, dnc_reason: '', dnc_at: null,
     wrong_number: 0, family_ok: 0, dad_says_paid_at: null, answered_morning: 0, answered_lunch: 0,
     answered_evening: 0, updated_at: '2026-12-19T03:00:00.000Z', ...o,
+  };
+}
+
+export function callRowOf(o: Partial<CallRow> = {}): CallRow {
+  return {
+    id: 'c1', batch_id: 'b1', kind: 'customer', mobile: '9876543210', policy_nos: '["P/1"]', sarvam_attempt_id: 'a1',
+    dialled_number: 'x', placed_at: '2026-12-21T05:00:00.000Z', result_at: '2026-12-21T05:02:00.000Z', connected: 1,
+    duration_sec: 60, disposition: 'will_pay', language: 'kn', summary: '', extracted: null, transcript: '',
+    needs_review: 0, retry_of: null, slot: 'morning', try_no: 1, ...o,
   };
 }

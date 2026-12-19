@@ -1,9 +1,10 @@
 import { DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPolicyFacts, nowIso, policiesByNo,
   putSettings, titleCase, uid } from './db';
 import { body, json, webhookUrl } from './http';
-import { callable, type Exclusion, FIRST_CALL_DAYS, normMobile } from './rules';
+import { monthSpendInr } from './dispatch';
+import { callable, type Exclusion, FIRST_CALL_DAYS, MAX_TRIES, normMobile } from './rules';
 import { placeCall } from './sarvam';
-import { addDays, istDate } from './time';
+import { addDays, istDate, slotOf } from './time';
 import { type BatchRow, type Env, type Lang, LANGS, type PolicyRow, type Settings } from './types';
 
 /** Proof-of-concept call: always goes to the test number, whatever the test-mode setting. */
@@ -287,4 +288,62 @@ export async function currentBatch(_req: Request, env: Env): Promise<Response> {
       fyi_text: b.dad_approval === 'skipped_by_operator' ? fyiText(await batchNames(db, nos)) : null },
     policies,
   });
+}
+
+// ---------------------------------------------------------------- dashboard overview
+
+const nameSql = "COALESCE(NULLIF(c.display_name, ''), p.name)";
+
+export async function overview(req: Request, env: Env): Promise<Response> {
+  const db = env.DB;
+  const q = new URL(req.url).searchParams.get('today');
+  const now = q && YMD.test(q) ? new Date(Date.parse(`${q}T12:00:00.000+05:30`)) : new Date();
+  const today = istDate(now);
+  const s = await getSettings(db);
+  const payments = (await db.prepare(`SELECT pr.policy_no, ${nameSql} AS name, p.mobile, p.premium, p.to_date,
+      pr.promised_date, pr.after_expiry, pr.source, cl.summary AS said
+      FROM promises pr JOIN policies p ON p.policy_no = pr.policy_no LEFT JOIN contacts c ON c.mobile = p.mobile
+      LEFT JOIN calls cl ON cl.id = pr.source_call_id
+      WHERE pr.state = 'open' AND p.renewed = 0
+      ORDER BY pr.promised_date IS NULL, pr.promised_date, name`).all<Record<string, unknown>>()).results
+    .map((r) => ({ ...r, said: r.source === 'dad' ? 'Dad says they will pay' : (r.said ?? ''),
+      overdue: typeof r.promised_date === 'string' && r.promised_date < today }));
+  const todos = (await db.prepare(`SELECT t.*, COALESCE(c.display_name, '') AS name FROM todos t
+      LEFT JOIN contacts c ON c.mobile = t.mobile WHERE t.done_at IS NULL ORDER BY t.created_at DESC`)
+    .all<Record<string, unknown>>()).results;
+  const recent = (await db.prepare(`SELECT cl.id, cl.kind, cl.mobile, COALESCE(c.display_name, '') AS name, cl.policy_nos,
+      cl.placed_at, cl.result_at, cl.connected, cl.duration_sec, cl.disposition, cl.summary, cl.language, cl.needs_review,
+      cl.try_no FROM calls cl LEFT JOIN contacts c ON c.mobile = cl.mobile ORDER BY cl.placed_at DESC LIMIT 50`)
+    .all<Record<string, unknown>>()).results;
+  return json({
+    payments_due: payments,
+    call_back: todos.filter((t) => t.kind === 'call_back_dad')
+      .map((t) => ({ id: t.id, mobile: t.mobile, name: t.name, detail: t.detail, created_at: t.created_at })),
+    todos: todos.filter((t) => t.kind !== 'call_back_dad'),
+    recent_calls: recent,
+    month_spend_inr: await monthSpendInr(db, now, s),
+    budget_inr: s.budgetInr,
+    test_mode: s.callTestMode,
+    last_sync_at: await latestSyncAt(db),
+  });
+}
+
+export async function todoDone(_req: Request, env: Env, params: Record<string, string>): Promise<Response> {
+  const r = await env.DB.prepare('UPDATE todos SET done_at = COALESCE(done_at, ?) WHERE id = ?').bind(nowIso(), params.id).run();
+  return r.meta.changes ? json({ ok: true }) : json({ error: 'unknown todo' }, 404);
+}
+
+export async function upcoming(_req: Request, env: Env): Promise<Response> {
+  const rows = (await env.DB.prepare(`SELECT p.policy_no, ${nameSql} AS name, p.cycle_attempts + 1 AS try_no, p.next_try_at
+      FROM policies p LEFT JOIN contacts c ON c.mobile = p.mobile
+      WHERE p.next_try_at IS NOT NULL AND p.renewed = 0 ORDER BY p.next_try_at`)
+    .all<{ policy_no: string; name: string; try_no: number; next_try_at: string }>()).results;
+  return json({ upcoming: rows.map((r) => ({ ...r, slot: slotOf(new Date(r.next_try_at)) ?? 'morning' })) });
+}
+
+/** Operator stops automatic calls to this policy for the rest of its cycle. */
+export async function cancelRetry(_req: Request, env: Env, params: Record<string, string>): Promise<Response> {
+  const r = await env.DB.prepare(`UPDATE policies SET next_try_at = NULL, cycle_attempts = MAX(cycle_attempts, ?)
+      WHERE policy_no = ?`).bind(MAX_TRIES, params.policy_no).run();
+  return r.meta.changes ? json({ ok: true }) : json({ error: 'unknown policy' }, 404);
 }

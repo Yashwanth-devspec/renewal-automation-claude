@@ -1,5 +1,6 @@
-import { cancelBatch, candidates, createBatch, currentBatch, getSettingsApi, patchContact, putSettingsApi, skipDad,
-  syncPolicies, testCall } from './api';
+import { cancelBatch, cancelRetry, candidates, createBatch, currentBatch, getSettingsApi, overview, patchContact,
+  putSettingsApi, skipDad, syncPolicies, testCall, todoDone, upcoming } from './api';
+import { eveningCall, eveningRetry } from './dadcalls';
 import { approvalPage, approvalSubmit } from './approval';
 import { everyFiveMinutes } from './dispatch';
 import { sarvamWebhook } from './webhook';
@@ -30,6 +31,10 @@ route('POST', '/api/batches/:id/skip-dad', skipDad);
 route('GET', '/a/:token', approvalPage, false);
 route('POST', '/a/:token', approvalSubmit, false);
 route('POST', '/sarvam/webhook', sarvamWebhook, false);
+route('GET', '/api/overview', overview);
+route('POST', '/api/todos/:id/done', todoDone);
+route('GET', '/api/upcoming', upcoming);
+route('POST', '/api/policies/:policy_no/cancel-retry', cancelRetry);
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
@@ -50,5 +55,7 @@ export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const now = new Date(event.scheduledTime);
     if (event.cron === '*/5 * * * *') ctx.waitUntil(everyFiveMinutes(env, now));
+    else if (event.cron === '0 13 * * *') ctx.waitUntil(eveningCall(env, now));
+    else if (event.cron === '0 14 * * *') ctx.waitUntil(eveningRetry(env, now));
   },
 } satisfies ExportedHandler<Env>;
