@@ -156,8 +156,12 @@ do-not-call / wrong-number belong to the phone number, not the policy.
    promise whose date hasn't passed, and anyone at the retry limit. Each row shows name,
    premium, due date, last outcome. Operator unticks as needed and presses **Send to Dad**
    (or **Approve & call now — skip Dad's approval**).
-4. **Send to Dad:** the cloud creates a batch in `awaiting_dad` and delivers Dad a link
-   (delivery channel: see §12 Q1). The link opens a mobile page:
+4. **Send to Dad:** the cloud creates a batch in `awaiting_dad` and returns an approval link.
+   **The Mac sends the link to Dad on WhatsApp from the operator's own WhatsApp account**
+   (operator's decision), using the existing Phase 2 sending code in a separate Chrome
+   profile from Dad's WhatsApp session. This works because the link is always sent right
+   after a scrape, when the operator is at the Mac. If Dad hasn't approved by the next
+   morning call (§8.4), the agent reminds him on that call. The link opens a mobile page:
 
    ```
    StarRenewals · Calls planned (8)
@@ -170,7 +174,8 @@ do-not-call / wrong-number belong to the phone number, not the policy.
    The dashboard shows "Waiting for Dad" until then; the operator can still switch to
    skip-approval at any time.
 5. **Skip Dad's approval:** batch goes straight to `approved` with
-   `dad_approval = skipped_by_operator`; Dad receives an FYI listing who is being called.
+   `dad_approval = skipped_by_operator`; Dad receives an FYI listing who is being called, sent
+   the same way (operator's WhatsApp, from the Mac).
 6. Nothing is ever dialled from a batch that is not `approved`.
 
 ### 8.2 The customer call (Sarvam agent behaviour)
@@ -255,7 +260,8 @@ portal check on <date>" so Dad knows how fresh it is.
   name, premium, what they said, source call.
 - **Customer history** drawer: all calls, promises, preferences for a policy; operator can
   edit language, set/clear do-not-call, fix mobile.
-- **Settings:** cloud URL + token, Sarvam agent IDs, calling hours, Dad's phone + language,
+- **Settings:** operator's WhatsApp Chrome profile (separate from Dad's), Dad's WhatsApp
+  number, cloud URL + token, Sarvam agent IDs, calling hours, Dad's phone + language,
   call test mode toggle (same loud warning style as WhatsApp test mode).
 - When the cloud is unreachable, existing Phase 1 features keep working unchanged.
 
@@ -292,8 +298,8 @@ design supports this via `call_consent`, DNC, calling hours and India-region sto
 
 ## 12. Open questions
 
-1. How does the approval link reach Dad's phone? (WhatsApp from Dad's own account won't
-   alert him.)
+1. ~~Approval link delivery~~ — settled by the operator: sent from the operator's own
+   WhatsApp via the Mac automation (§8.1).
 2. Do automatic retries/callbacks need Dad's approval again, or does the original approval
    cover them? (Assumed: covered.)
 3. ~~Identity check~~ — settled by the operator in §8.2 (name confirmation only, no DOB).
