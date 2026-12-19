@@ -32,7 +32,8 @@
 - Consent gate (`CONSENT_REQUIRED`, default on): only contacts with `call_consent = 'yes'` are callable.
 - Budget cap `BUDGET_INR` default 3000 per calendar month (IST); cost estimate `COST_PER_MINUTE_INR` default 4.
 - Hard guards in the dispatcher, not only the UI: never dial do-not-call, wrong-number, renewed, non-consented (when gate on), advisor/operator own numbers, or anything outside an `approved` batch.
-- Only these policy fields leave the laptop: `policy_no, mobile, proposer_name, product, premium, sum_insured, to_date, renewed (bool)`. No DOB, members, PDFs.
+- Only these policy fields leave the laptop: `policy_no, mobile, proposer_name, product, premium, sum_insured, cumulative_bonus, addon_premium, members (relations only, e.g. ["SELF","SPOUSE","SON"]), to_date, renewed (bool)`. No DOB, no family names, no PDFs.
+- Policy facts are spoken **only when the customer asks**, in 1–2 sentences, plus at most one advisor-approved line; everything else about coverage → hand-off.
 - Secrets never in git: Worker secrets via `wrangler secret put`; laptop values in the workspace `settings.json`.
 
 ## Review Focus
@@ -101,7 +102,8 @@ docs/superpowers/notes/sarvam-poc.md findings from Task 2
     explicitLanguageRequest: boolean; confident: boolean; transcript: string; }
   export interface Settings { callTestMode: boolean; testNumber: string; consentRequired: boolean;
     dadPhone: string; dadLang: Lang; ownNumbers: string[]; noSundayCalls: boolean;
-    budgetInr: number; costPerMinuteInr: number; customerAgentId: string; dadAgentId: string; }
+    budgetInr: number; costPerMinuteInr: number; customerAgentId: string; dadAgentId: string;
+    benefitLines: string[]; }
   export interface Env { DB: D1Database; OPERATOR_TOKEN: string; WEBHOOK_SECRET: string;
     SARVAM_API_KEY: string; SARVAM_BASE_URL: string; PUBLIC_URL: string; }
   ```
@@ -124,6 +126,8 @@ docs/superpowers/notes/sarvam-poc.md findings from Task 2
     answered_evening INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
   CREATE TABLE policies (policy_no TEXT PRIMARY KEY, mobile TEXT NOT NULL, name TEXT NOT NULL,
     product TEXT NOT NULL DEFAULT '', premium TEXT NOT NULL DEFAULT '', sum_insured TEXT NOT NULL DEFAULT '',
+    cumulative_bonus TEXT NOT NULL DEFAULT '', addon_premium TEXT NOT NULL DEFAULT '',
+    members TEXT NOT NULL DEFAULT '[]',
     to_date TEXT NOT NULL, renewed INTEGER NOT NULL DEFAULT 0, renewed_seen_at TEXT,
     cycle_attempts INTEGER NOT NULL DEFAULT 0, next_try_at TEXT, last_slot TEXT,
     batch_id TEXT, synced_at TEXT NOT NULL);
@@ -197,7 +201,7 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
   ```
   `placeCall` applies test mode itself: when `s.callTestMode`, `to` is replaced by `s.testNumber` (and throws if the test number is not a valid Indian mobile).
 
-- [ ] **Step 1: Configure Sarvam (operator, in Sarvam's console).** Create the **customer agent**: opening line and hand-off line from Global Constraints; variables `name`, `policies` (one line per policy: plan, premium in ₹, due date), `language`, `advisor_name`; languages kn/te/hi/en with switching on the customer's language; max duration 3 minutes; instructions: never mention grace period, one nudge for dates after due date, read promised dates back, never give links/discounts/claim promises, say it is an AI assistant if asked, no details to anyone but the named person. Output variables: `disposition` (values from `Disposition`), `promised_date_text`, `callback_at`, `whatsapp_requested`, `questions`, `summary`, `dnc_requested`, `name_confirmed`, `language`, `explicit_language_request`, `confident`. Create the **Dad agent**: speaks `summary` in `language`, max 3 minutes, no outputs except `connected`. Rent the number.
+- [ ] **Step 1: Configure Sarvam (operator, in Sarvam's console).** Create the **customer agent**: opening line and hand-off line from Global Constraints; variables `name`, `policies` (one line per policy: plan, premium in ₹, due date), `policy_facts` (one line per policy, see Task 7), `benefit_lines`, `language`, `advisor_name`; instruction: say `policy_facts` only if the customer asks about benefits/cover, in at most two sentences, optionally adding one `benefit_lines` sentence, never volunteer them; languages kn/te/hi/en with switching on the customer's language; max duration 3 minutes; instructions: never mention grace period, one nudge for dates after due date, read promised dates back, never give links/discounts/claim promises, say it is an AI assistant if asked, no details to anyone but the named person. Output variables: `disposition` (values from `Disposition`), `promised_date_text`, `callback_at`, `whatsapp_requested`, `questions`, `summary`, `dnc_requested`, `name_confirmed`, `language`, `explicit_language_request`, `confident`. Create the **Dad agent**: speaks `summary` in `language`, max 3 minutes, no outputs except `connected`. Rent the number.
 
 - [ ] **Step 2: Place test calls.** Implement a throwaway `POST /api/test-call {to, agent, variables}` (operator-auth) that calls Sarvam's create-outbound endpoint with `webhookUrl = ${PUBLIC_URL}/sarvam/webhook?key=${WEBHOOK_SECRET}`, and a `/sarvam/webhook` that stores the raw body. Make 4 calls to the test number: Kannada "will pay Monday"; Telugu reply after a Kannada opening (switch); "send notice on WhatsApp"; no answer. Also call the Sarvam number back from a phone.
 
@@ -346,7 +350,8 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
   - Month spend (sum of `duration_sec`/60 × `costPerMinuteInr` for calls placed this IST month) ≥ `budgetInr` → places nothing, adds a todo `review_result` "budget reached" once per month.
   - Batch approved but data synced > 3 days ago at dispatch time → nothing placed, batch `state 'stale'`.
   - All policies of a batch handled → batch `done`.
-  - Call variables: `name` = contact display name, `language` = preferred or `kn`, `advisor_name` = `Shiva`.
+  - Call variables: `name` = contact display name, `language` = preferred or `kn`, `advisor_name` = `Shiva`, `benefit_lines` = settings lines joined by newline.
+  - `policy_facts` for a policy with plan `FAMILY HEALTH OPTIMA`, members `["SELF","SPOUSE","SON","DAUGHTER"]`, sum insured `500000`, bonus `100000`, add-on `''` == `"Family Health Optima: covers you, your spouse, son and daughter; sum insured ₹5,00,000 + no-claim bonus ₹1,00,000 = total cover ₹6,00,000."`; missing bonus → no bonus/total part; add-on present → `" Includes add-on cover."` appended. Built by `policyFacts(p: PolicyRow): string` in `rules.ts` (Indian digit grouping).
   - `markUnknown`: a call placed > 2 h ago with no result → `disposition 'result_unknown'`, `needs_review 1`, todo `review_result`; no re-call.
   - `purgeOldTranscripts`: transcripts of calls whose policies' `to_date` + 90 days < today are set to `''`.
 - [ ] **Step 2: Run** — FAIL. **Step 3: Implement.** Every-5-minute cron runs `dispatchTick`, `markUnknown`, then `purgeOldTranscripts` once a day (first tick after 00:00 IST). **Step 4: Run** — PASS. **Step 5: Commit.**
@@ -398,11 +403,11 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
   def sync(s: dict, conn, today: date) -> dict
   def settings_payload(s: dict) -> dict
   ```
-  `config.EDITABLE_SETTINGS` gains: `VOICE_WORKER_URL` (default `""`), `VOICE_TOKEN` (`""`), `CALL_TEST_MODE` (`True`), `CONSENT_REQUIRED` (`True`), `DAD_PHONE` (`""`), `DAD_LANG` (`"kn"`), `OPERATOR_PHONE` (`""`), `NO_SUNDAY_CALLS` (`False`), `CALL_BUDGET_INR` (`3000`).
+  `config.EDITABLE_SETTINGS` gains: `VOICE_WORKER_URL` (default `""`), `VOICE_TOKEN` (`""`), `CALL_TEST_MODE` (`True`), `CONSENT_REQUIRED` (`True`), `DAD_PHONE` (`""`), `DAD_LANG` (`"kn"`), `OPERATOR_PHONE` (`""`), `NO_SUNDAY_CALLS` (`False`), `CALL_BUDGET_INR` (`3000`), `CALL_BENEFIT_LINES` (`""`, one line per approved sentence, max 3).
   Backend endpoints (workspace-scoped, same auth as existing ones): `POST /api/voice/sync`, `GET /api/voice/candidates`, `POST /api/voice/batches`, `GET /api/voice/batch`, `POST /api/voice/batch/cancel`, `GET /api/voice/overview`, `PATCH /api/voice/contacts/{mobile}`, `POST /api/voice/todos/{id}/done`, `GET /api/voice/upcoming`, `POST /api/voice/policies/{policy_no}/cancel-retry`, `POST /api/voice/send-dad-link` (Task 11). Each returns `{"error": "..."}` with 503 when `VOICE_WORKER_URL` is empty or the Worker is unreachable; existing endpoints are unaffected.
 
 - [ ] **Step 1: Failing tests** `tests/test_voice.py` (temp `customers.db` via `customers._upsert`, as in `test_birthdays.py`):
-  - `policies_payload` includes only policies with `to_date` from 30 days ago to `horizon_days` ahead and a 10-digit mobile; keys exactly `policy_no, mobile, name, product, premium, sum_insured, to_date, renewed`; **no** `dob`; `renewed` true when `renewed_by` set or `manual_status == 'renewed'`.
+  - `policies_payload` includes only policies with `to_date` from 30 days ago to `horizon_days` ahead and a 10-digit mobile; keys exactly `policy_no, mobile, name, product, premium, sum_insured, cumulative_bonus, addon_premium, members, to_date, renewed`; `members` = relations from the `members` table in portal order (e.g. `["SELF","SPOUSE"]`), **no** member names or `dob`; `addon_premium` empty when `exclude_addon == '1'`; `renewed` true when `renewed_by` set or `manual_status == 'renewed'`.
   - `worker_call` sends `Authorization: Bearer <VOICE_TOKEN>` (patch `urllib.request.urlopen`), raises `VoiceError` on non-2xx and on connection errors, times out after 15 s.
   - `settings_payload` maps the config keys to Worker `Settings` names; `ownNumbers` = `[ADVISOR_PHONE, OPERATOR_PHONE]` non-empty; `noSundayCalls` from `NO_SUNDAY_CALLS`; `testNumber` from `TEST_NUMBER`.
   - `sync` calls `PUT /api/settings` then `POST /api/sync`.

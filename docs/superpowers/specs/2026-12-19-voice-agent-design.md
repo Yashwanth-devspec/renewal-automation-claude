@@ -50,8 +50,9 @@ Dad does not use the dashboard and should never need to.
    full call history.
 
 **Non-goals (this design)**
-- Policy intelligence / knowledge base answering coverage questions (Phase 5). The agent does
-  not explain benefits; it notes the question and escalates it to Dad.
+- Policy intelligence / knowledge base answering coverage questions (Phase 5). Until then the
+  agent only states the customer's own policy facts when asked (§8.2) and hands everything else
+  to Dad.
 - LIC support.
 - Inbound calls (customers calling the Sarvam number).
 - Automatic portal scraping on a schedule — scraping stays manual on a laptop.
@@ -148,7 +149,8 @@ do-not-call / wrong-number belong to the phone number, not the policy.
   `sum_insured`, `expiry_date`, `status` (pending / renewed / lapsed), `last_seen_in_scrape`,
   `renewed_detected_at`, `cycle_attempts` (customer calls made for this expiry date),
   `next_try_at`, `next_try_slot`.
-  Only fields needed for calling are uploaded — no DOB, no PDFs.
+  Only fields needed for calling are uploaded, plus `members` (relations only), `cumulative_bonus`,
+  `addon_premium` for answering when asked — no DOB, no family names, no PDFs.
 - **batch** — `id`, `created_at`, `created_by` (operator), `customer_ids`, `state`
   (draft → awaiting_dad → approved → calling → done | cancelled), `dad_approval`
   (pending / approved / skipped_by_operator), `dad_excluded` (policy → optional reason), `approved_at`,
@@ -235,6 +237,17 @@ Script outline (the agent is conversational, not a script reader):
    "busy, call later" (capture time), questions (note verbatim, promise Dad will call back —
    do not answer coverage questions), "don't call me again".
 6. Close politely; never promise discounts, links or claim outcomes.
+
+**Policy facts — only when asked (operator's decision).** The agent has each policy's verified
+facts from the renewal notice in the customer book: plan name, premium, who is covered
+(relations only, e.g. "you, your wife and two children" — no family names or birth dates leave
+the laptop), sum insured, cumulative (no-claim) bonus, total cover (sum insured + bonus), add-on
+cover. It says them **only if the customer asks** ("what do I get if I renew?"), in one or two
+sentences, plus at most one of the advisor-approved lines (Settings, e.g. "Renewing on time keeps
+your bonus and continuity"). Never volunteered — it would only lengthen the call. Anything beyond
+these facts (what is covered for a condition, waiting periods, room rent, exclusions, claims) →
+warm hand-off to Shiva sir. A plan knowledge base from Star Health's official documents is
+Phase 5.
 
 **Keep calls short (operator's decision — cost).** Target about 1 minute; hard cut-off at
 3 minutes. No small talk; one nudge at most; anything the agent can't handle is handed to Dad
@@ -393,6 +406,7 @@ Made by the operator:
 - Approval link reaches Dad from the operator's own WhatsApp via a laptop (§8.1).
 - Operator can skip Dad's approval; Dad then gets an FYI (§8.1).
 - Opening line and name-only confirmation, no DOB or other checks (§8.2).
+- Policy facts (cover, members, bonus, total) only when the customer asks, 1–2 sentences (§8.2).
 - Payment before the due date; never mention grace; grace calls manual only (§8.2).
 - Untick reasons optional (§8.1).
 - No payment link during the call and no WhatsApp warning before the call: notices and links
