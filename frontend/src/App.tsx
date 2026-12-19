@@ -45,18 +45,31 @@ function RunBadge() {
     ? { text: 'Backend offline', cls: 'badge-red', pulse: false }
     : status?.running
       ? { text: status.phase === 'send' ? 'Sending on WhatsApp…' : 'Scraping portal…', cls: 'badge-blue', pulse: true }
-      : { text: 'System online', cls: 'badge-green', pulse: false }
-  return <span className={`badge ${s.cls}`} style={{ alignSelf: 'flex-start' }}><span className={`dot ${s.pulse ? 'pulse' : ''}`} /> {s.text}</span>
+      : { text: 'Online', cls: 'badge-green', pulse: false }
+  return <span className={`badge run-badge ${s.cls}`}><span className={`dot ${s.pulse ? 'pulse' : ''}`} /> {s.text}</span>
 }
 
 function TestModeBadge() {
   const { status } = useBackend()
   if (!status?.safe_test_mode) return null
+  // Without a valid test number the runs refuse to send anything at all
+  const detail = status.test_number ? `messages go only to ${status.test_number}` : 'nothing is sent until you add a test number'
   return (
-    <span className="badge badge-amber" style={{ fontSize: '0.85rem', padding: '6px 12px' }}>
-      <span className="dot" /> TEST MODE — every message goes to {status.test_number || '(no test number set)'}
+    <span className="badge badge-amber test-badge" title={`Test mode — ${detail}`}>
+      <span className="dot" /> <b>TEST MODE</b><span className="test-detail"> — {detail}</span>
     </span>
   )
+}
+
+// Today's date in the header — re-checked every minute so a dashboard left open overnight shows the new day
+function HeaderDate() {
+  const label = () => new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })
+  const [text, setText] = useState(label)
+  useEffect(() => {
+    const t = setInterval(() => setText(label()), 60_000)
+    return () => clearInterval(t)
+  }, [])
+  return <span className="header-date"><Calendar size={16} /> {text}</span>
 }
 
 interface ShellProps {
@@ -80,6 +93,13 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
   const drawer = useRef<HTMLDialogElement>(null)
   const main = useRef<HTMLDivElement>(null)
   useEffect(() => { main.current?.scrollTo(0, 0) }, [tab, advisor])
+  // The phone menu is only for narrow screens: close it if the window is widened past that
+  useEffect(() => {
+    const wide = window.matchMedia('(min-width: 901px)')
+    const close = () => { if (wide.matches) drawer.current?.close() }
+    wide.addEventListener('change', close)
+    return () => wide.removeEventListener('change', close)
+  }, [])
   const navigation = (
     <div className="sidebar">
       <div className="brand">
@@ -119,16 +139,15 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
   return (
     <>
       <aside>{navigation}</aside>
-      <dialog className="nav-drawer" ref={drawer}>{navigation}</dialog>
+      <dialog className="nav-drawer" ref={drawer}
+        onClick={e => { if (e.target === e.currentTarget) drawer.current?.close() }}>{navigation}</dialog>
       <div className="main-content" ref={main}>
         <header className="topbar">
           <button className="mobile-toggle" aria-label="Open navigation" onClick={() => drawer.current?.showModal()}><Menu /></button>
           <h1>{tabs.find(t => t.id === tab)?.label}</h1>
           {tab !== 'admin' && viewing && <span className="badge badge-blue">Viewing {viewing.name}</span>}
           {hasWorkspace && tab !== 'admin' && <TestModeBadge />}
-          <span className="header-date"><Calendar size={16} />
-            {new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })}
-          </span>
+          <HeaderDate />
           {hasWorkspace && <RunBadge />}
         </header>
 

@@ -434,7 +434,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
           </div>
           <button className="btn-warn btn-sm" onClick={() => setReviewOpen(true)}
             style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Send size={15} /> Review list
+            <Send size={15} /> Review &amp; send
           </button>
         </div>
       )
@@ -834,7 +834,7 @@ function MonthlyChart({ months, onOpen, renewed }: {
           </button>
         ))}
       </div> : <div className="empty-chart"><Calendar />Saved months will appear after your first fetch.</div>}
-      <footer><CheckCircle2 size={16} /> {renewed ?? '—'} renewed in the last 30 days</footer>
+      {renewed !== undefined && <footer><CheckCircle2 size={16} /> {renewed} renewed in the last 30 days</footer>}
     </section>
   )
 }
