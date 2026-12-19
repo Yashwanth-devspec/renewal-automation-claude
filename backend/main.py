@@ -56,12 +56,14 @@ PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
 BIRTHDAY_SCRIPT = os.path.join(BASE_DIR, "phase3_birthdays.py")
 SCHEDULES_SCRIPT = os.path.join(BASE_DIR, "phase4_schedules.py")
+DAD_LINK_SCRIPT = os.path.join(BASE_DIR, "phase5_dad_link.py")
 HEALTH_SCRIPT = os.path.join(BASE_DIR, "health_check.py")
 HEALTH_CHECK_TIME = os.environ.get("HEALTH_CHECK_TIME", "08:00")   # daily, server time (Asia/Kolkata in Docker)
 BACKUP_TIME = os.environ.get("BACKUP_TIME", "02:30")               # nightly encrypted backup, server time
 DASHBOARD_DIR = os.path.join(BASE_DIR, "frontend", "dist")  # built by `npm run build`
 ADVISORS_DIR = os.path.join(config.DATA_DIR, "advisors")
-SCREEN_URLS = {"portal": sites.PORTAL_URL, "whatsapp": sites.WHATSAPP_URL}
+SCREEN_URLS = {"portal": sites.PORTAL_URL, "whatsapp": sites.WHATSAPP_URL,
+               "operator_whatsapp": sites.WHATSAPP_URL}   # the operator's own WhatsApp: sends Dad's call link
 BASE_PORT = 9300                   # advisor in slot N gets ports 9300+2N (portal) and 9301+2N (WhatsApp)
 MAX_LOG_LINES = 2000
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # Windows: no console window flashing up per run
@@ -153,6 +155,8 @@ class Workspace:
     # Chrome: own ports and session folders per advisor
     def port(self, name: str) -> int:
         slot = (accounts.get(self.id) or {}).get("slot") or 0
+        if name == "operator_whatsapp":
+            return BASE_PORT + 100 + slot          # outside the portal/WhatsApp pairs
         return BASE_PORT + 2 * slot + (0 if name == "portal" else 1)
 
     def profile(self, name: str) -> str:
@@ -167,13 +171,16 @@ class Workspace:
         # console encoding can't write them and the script would crash on its first line
         env.update({"DATA_DIR": self.dir, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
                     "PORTAL_PORT": str(self.port("portal")), "WHATSAPP_PORT": str(self.port("whatsapp")),
-                    "PORTAL_PROFILE_DIR": self.profile("portal"), "WHATSAPP_PROFILE_DIR": self.profile("whatsapp")})
+                    "PORTAL_PROFILE_DIR": self.profile("portal"), "WHATSAPP_PROFILE_DIR": self.profile("whatsapp"),
+                    "OPERATOR_WHATSAPP_PORT": str(self.port("operator_whatsapp")),
+                    "OPERATOR_WHATSAPP_PROFILE_DIR": self.profile("operator_whatsapp")})
         env.update({k: str(v) for k, v in extra.items()})
         return env
 
     def uses(self, name: str) -> bool:
         """Is the running phase driving this browser?"""
-        return self.running and ((name == "portal" and self.phase == "scrape") or (name == "whatsapp" and self.phase == "send"))
+        return self.running and ((name == "portal" and self.phase == "scrape") or (name == "whatsapp" and self.phase == "send")
+                                 or (name == "operator_whatsapp" and self.phase == "dadlink"))
 
     def cached(self, key: str, path: str, compute):
         """compute() again only when the file at path changes."""
@@ -2069,6 +2076,46 @@ def voice_upcoming(ws: Workspace = Depends(workspace_for)):
     return voice_relay(ws, "GET", "/api/upcoming")
 
 
+@app.post("/api/voice/send-dad-link")
+def voice_send_dad_link(ws: Workspace = Depends(workspace_for)):
+    """Send Dad the waiting batch's approval link — or, when the operator approved without him,
+    the FYI — from the operator's own WhatsApp."""
+    cur = voice_relay(ws, "GET", "/api/batches/current")
+    if isinstance(cur, JSONResponse):
+        return cur
+    b = (cur or {}).get("batch") or {}
+    pols = (cur or {}).get("policies") or []
+    if b.get("state") == "awaiting_dad" and b.get("approval_url"):
+        text = voice.dad_link_text(b["approval_url"], len(pols))
+    elif b.get("dad_approval") == "skipped_by_operator" and b.get("state") in ("approved", "calling"):
+        text = voice.fyi_text(list(dict.fromkeys(p.get("name", "") for p in pols if p.get("dad_excluded") is None)))
+    else:
+        return JSONResponse(status_code=409, content={"error": "Nothing to send to Dad — no batch is waiting for him"})
+    job = voice.dad_link_job(settings(ws), text)
+    if not try_begin(ws, "dadlink", "dadlink"):
+        return JSONResponse(status_code=409, content={"error": "Busy — wait for the current run to finish"})
+    path = os.path.join(ws.dir, "dad_link_job.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(job, f, ensure_ascii=False)
+    env = ws.script_env(DAD_LINK_JOB=path)
+    log_append(ws, "▶ Sending Dad the call list from your WhatsApp…")
+
+    def worker():
+        ok = run_script(ws, DAD_LINK_SCRIPT, env)
+        if ws.stop_requested:
+            finish(ws, "stopped", "Stopped — Dad's message may not have gone.")
+        elif ok:
+            finish(ws, "dadlink_done", "Sent to Dad on WhatsApp.")
+        else:
+            msg = (f"Couldn't send it to Dad: {ws.last_error}" if ws.last_error else "Couldn't send it to Dad") \
+                + " — use Copy link and send it yourself."
+            log_append(ws, "❌ " + msg, "err")
+            finish(ws, "failed", msg)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"status": "started", "text": text}
+
+
 @app.post("/api/voice/policies/{policy_no:path}/cancel-retry")
 def voice_cancel_retry(policy_no: str, ws: Workspace = Depends(workspace_for)):
     return voice_relay(ws, "POST", f"/api/policies/{_q(policy_no)}/cancel-retry")
@@ -2369,7 +2416,7 @@ async def screen_shot(name: str, ws: Workspace = Depends(workspace_for)):
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Screen not ready: {e}")
     try:   # note whether WhatsApp is linked / the portal is logged in
-        js = screen.WHATSAPP_STATE_JS if name == "whatsapp" else screen.PORTAL_STATE_JS
+        js = screen.WHATSAPP_STATE_JS if name.endswith("whatsapp") else screen.PORTAL_STATE_JS
         state = await screen.evaluate(port, js)
         expires = ""
         if name == "portal" and state == "logged_in":
@@ -2381,7 +2428,7 @@ async def screen_shot(name: str, ws: Workspace = Depends(workspace_for)):
         if not (name == "portal" and state == "logged_out" and previous != "logged_out"):
             ws.set_connection(name, state, expires)
         # Freshly linked WhatsApp often greets with "What's new" — close it (a run does this itself)
-        if name == "whatsapp" and state == "linked" and not ws.uses(name):
+        if name.endswith("whatsapp") and state == "linked" and not ws.uses(name):
             await screen.evaluate(port, sites.WHATSAPP_DISMISS_POPUP_JS)
     except Exception:
         pass

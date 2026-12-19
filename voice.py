@@ -135,3 +135,20 @@ def sync(s: dict, conn, today: date) -> dict:
     worker_call(s, "PUT", "/api/settings", settings_payload(s))
     synced_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     return worker_call(s, "POST", "/api/sync", {"synced_at": synced_at, "policies": policies_payload(conn, today)})
+
+
+# ── Dad's link / FYI, sent from the operator's own WhatsApp (phase5_dad_link.py) ──
+def dad_link_text(approval_url: str, count: int) -> str:
+    return f"📞 {count} call{'' if count == 1 else 's'} planned today. Tap to review and approve:\n{approval_url}"
+
+
+def fyi_text(names: list) -> str:
+    return "FYI — the assistant is now calling: " + ", ".join(names)
+
+
+def dad_link_job(s: dict, text: str) -> dict:
+    """Where the message goes: Dad (DAD_PHONE, else ADVISOR_PHONE); the test number while SAFE_TEST_MODE is on."""
+    to = customers.ten_digits(s.get("DAD_PHONE")) or customers.ten_digits(s.get("ADVISOR_PHONE"))
+    if _flag(s.get("SAFE_TEST_MODE", True)):
+        to = customers.ten_digits(s.get("TEST_NUMBER"))
+    return {"to": to, "text": text}

@@ -5,6 +5,7 @@ Backend rules that must never break — run before every deploy:
 
 Uses a throwaway data folder and fake phase scripts: no Chrome, no portal, no WhatsApp.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -226,6 +227,39 @@ class BackendRules(unittest.TestCase):
             self.assertEqual(self.uncle.get("/api/voice/candidates").status_code, 503, "the other advisor is not set up")
         finally:
             self.cfg(VOICE_WORKER_URL="", VOICE_TOKEN="")
+
+    def test_dad_link_goes_from_the_operator_whatsapp(self):
+        from unittest import mock
+        import voice
+        ws = main.get_workspace("dad")
+        self.assertNotIn(ws.port("operator_whatsapp"), (ws.port("portal"), ws.port("whatsapp")))
+        self.assertEqual(ws.script_env()["OPERATOR_WHATSAPP_PROFILE_DIR"], os.path.join(ws.dir, "profiles", "operator_whatsapp"))
+        self.assertEqual(self.cfg(VOICE_WORKER_URL="https://voice.example", SAFE_TEST_MODE=True)["status"], "ok")
+        try:
+            batch = {"batch": {"id": "b1", "state": "awaiting_dad", "dad_approval": "pending",
+                               "approval_url": "https://voice.example/a/T"},
+                     "policies": [{"name": "Ramesh K", "dad_excluded": None}, {"name": "Anu S", "dad_excluded": None}]}
+            ran = {}
+
+            def fake_run(ws_, path, env):
+                with open(env["DAD_LINK_JOB"], encoding="utf-8") as f:
+                    ran.update(script=os.path.basename(path), job=json.load(f), phase=ws_.phase)
+                return True
+            with mock.patch.object(voice, "worker_call", lambda *a, **k: batch), mock.patch.object(main, "run_script", fake_run):
+                r = self.dad.post("/api/voice/send-dad-link")
+                self.assertEqual(r.json()["status"], "started", r.text)
+                for _ in range(50):
+                    if ran and not ws.running:
+                        break
+                    time.sleep(0.05)
+            self.assertEqual(ran, {"script": "phase5_dad_link.py", "phase": "dadlink",
+                                   "job": {"to": "9876543210", "text": voice.dad_link_text("https://voice.example/a/T", 2)}})
+
+            done = {"batch": {"id": "b1", "state": "done", "dad_approval": "approved"}, "policies": []}
+            with mock.patch.object(voice, "worker_call", lambda *a, **k: done):
+                self.assertEqual(self.dad.post("/api/voice/send-dad-link").status_code, 409)
+        finally:
+            self.cfg(VOICE_WORKER_URL="")
 
     def test_bad_advisor_phone_creates_nothing(self):
         r = self.admin.post("/api/admin/advisors", json={"id": "x1", "name": "X", "password": "xxxxxxxx1", "phone": "123"})
