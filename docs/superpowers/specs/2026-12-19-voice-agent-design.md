@@ -139,7 +139,7 @@ do-not-call / wrong-number belong to the phone number, not the policy.
   dad_heads_up / dad_approval_request), `policy_no`, `attempt_no`, `sarvam_attempt_id`,
   `scheduled_for`, `started_at`, `ended_at`, `connected`, `disposition`, `language`,
   `transcript`, `extracted` (see §9), `summary` (one line), `raw_payload`.
-- **promise** — `policy_no`, `promised_date`, `source_call_id`, `state`
+- **promise** — `policy_no`, `promised_date`, `after_expiry` (bool), `source_call_id`, `state`
   (open / kept / broken / superseded), `dad_notified_at`.
 - **task** — scheduled next actions: `type` (retry_call / callback / dad_heads_up /
   send_whatsapp_notice / escalate_to_dad), `policy_no`, `due_at`, `state`, `reason`.
@@ -152,7 +152,8 @@ do-not-call / wrong-number belong to the phone number, not the policy.
 2. The Mac pushes the scraped rows to the cloud (upsert customers; customers absent from a
    reminder scrape but previously pending are marked `renewed` — see §8.5).
 3. Dashboard **Calls** tab shows the proposed call list: pending customers in the date
-   range, **excluding** do-not-call, wrong-number, already-renewed, customers with an open
+   range whose due date has not passed (grace customers only if the operator adds them by hand),
+   **excluding** do-not-call, wrong-number, already-renewed, customers with an open
    promise whose date hasn't passed, and anyone at the retry limit. Each row shows name,
    premium, due date, last outcome. Operator unticks as needed and presses **Send to Dad**
    (or **Approve & call now — skip Dad's approval**).
@@ -200,6 +201,20 @@ Script outline (the agent is conversational, not a script reader):
    do not answer coverage questions), "don't call me again".
 6. Close politely; never promise discounts, links or claim outcomes.
 
+**Due date and grace period (operator's decision).** The aim is payment **before the due
+date** in nearly every case, because during Star Health's 30-day grace period the policy can
+still be renewed but the customer is **not covered**.
+- The agent must **never mention a grace period** or any extra days.
+- If the customer offers a date after the due date, the agent nudges once, politely, for an
+  earlier date ("your coverage continues only if renewed by <due date>; after that you won't be
+  covered for hospitalisation until it's renewed"). If they still give a later date, record it
+  as a promise with `after_expiry = true` and do not argue.
+- Promises after expiry are escalated: top of Dad's next call ("promised after expiry — may need
+  your call") and highlighted in Payments due.
+- **Grace customers are never called automatically.** The operator may add them to a batch by
+  hand from a grace scrape (rare). For them the agent says the renewal is overdue and the cover
+  is paused until renewed — still without naming the grace period or days left.
+
 ### 8.3 Outcome → next action
 
 | Outcome (`disposition`) | Next action |
@@ -245,7 +260,8 @@ Calling hours: 10:00–19:00 IST, Mon–Sat, configurable. Calls due outside are
 
 ### 8.5 Payment verification
 
-The cloud cannot see the portal. Verification happens whenever the operator scrapes:
+The cloud cannot see the portal. Verification happens whenever the operator scrapes (a grace
+scrape counts too, for policies past expiry):
 a policy previously `pending` that no longer appears on the portal's renewal list for its
 expiry window is marked `renewed`, promises marked `kept`, tasks cancelled. A promise whose
 date has passed with the policy still pending becomes `broken` and appears at the top of
