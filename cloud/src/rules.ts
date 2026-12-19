@@ -213,7 +213,7 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
     const common = r.promisedDate ?? (r.promisedDateText ? resolveSpokenDate(r.promisedDateText, callDay) : null);
     let anyDate = false;
     for (const p of policies) {
-      const own = r.promisedDates?.[p.policy_no];
+      const own = r.promisedDates?.[p.policy_no.replace(/\s+/g, '')];
       const date = (own ? resolveSpokenDate(own, callDay) : null) ?? common;
       if (date) anyDate = true;
       const after = date !== null && date > p.to_date ? 1 : 0;

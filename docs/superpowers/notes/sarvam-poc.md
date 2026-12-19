@@ -30,6 +30,8 @@ Status: **to do** (needs the operator's Sarvam account). The Worker's Sarvam ada
     do_not_call, not_policyholder), `promised_date_text` (English or YYYY-MM-DD),
     `promised_dates` (only when different policies get different days: JSON like
     {"<policy no.>": "Monday", "<policy no.>": "2026-12-28"}),
+    or `policy_outcomes` (the agent's list: [{"policy_number", "disposition", "promised_date"}] — the
+    Worker reads each policy's promised_date from it),
     `callback_at` (ISO time), `whatsapp_requested`, `questions` (JSON list), `summary`
     (one sentence for Dad), `dnc_requested`, `name_confirmed`, `language` (kn/te/hi/en),
     `explicit_language_request`, `confident`.

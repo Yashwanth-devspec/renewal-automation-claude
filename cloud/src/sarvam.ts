@@ -74,7 +74,27 @@ function dateMap(v: unknown): Record<string, string> {
   }
   if (!o || typeof o !== 'object' || Array.isArray(o)) return {};
   return Object.fromEntries(Object.entries(o as Record<string, unknown>)
-    .map(([k, d]) => [k.trim(), typeof d === 'string' ? d.trim() : ''] as [string, string]).filter(([k, d]) => k && d));
+    .map(([k, d]) => [policyKey(k), typeof d === 'string' ? d.trim() : ''] as [string, string]).filter(([k, d]) => k && d));
+}
+
+const policyKey = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\s+/g, '') : '');
+
+/** policy_outcomes: [{policy_number, disposition, promised_date}] (a list or its JSON text) → policy → date. */
+function outcomeDates(v: unknown): Record<string, string> {
+  let list: unknown = v;
+  if (typeof v === 'string') {
+    try { list = JSON.parse(v); } catch { return {}; }
+  }
+  if (!Array.isArray(list)) return {};
+  const out: Record<string, string> = {};
+  for (const o of list) {
+    if (!o || typeof o !== 'object') continue;
+    const r = o as Record<string, unknown>;
+    const key = policyKey(r.policy_number ?? r.policy_no);
+    const date = typeof r.promised_date === 'string' ? r.promised_date.trim() : '';
+    if (key && date) out[key] = date;
+  }
+  return out;
 }
 
 function transcriptText(v: unknown): string {
@@ -115,7 +135,7 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
     nameConfirmed: truthy(vars.name_confirmed),
     disposition: 'result_unknown',
     promisedDateText: text(vars.promised_date_text),
-    promisedDates: dateMap(vars.promised_dates),
+    promisedDates: { ...outcomeDates(vars.policy_outcomes), ...dateMap(vars.promised_dates) },
     promisedDate: null,
     callbackAt: text(vars.callback_at),
     whatsappRequested: truthy(vars.whatsapp_requested),

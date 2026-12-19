@@ -72,6 +72,19 @@ describe('parseResult', () => {
     expect(parseResult(connected, '2026-12-19').promisedDates).toEqual({});
   });
 
+  it('reads per-policy dates from the agent\'s policy_outcomes list', () => {
+    const v = connected.final_agent_variables;
+    const outcomes = [{ policy_number: '1111 0000 0000 0001', disposition: 'will_pay', promised_date: 'Monday' },
+      { policy_number: '1111000000000002', disposition: 'will_pay', promised_date: '28 Dec' },
+      { policy_number: '1111000000000003', disposition: 'not_renewing', promised_date: '' }];
+    for (const form of [outcomes, JSON.stringify(outcomes)]) {
+      expect(parseResult({ ...connected, final_agent_variables: { ...v, policy_outcomes: form } }, '2026-12-19').promisedDates)
+        .toEqual({ '1111000000000001': 'Monday', '1111000000000002': '28 Dec' });
+    }
+    expect(parseResult({ ...connected, final_agent_variables: { ...v, policy_outcomes: 'not json' } }, '2026-12-19').promisedDates)
+      .toEqual({});
+  });
+
   it('turns an unknown disposition into needs_human', () => {
     const r = parseResult({ attempt_id: 'a2', connected: true,
       final_agent_variables: { disposition: 'wants_to_chat', confident: 'true' } }, '2026-12-19');
