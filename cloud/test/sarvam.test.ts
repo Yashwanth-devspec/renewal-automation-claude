@@ -63,6 +63,15 @@ describe('parseResult', () => {
       { connected: false, disposition: 'busy', confident: true });
   });
 
+  it('reads per-policy promised dates as JSON or "policy: date" text', () => {
+    const v = connected.final_agent_variables;
+    expect(parseResult({ ...connected, final_agent_variables: { ...v, promised_dates: '{"P/1":"Monday","P/2":"28 Dec"}' } },
+      '2026-12-19').promisedDates).toEqual({ 'P/1': 'Monday', 'P/2': '28 Dec' });
+    expect(parseResult({ ...connected, final_agent_variables: { ...v, promised_dates: 'P/1: Monday; P/2: 28 Dec' } },
+      '2026-12-19').promisedDates).toEqual({ 'P/1': 'Monday', 'P/2': '28 Dec' });
+    expect(parseResult(connected, '2026-12-19').promisedDates).toEqual({});
+  });
+
   it('turns an unknown disposition into needs_human', () => {
     const r = parseResult({ attempt_id: 'a2', connected: true,
       final_agent_variables: { disposition: 'wants_to_chat', confident: 'true' } }, '2026-12-19');

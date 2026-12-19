@@ -8,7 +8,7 @@ const pol = policyRow({ policy_no: 'P/1', to_date: DUE });
 const contact = contactRow({ display_name: 'Ramesh K', preferred_language: 'kn' });
 const result = (o: Partial<CallResult> = {}): CallResult => ({
   attemptId: 'a1', connected: true, durationSec: 60, language: 'kn', nameConfirmed: true, disposition: 'will_pay',
-  promisedDateText: null, promisedDate: null, callbackAt: null, whatsappRequested: false, questions: [],
+  promisedDateText: null, promisedDates: {}, promisedDate: null, callbackAt: null, whatsappRequested: false, questions: [],
   summary: 'ok', dncRequested: false, explicitLanguageRequest: false, confident: true, transcript: '', ...o,
 });
 // 2026-12-19 10:30 IST (morning slot start)
@@ -18,6 +18,15 @@ const apply = (r: Partial<CallResult>, c = contact, call = at()) => applyResult(
 const kinds = (e: ReturnType<typeof apply>) => e.todos.map((t) => t.kind);
 
 describe('applyResult — promises', () => {
+  it('different dates for different policies are kept per policy, with no vague re-call', () => {
+    const p2 = policyRow({ policy_no: 'P/2', to_date: DUE, name: 'LAKSHMI R' });
+    const e = applyResult(result({ disposition: 'will_pay', promisedDateText: 'Monday and 24th',
+      promisedDates: { 'P/1': 'Monday', 'P/2': '2026-12-24' } }), contact, [pol, p2], at());
+    expect(e.promises.map((x) => `${x.policy_no}:${x.promised_date}`)).toEqual(['P/1:2026-12-21', 'P/2:2026-12-24']);
+    expect(e.nextTry).toBeNull();
+  });
+
+
   it('weekday promise resolves from the call date', () => {
     const e = apply({ promisedDateText: 'Monday' });
     expect(e.promises).toEqual([{ policy_no: 'P/1', promised_date: '2026-12-21', after_expiry: 0, source: 'call',

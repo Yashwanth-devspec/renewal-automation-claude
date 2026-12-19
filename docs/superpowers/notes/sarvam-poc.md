@@ -28,6 +28,8 @@ Status: **to do** (needs the operator's Sarvam account). The Worker's Sarvam ada
   - Outputs: `disposition` (one of: will_pay, already_paid, send_notice, callback_requested,
     question_for_advisor, wants_human, not_renewing, complaint, needs_human, wrong_number,
     do_not_call, not_policyholder), `promised_date_text` (English or YYYY-MM-DD),
+    `promised_dates` (only when different policies get different days: JSON like
+    {"<policy no.>": "Monday", "<policy no.>": "2026-12-28"}),
     `callback_at` (ISO time), `whatsapp_requested`, `questions` (JSON list), `summary`
     (one sentence for Dad), `dnc_requested`, `name_confirmed`, `language` (kn/te/hi/en),
     `explicit_language_request`, `confident`.

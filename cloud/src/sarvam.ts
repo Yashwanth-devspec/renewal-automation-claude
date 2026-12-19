@@ -61,6 +61,22 @@ function list(v: unknown): string[] {
   return [];
 }
 
+/** {"policy_no": "date"} as an object, JSON text, or "policy_no: date; policy_no: date". Never throws. */
+function dateMap(v: unknown): Record<string, string> {
+  let o: unknown = v;
+  if (typeof v === 'string' && v.trim()) {
+    try { o = JSON.parse(v); } catch {
+      o = Object.fromEntries(v.split(/[;\n]/).map((part) => {
+        const i = part.lastIndexOf(':');
+        return i > 0 ? [part.slice(0, i).trim(), part.slice(i + 1).trim()] : ['', ''];
+      }).filter(([k, d]) => k && d));
+    }
+  }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return {};
+  return Object.fromEntries(Object.entries(o as Record<string, unknown>)
+    .map(([k, d]) => [k.trim(), typeof d === 'string' ? d.trim() : ''] as [string, string]).filter(([k, d]) => k && d));
+}
+
 function transcriptText(v: unknown): string {
   if (typeof v === 'string') return v;
   if (Array.isArray(v)) {
@@ -99,6 +115,7 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
     nameConfirmed: truthy(vars.name_confirmed),
     disposition: 'result_unknown',
     promisedDateText: text(vars.promised_date_text),
+    promisedDates: dateMap(vars.promised_dates),
     promisedDate: null,
     callbackAt: text(vars.callback_at),
     whatsappRequested: truthy(vars.whatsapp_requested),

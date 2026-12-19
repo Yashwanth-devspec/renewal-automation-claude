@@ -210,14 +210,18 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
 
   if (d === 'will_pay') {
     const callDay = istDate(call.at);
-    const date = r.promisedDate ?? (r.promisedDateText ? resolveSpokenDate(r.promisedDateText, callDay) : null);
+    const common = r.promisedDate ?? (r.promisedDateText ? resolveSpokenDate(r.promisedDateText, callDay) : null);
+    let anyDate = false;
     for (const p of policies) {
+      const own = r.promisedDates?.[p.policy_no];
+      const date = (own ? resolveSpokenDate(own, callDay) : null) ?? common;
+      if (date) anyDate = true;
       const after = date !== null && date > p.to_date ? 1 : 0;
       e.promises.push({ policy_no: p.policy_no, promised_date: date, after_expiry: after, source: 'call',
         source_call_id: null, state: 'open' });
       if (after) toDad(`${name} promised after expiry: will pay on ${date}, due ${p.to_date}`, p.policy_no);
     }
-    if (date === null) retry('vague');
+    if (!anyDate) retry('vague');
   } else if (d === 'send_notice') {
     notices();
   } else if (d === 'callback_requested' || d === 'not_policyholder') {

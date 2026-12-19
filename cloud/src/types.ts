@@ -23,6 +23,8 @@ export interface CallResult {
   nameConfirmed: boolean;
   disposition: Disposition;
   promisedDateText: string | null;
+  /** Per-policy dates when the customer gave different days: policy_no → spoken date. */
+  promisedDates: Record<string, string>;
   promisedDate: string | null;
   callbackAt: string | null;
   whatsappRequested: boolean;
