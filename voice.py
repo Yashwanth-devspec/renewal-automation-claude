@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 import customers
 
 TIMEOUT = 15            # seconds for one request to the cloud helper
+SYNC_GROUP = 20         # policies per sync request
 LOOKBACK_DAYS = 30      # recently lapsed policies still go up, so renewals seen late are recorded
 LANGS = ("kn", "te", "hi", "en")
 MAX_BENEFIT_LINES = 3
@@ -164,7 +165,14 @@ def sync(s: dict, conn, today: date) -> dict:
     """Push settings, then policies. Returns the cloud helper's {upserted, renewed_now}."""
     push_settings(s)
     synced_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    return worker_call(s, "POST", "/api/sync", {"synced_at": synced_at, "policies": policies_payload(conn, today)})
+    policies = policies_payload(conn, today)
+    total = {"upserted": 0, "renewed_now": 0}
+    # Small groups: each request stays well inside the time limit and the free plan's per-request database limit
+    for i in range(0, max(len(policies), 1), SYNC_GROUP):
+        r = worker_call(s, "POST", "/api/sync", {"synced_at": synced_at, "policies": policies[i:i + SYNC_GROUP]})
+        for k in total:
+            total[k] += int(r.get(k) or 0)
+    return total
 
 
 # ── Dad's link / FYI, sent from the operator's own WhatsApp (phase5_dad_link.py) ──

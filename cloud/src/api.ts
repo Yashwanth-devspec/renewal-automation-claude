@@ -26,6 +26,7 @@ export async function testCall(req: Request, env: Env): Promise<Response> {
 
 const TEXT_FIELDS = ['product', 'premium', 'sum_insured', 'cumulative_bonus', 'addon_premium'] as const;
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
+const SYNC_BATCH = 200;   // statements per database batch
 
 interface SyncPolicy {
   policy_no?: unknown; mobile?: unknown; name?: unknown; to_date?: unknown; renewed?: unknown; members?: unknown;
@@ -43,24 +44,34 @@ export async function syncPolicies(req: Request, env: Env): Promise<Response> {
   if (!Array.isArray(b.policies)) return json({ error: 'policies must be a list' }, 400);
   const syncedAt = validIso(b.synced_at) ?? nowIso();
   const db = env.DB;
+  const list = (b.policies as SyncPolicy[]).filter((raw) => str(raw?.policy_no) && YMD.test(str(raw?.to_date)));
+  // One read for every policy in this push, then the writes in a few batches: a trip per policy timed out
+  const known = new Map<string, { to_date: string; renewed: number }>();
+  if (list.length) {
+    const found = await db.prepare(`SELECT policy_no, to_date, renewed FROM policies
+        WHERE policy_no IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(list.map((raw) => str(raw.policy_no))))
+      .all<{ policy_no: string; to_date: string; renewed: number }>();
+    for (const row of found.results) known.set(row.policy_no, row);
+  }
   let upserted = 0;
   let renewedNow = 0;
-  for (const raw of b.policies as SyncPolicy[]) {
-    const policyNo = str(raw?.policy_no);
-    const toDate = str(raw?.to_date);
-    if (!policyNo || !YMD.test(toDate)) continue;
+  const stmts: D1PreparedStatement[] = [];
+  for (const raw of list) {
+    const policyNo = str(raw.policy_no);
+    const toDate = str(raw.to_date);
     const mobile = normMobile(str(raw.mobile));
     const name = str(raw.name);
     const renewed = raw.renewed === true || raw.renewed === 1 ? 1 : 0;
     // Data age = when the portal last showed this policy (sent by the laptop), never later than this push.
     const claimed = validIso(raw.checked_at);
     const checkedAt = claimed && claimed < syncedAt ? claimed : syncedAt;
-    const old = await db.prepare('SELECT to_date, renewed FROM policies WHERE policy_no = ?')
-      .bind(policyNo).first<{ to_date: string; renewed: number }>();
+    const old = known.get(policyNo);
     const newCycle = !old || old.to_date !== toDate;
     const justRenewed = renewed === 1 && (newCycle || old?.renewed !== 1);
+    known.set(policyNo, { to_date: toDate, renewed });   // listed twice in one push: the second sees the first
     const fields = TEXT_FIELDS.map((f) => str(raw[f]));
-    const stmts: D1PreparedStatement[] = [
+    stmts.push(
       db.prepare(`INSERT INTO policies (policy_no, mobile, name, ${TEXT_FIELDS.join(', ')}, members, to_date, renewed,
           renewed_seen_at, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(policy_no) DO UPDATE SET mobile = excluded.mobile, name = excluded.name,
@@ -76,14 +87,14 @@ export async function syncPolicies(req: Request, env: Env): Promise<Response> {
           newCycle ? 1 : 0, newCycle ? 1 : 0),
       db.prepare(`INSERT INTO contacts (mobile, display_name, updated_at) VALUES (?, ?, ?)
         ON CONFLICT(mobile) DO NOTHING`).bind(mobile, titleCase(name), syncedAt),
-    ];
+    );
     if (renewed) {
       stmts.push(db.prepare("UPDATE promises SET state = 'kept' WHERE policy_no = ? AND state = 'open'").bind(policyNo));
     }
-    await db.batch(stmts);
     upserted += 1;
     if (justRenewed) renewedNow += 1;
   }
+  for (let i = 0; i < stmts.length; i += SYNC_BATCH) await db.batch(stmts.slice(i, i + SYNC_BATCH));
   return json({ upserted, renewed_now: renewedNow });
 }
 

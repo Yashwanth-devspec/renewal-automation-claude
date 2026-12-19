@@ -201,5 +201,27 @@ class SettingsAndSync(unittest.TestCase):
         self.assertEqual(out, {"upserted": 0, "renewed_now": 0})
 
 
+    def test_sync_sends_policies_in_small_groups(self):
+        """The cloud helper saves each group in well under the 15-second limit (one big push timed out)."""
+        calls = []
+
+        def fake(s, method, path, body=None):
+            calls.append((method, path, body))
+            n = len((body or {}).get("policies") or [])
+            return {"upserted": n, "renewed_now": 1 if n else 0}
+        conn = book.connect(os.path.join(tempfile.mkdtemp(prefix="sr_voice_"), "customers.db"))
+        self.addCleanup(conn.close)
+        with conn:
+            for i in range(45):
+                book._upsert(conn, f"P/{i:03d}", {"proposer_name": "RAVI KUMAR", "to_date": "2026-12-25"},
+                             "scrape", f"90000{i:05d}", "portal")
+        with mock.patch.object(voice, "worker_call", fake):
+            out = voice.sync(SETTINGS, conn, TODAY)
+        pushes = [b for m, p, b in calls if p == "/api/sync"]
+        self.assertEqual([len(b["policies"]) for b in pushes], [20, 20, 5])
+        self.assertEqual(len({b["synced_at"] for b in pushes}), 1, "one sync, one time stamp")
+        self.assertEqual(sorted(x["policy_no"] for b in pushes for x in b["policies"]), [f"P/{i:03d}" for i in range(45)])
+        self.assertEqual(out, {"upserted": 45, "renewed_now": 3})
+
 if __name__ == "__main__":
     unittest.main()

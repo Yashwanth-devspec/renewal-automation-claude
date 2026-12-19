@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { syncPolicies } from '../src/api';
 import { call, fakeMobile, reset, testEnv } from './helpers';
 
 const DB = () => testEnv.DB;
@@ -155,5 +156,54 @@ describe('settings and contacts', () => {
     expect(c).toMatchObject({ do_not_call: 0, dnc_reason: '', dnc_at: null });
     expect((await patch({ preferred_language: 'fr' })).status).toBe(400);
     expect((await call(`/api/contacts/${fakeMobile(9)}`, { method: 'PATCH', body: '{}' })).status).toBe(404);
+  });
+});
+
+describe('POST /api/sync speed', () => {
+  /** Counts every trip to the database (a batch is one trip). */
+  function countingDb(db: D1Database) {
+    const real = new Map<unknown, D1PreparedStatement>();
+    const trips = { n: 0 };
+    const wrap = (st: D1PreparedStatement): D1PreparedStatement => {
+      const p = new Proxy(st, {
+        get(t, k) {
+          const v = (t as unknown as Record<string | symbol, unknown>)[k];
+          if (typeof v !== 'function') return v;
+          if (k === 'bind') return (...a: unknown[]) => wrap((v as (...x: unknown[]) => D1PreparedStatement).apply(t, a));
+          if (['first', 'all', 'run', 'raw'].includes(String(k))) trips.n += 1;
+          return (v as (...x: unknown[]) => unknown).bind(t);
+        },
+      });
+      real.set(p, st);
+      return p;
+    };
+    const proxy = new Proxy(db, {
+      get(t, k) {
+        if (k === 'prepare') return (q: string) => wrap(t.prepare(q));
+        if (k === 'batch') return (stmts: D1PreparedStatement[]) => { trips.n += 1; return t.batch(stmts.map((x) => real.get(x) ?? x)); };
+        const v = (t as unknown as Record<string | symbol, unknown>)[k];
+        return typeof v === 'function' ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+      },
+    });
+    return { db: proxy as D1Database, trips };
+  }
+
+  it('saves many policies in a handful of database trips, not two per policy', async () => {
+    const { db, trips } = countingDb(testEnv.DB);
+    const policies = Array.from({ length: 60 }, (_, i) => pol({ policy_no: `P/${i}`, mobile: fakeMobile(i), renewed: i % 10 === 0 }));
+    const req = new Request('https://voice.test/api/sync', { method: 'POST',
+      body: JSON.stringify({ synced_at: '2026-12-19T03:00:00.000Z', policies }) });
+    const r = await syncPolicies(req, { ...testEnv, DB: db });
+    expect(await r.json()).toEqual({ upserted: 60, renewed_now: 6 });
+    expect(trips.n).toBeLessThanOrEqual(4);
+    const n = await DB().prepare('SELECT COUNT(*) AS n FROM policies').first<{ n: number }>();
+    expect(n?.n).toBe(60);
+  });
+
+  it('a policy listed twice in one push behaves as two pushes in a row', async () => {
+    const r = await sync([pol({ renewed: true }), pol({ renewed: true, premium: '26000' })]);
+    expect(await r.json()).toEqual({ upserted: 2, renewed_now: 1 });
+    const rows = await DB().prepare('SELECT premium FROM policies').all<{ premium: string }>();
+    expect(rows.results).toEqual([{ premium: '26000' }]);
   });
 });
