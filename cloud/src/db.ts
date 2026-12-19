@@ -1,4 +1,5 @@
-import type { Settings } from './types';
+import type { CallableCtx } from './rules';
+import type { ContactRow, Disposition, PolicyRow, Settings } from './types';
 
 export const DEFAULT_SETTINGS: Settings = {
   callTestMode: true,
@@ -34,3 +35,62 @@ export async function putSettings(db: D1Database, values: Partial<Settings>): Pr
 
 export const uid = (): string => crypto.randomUUID();
 export const nowIso = (now: Date = new Date()): string => now.toISOString();
+
+// ---------------------------------------------------------------- policy facts shared by candidates, batches and dispatch
+
+export interface LastOutcome { disposition: Disposition | null; at: string }
+export interface PolicyFacts {
+  policy: PolicyRow;
+  contact: ContactRow;
+  ctx: CallableCtx;
+  last: LastOutcome | null;
+}
+
+export const titleCase = (n: string): string =>
+  n.toLowerCase().replace(/(^|[\s.'-])(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase());
+
+export function blankContact(p: PolicyRow): ContactRow {
+  return { mobile: p.mobile, display_name: titleCase(p.name), preferred_language: null, language_source: 'learned',
+    streak_language: null, streak_count: 0, call_consent: 'unknown', do_not_call: 0, dnc_reason: '', dnc_at: null,
+    wrong_number: 0, family_ok: 0, dad_says_paid_at: null, answered_morning: 0, answered_lunch: 0,
+    answered_evening: 0, updated_at: '' };
+}
+
+export async function policiesByNo(db: D1Database, nos: string[]): Promise<PolicyRow[]> {
+  return (await db.prepare('SELECT * FROM policies WHERE policy_no IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(nos)).all<PolicyRow>()).results;
+}
+
+export async function latestSyncAt(db: D1Database): Promise<string | null> {
+  return db.prepare('SELECT MAX(synced_at) AS s FROM policies').first<string | null>('s');
+}
+
+/** Contact, rule context and last outcome for each policy, in three queries; keeps the input order. */
+export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Promise<PolicyFacts[]> {
+  const nos = JSON.stringify(policies.map((p) => p.policy_no));
+  const calls = (await db.prepare(`SELECT j.value AS policy_no, c.disposition, c.placed_at, c.result_at
+      FROM calls c, json_each(c.policy_nos) j WHERE c.kind = 'customer'
+      AND j.value IN (SELECT value FROM json_each(?)) ORDER BY c.placed_at DESC`)
+    .bind(nos).all<{ policy_no: string; disposition: Disposition | null; placed_at: string; result_at: string | null }>()).results;
+  const promises = (await db.prepare(`SELECT policy_no, promised_date FROM promises WHERE state = 'open'
+      AND promised_date IS NOT NULL AND policy_no IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC`)
+    .bind(nos).all<{ policy_no: string; promised_date: string }>()).results;
+  const mobiles = JSON.stringify([...new Set(policies.map((p) => p.mobile))]);
+  const contacts = new Map((await db.prepare('SELECT * FROM contacts WHERE mobile IN (SELECT value FROM json_each(?))')
+    .bind(mobiles).all<ContactRow>()).results.map((c) => [c.mobile, c]));
+  return policies.map((p) => {
+    const mine = calls.filter((c) => c.policy_no === p.policy_no);
+    const paid = mine.find((c) => c.disposition === 'already_paid');
+    const last = mine[0];
+    return {
+      policy: p,
+      contact: contacts.get(p.mobile) ?? blankContact(p),
+      ctx: {
+        openPromiseDate: promises.find((r) => r.policy_no === p.policy_no)?.promised_date ?? null,
+        claimsPaidAt: paid ? paid.result_at ?? paid.placed_at : null,
+        lastSyncAt: p.synced_at,
+      },
+      last: last ? { disposition: last.disposition, at: last.result_at ?? last.placed_at } : null,
+    };
+  });
+}

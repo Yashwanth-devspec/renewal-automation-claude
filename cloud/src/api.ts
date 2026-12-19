@@ -1,9 +1,10 @@
-import { DEFAULT_SETTINGS, getSettings, nowIso, putSettings } from './db';
+import { DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPolicyFacts, nowIso, policiesByNo,
+  putSettings, titleCase, uid } from './db';
 import { body, json, webhookUrl } from './http';
 import { callable, type Exclusion, FIRST_CALL_DAYS, normMobile } from './rules';
 import { placeCall } from './sarvam';
 import { addDays, istDate } from './time';
-import { type ContactRow, type Env, type Lang, LANGS, type PolicyRow, type Settings } from './types';
+import { type BatchRow, type Env, type Lang, LANGS, type PolicyRow, type Settings } from './types';
 
 /** Proof-of-concept call: always goes to the test number, whatever the test-mode setting. */
 export async function testCall(req: Request, env: Env): Promise<Response> {
@@ -31,7 +32,6 @@ interface SyncPolicy {
 }
 
 const str = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
-const titleCase = (n: string): string => n.toLowerCase().replace(/(^|[\s.'-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
 const relations = (v: unknown): string => JSON.stringify(
   Array.isArray(v) ? v.map((r) => str(r).toUpperCase()).filter((r) => /^[A-Z_ -]{1,30}$/.test(r)) : []);
 const validIso = (v: unknown): string | null => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
@@ -88,57 +88,28 @@ interface CandidateOut extends PolicyRow {
   preferred_language: string | null;
   call_consent: string;
   family_ok: number;
-  last_outcome: { disposition: string | null; at: string } | null;
+  last_outcome: LastOutcome | null;
   claimed_paid_but_pending: boolean;
 }
 
-/** Policy-level facts the rules need, read in three queries for the whole list. */
 export async function loadCandidates(env: Env, todayYmd: string, s: Settings, lookbackDays = 15) {
-  const db = env.DB;
-  const policies = (await db.prepare(`SELECT * FROM policies WHERE to_date BETWEEN ? AND ?
+  const policies = (await env.DB.prepare(`SELECT * FROM policies WHERE to_date BETWEEN ? AND ?
       ORDER BY to_date, name, policy_no`)
     .bind(addDays(todayYmd, -lookbackDays), addDays(todayYmd, FIRST_CALL_DAYS)).all<PolicyRow>()).results;
-  const nos = JSON.stringify(policies.map((p) => p.policy_no));
-  const calls = (await db.prepare(`SELECT j.value AS policy_no, c.disposition, c.placed_at, c.result_at
-      FROM calls c, json_each(c.policy_nos) j WHERE c.kind = 'customer'
-      AND j.value IN (SELECT value FROM json_each(?)) ORDER BY c.placed_at DESC`)
-    .bind(nos).all<{ policy_no: string; disposition: string | null; placed_at: string; result_at: string | null }>()).results;
-  const promises = (await db.prepare(`SELECT policy_no, promised_date FROM promises WHERE state = 'open'
-      AND policy_no IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC`)
-    .bind(nos).all<{ policy_no: string; promised_date: string | null }>()).results;
-  const mobiles = JSON.stringify([...new Set(policies.map((p) => p.mobile))]);
-  const contacts = new Map((await db.prepare('SELECT * FROM contacts WHERE mobile IN (SELECT value FROM json_each(?))')
-    .bind(mobiles).all<ContactRow>()).results.map((c) => [c.mobile, c]));
-
   const candidates: CandidateOut[] = [];
   const excluded: { policy_no: string; name: string; reason: Exclusion }[] = [];
-  for (const p of policies) {
-    const mine = calls.filter((c) => c.policy_no === p.policy_no);
-    const last = mine[0];
-    const paid = mine.find((c) => c.disposition === 'already_paid');
-    const claimsPaidAt = paid ? paid.result_at ?? paid.placed_at : null;
-    const promise = promises.find((r) => r.policy_no === p.policy_no && r.promised_date);
-    const c = contacts.get(p.mobile) ?? blankContact(p);
-    const reason = callable(p, c, { openPromiseDate: promise?.promised_date ?? null, claimsPaidAt, lastSyncAt: p.synced_at },
-      todayYmd, s);
+  for (const { policy: p, contact: c, ctx, last } of await loadPolicyFacts(env.DB, policies)) {
+    const reason = callable(p, c, ctx, todayYmd, s);
     if (reason) {
       excluded.push({ policy_no: p.policy_no, name: p.name, reason });
       continue;
     }
     candidates.push({
       ...p, display_name: c.display_name, preferred_language: c.preferred_language, call_consent: c.call_consent,
-      family_ok: c.family_ok, last_outcome: last ? { disposition: last.disposition, at: last.result_at ?? last.placed_at } : null,
-      claimed_paid_but_pending: claimsPaidAt !== null,
+      family_ok: c.family_ok, last_outcome: last, claimed_paid_but_pending: ctx.claimsPaidAt !== null,
     });
   }
   return { candidates, excluded };
-}
-
-function blankContact(p: PolicyRow): ContactRow {
-  return { mobile: p.mobile, display_name: titleCase(p.name), preferred_language: null, language_source: 'learned',
-    streak_language: null, streak_count: 0, call_consent: 'unknown', do_not_call: 0, dnc_reason: '', dnc_at: null,
-    wrong_number: 0, family_ok: 0, dad_says_paid_at: null, answered_morning: 0, answered_lunch: 0,
-    answered_evening: 0, updated_at: '' };
 }
 
 export async function candidates(req: Request, env: Env): Promise<Response> {
@@ -207,4 +178,113 @@ export async function patchContact(req: Request, env: Env, params: Record<string
       .bind(...args, nowIso(), mobile).run();
   }
   return json(await db.prepare('SELECT * FROM contacts WHERE mobile = ?').bind(mobile).first());
+}
+
+// ---------------------------------------------------------------- batches
+
+const STALE_DAYS = 3;
+const LINK_TTL_MS = 24 * 3600 * 1000;
+
+export const fyiText = (names: string[]): string => `The assistant is now calling: ${names.join(', ')}`;
+
+function newToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** Display names of the batch's customers, one per phone, in batch order. */
+async function batchNames(db: D1Database, policyNos: string[]): Promise<string[]> {
+  const rows = (await db.prepare(`SELECT p.policy_no, p.mobile, COALESCE(NULLIF(c.display_name, ''), p.name) AS n
+      FROM policies p LEFT JOIN contacts c ON c.mobile = p.mobile
+      WHERE p.policy_no IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(policyNos))
+    .all<{ policy_no: string; mobile: string; n: string }>()).results;
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const no of policyNos) {
+    const r = rows.find((x) => x.policy_no === no);
+    if (r && !seen.has(r.mobile)) { seen.add(r.mobile); names.push(r.n); }
+  }
+  return names;
+}
+
+export async function createBatch(req: Request, env: Env): Promise<Response> {
+  const b = await body<{ policy_nos?: unknown; skip_dad?: unknown }>(req);
+  if (!Array.isArray(b.policy_nos) || !b.policy_nos.length) return json({ error: 'policy_nos must be a non-empty list' }, 400);
+  const db = env.DB;
+  const synced = await latestSyncAt(db);
+  if (!synced || Date.now() - Date.parse(synced) > STALE_DAYS * 86_400_000) {
+    return json({ error: 'stale_data', synced_at: synced }, 409);
+  }
+  const nos = [...new Set(b.policy_nos.map(str).filter(Boolean))];
+  const s = await getSettings(db);
+  const today = istDate(new Date());
+  const facts = new Map((await loadPolicyFacts(db, await policiesByNo(db, nos))).map((f) => [f.policy.policy_no, f]));
+  const ok: string[] = [];
+  const rejected: { policy_no: string; reason: Exclusion | 'unknown' }[] = [];
+  for (const no of nos) {
+    const f = facts.get(no);
+    const reason = f ? callable(f.policy, f.contact, f.ctx, today, s, { allowPastDue: true }) : 'unknown';
+    if (reason) rejected.push({ policy_no: no, reason }); else ok.push(no);
+  }
+  if (!ok.length) return json({ error: 'nobody to call', rejected }, 400);
+
+  const skip = b.skip_dad === true;
+  const id = uid();
+  const now = new Date();
+  const token = skip ? null : newToken();
+  await db.batch([
+    db.prepare("UPDATE batches SET state = 'cancelled' WHERE state = 'awaiting_dad'"),
+    db.prepare(`INSERT INTO batches (id, created_at, state, dad_approval, policy_nos, token, expires_at, decided_at,
+        data_synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, now.toISOString(), skip ? 'approved' : 'awaiting_dad', skip ? 'skipped_by_operator' : 'pending',
+        JSON.stringify(ok), token, skip ? null : new Date(now.getTime() + LINK_TTL_MS).toISOString(),
+        skip ? now.toISOString() : null, synced),
+    db.prepare('UPDATE policies SET batch_id = ? WHERE policy_no IN (SELECT value FROM json_each(?))').bind(id, JSON.stringify(ok)),
+  ]);
+  return json({
+    id, state: skip ? 'approved' : 'awaiting_dad',
+    approval_url: token ? `${env.PUBLIC_URL}/a/${token}` : null,
+    fyi_text: skip ? fyiText(await batchNames(db, ok)) : null,
+    rejected,
+  });
+}
+
+/** Operator takes over while Dad has not answered: approve without him; he gets the FYI. */
+export async function skipDad(_req: Request, env: Env, params: Record<string, string>): Promise<Response> {
+  const db = env.DB;
+  const r = await db.prepare(`UPDATE batches SET state = 'approved', dad_approval = 'skipped_by_operator', decided_at = ?
+      WHERE id = ? AND state = 'awaiting_dad'`).bind(nowIso(), params.id).run();
+  if (r.meta.changes !== 1) return json({ error: 'batch is not waiting for Dad' }, 409);
+  const b = await db.prepare('SELECT policy_nos FROM batches WHERE id = ?').bind(params.id).first<{ policy_nos: string }>();
+  return json({ id: params.id, state: 'approved', fyi_text: fyiText(await batchNames(db, JSON.parse(b?.policy_nos ?? '[]'))) });
+}
+
+export async function cancelBatch(_req: Request, env: Env, params: Record<string, string>): Promise<Response> {
+  const r = await env.DB.prepare(`UPDATE batches SET state = 'cancelled'
+      WHERE id = ? AND state IN ('awaiting_dad', 'approved', 'calling')`).bind(params.id).run();
+  if (r.meta.changes !== 1) return json({ error: 'batch cannot be cancelled' }, 409);
+  return json({ id: params.id, state: 'cancelled' });
+}
+
+export async function currentBatch(_req: Request, env: Env): Promise<Response> {
+  const db = env.DB;
+  const b = await db.prepare('SELECT * FROM batches ORDER BY created_at DESC LIMIT 1').first<BatchRow>();
+  if (!b) return json({ batch: null, policies: [] });
+  const nos: string[] = JSON.parse(b.policy_nos);
+  const excluded: Record<string, string> = JSON.parse(b.dad_excluded);
+  const facts = await loadPolicyFacts(db, await policiesByNo(db, nos));
+  const policies = nos.flatMap((no) => {
+    const f = facts.find((x) => x.policy.policy_no === no);
+    if (!f) return [];
+    const p = f.policy;
+    return [{ policy_no: no, name: f.contact.display_name || p.name, premium: p.premium, to_date: p.to_date,
+      renewed: p.renewed, cycle_attempts: p.cycle_attempts, next_try_at: p.next_try_at,
+      dad_excluded: no in excluded ? excluded[no] : null, last_outcome: f.last }];
+  });
+  const { token, ...rest } = b;
+  return json({
+    batch: { ...rest, approval_url: b.state === 'awaiting_dad' && token ? `${env.PUBLIC_URL}/a/${token}` : null,
+      fyi_text: b.dad_approval === 'skipped_by_operator' ? fyiText(await batchNames(db, nos)) : null },
+    policies,
+  });
 }

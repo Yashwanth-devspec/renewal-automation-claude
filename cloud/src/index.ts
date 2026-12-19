@@ -1,4 +1,6 @@
-import { candidates, getSettingsApi, patchContact, putSettingsApi, syncPolicies, testCall } from './api';
+import { cancelBatch, candidates, createBatch, currentBatch, getSettingsApi, patchContact, putSettingsApi, skipDad,
+  syncPolicies, testCall } from './api';
+import { approvalPage, approvalSubmit } from './approval';
 import { requireOperator } from './auth';
 import type { Env } from './types';
 
@@ -19,6 +21,12 @@ route('GET', '/api/candidates', candidates);
 route('GET', '/api/settings', getSettingsApi);
 route('PUT', '/api/settings', putSettingsApi);
 route('PATCH', '/api/contacts/:mobile', patchContact);
+route('POST', '/api/batches', createBatch);
+route('GET', '/api/batches/current', currentBatch);
+route('POST', '/api/batches/:id/cancel', cancelBatch);
+route('POST', '/api/batches/:id/skip-dad', skipDad);
+route('GET', '/a/:token', approvalPage, false);
+route('POST', '/a/:token', approvalSubmit, false);
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
