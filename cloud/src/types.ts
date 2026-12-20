@@ -56,6 +56,10 @@ export interface Settings {
   connectionId: string;
   agentNumber: string;
   benefitLines: string[];
+  /** Optional manually entered Sarvam wallet balance (Sarvam has no public Voice Agents balance API). */
+  sarvamBalanceInr: number | null;
+  sarvamBalanceAt: string | null;
+  sarvamLowBalanceInr: number;
 }
 
 export interface Env {

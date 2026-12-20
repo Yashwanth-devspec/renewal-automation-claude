@@ -126,7 +126,13 @@ export async function sarvamWebhook(req: Request, env: Env): Promise<Response> {
     stmts.push(db.prepare(`UPDATE policies SET next_try_at = ? WHERE renewed = 0 AND policy_no IN (SELECT value FROM json_each(?))`)
       .bind(e.nextTry.at, live));
   }
-  await db.batch(stmts);
+  try {
+    await db.batch(stmts);
+  } catch (err) {
+    // Roll back result_at so a webhook retry can re-apply effects atomically.
+    await db.prepare('UPDATE calls SET result_at = NULL WHERE id = ? AND result_at = ?').bind(c.id, now).run().catch(() => {});
+    throw err;
+  }
   return OK();
 }
 

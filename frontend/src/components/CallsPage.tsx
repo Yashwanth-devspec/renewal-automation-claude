@@ -20,16 +20,31 @@ type Excluded = { portal_seen_at?: string | null, portal_age_days?: number | nul
 type BatchPolicy = { portal_skipped?: boolean, policy_no: string, name: string, premium: string, to_date: string, renewed: number,
   earliest_call_at?: string, call_hold?: string, cycle_attempts: number, next_try_at: string | null, dad_excluded: string | null, last_outcome: Outcome,
   test_outcome?: string | null }
-type Batch = { id: string, state: string, dad_approval: string, created_at: string, expires_at: string | null,
-  approval_url: string | null, fyi_text: string | null }
+type Batch = {
+  id: string, state: string, dad_approval: string, created_at: string, expires_at: string | null,
+  approval_url: string | null, fyi_text: string | null,
+  progress?: { total: number, completed: number, calling: number, pending: number, skipped: number, failed: number },
+  estimated_next_call_at?: string | null,
+  estimated_completion_start?: string | null,
+  estimated_completion_end?: string | null,
+  eta_reason?: string | null,
+}
 type Payment = { policy_no: string, name: string, mobile: string, premium: string, to_date: string,
   promised_date: string | null, after_expiry: number, source: string, said: string, overdue: boolean }
 type Todo = { id: string, kind: string, mobile: string | null, name: string, detail: string, created_at: string }
 type RecentCall = { id: string, kind: string, name: string, placed_at: string, connected: number | null,
   duration_sec: number | null, disposition: string | null, summary: string | null, language: string | null,
   needs_review: number, try_no: number | null, test?: boolean }
-type Overview = { payments_due: Payment[], call_back: Todo[], todos: Todo[], recent_calls: RecentCall[],
-  month_spend_inr: number, budget_inr: number, test_mode: boolean, last_scrape_at: string | null }
+type Overview = {
+  payments_due: Payment[], call_back: Todo[], todos: Todo[], recent_calls: RecentCall[],
+  month_spend_inr: number, in_flight_spend_inr?: number, pending_calls_est_inr?: number,
+  budget_inr: number, cost_per_minute_inr?: number,
+  sarvam_balance_inr?: number | null, sarvam_balance_entered_inr?: number | null,
+  sarvam_balance_at?: string | null, sarvam_low_balance_inr?: number, sarvam_exhausted_at?: string | null,
+  customer_agent_version?: number, dad_agent_version?: number,
+  missing_voice_config?: string[],
+  test_mode: boolean, last_scrape_at: string | null,
+}
 type Upcoming = { policy_no: string, name: string, try_no: number, next_try_at: string, slot: string }
 
 const LANGS: Record<string, string> = { kn: 'Kannada', te: 'Telugu', hi: 'Hindi', en: 'English' }
@@ -134,8 +149,24 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const [screen, setScreen] = useState(false)
   const [openCall, setOpenCall] = useState<string | null>(null)
   const [transcripts, setTranscripts] = useState<Record<string, string>>({})
+  const [editingBalance, setEditingBalance] = useState(false)
+  const [balanceInput, setBalanceInput] = useState('')
+  const [savingBalance, setSavingBalance] = useState(false)
 
   const say = (ok: boolean, text: string) => setMessage({ ok, text })
+
+  const saveManualBalance = async () => {
+    const val = Number(balanceInput)
+    if (!Number.isFinite(val) || val < 0) { say(false, 'Enter a valid non-negative rupee amount.'); return }
+    setSavingBalance(true)
+    const r = await voice('/settings', 'PUT', { sarvamBalanceInr: val, sarvamBalanceAt: new Date().toISOString() })
+    setSavingBalance(false)
+    if (!r.ok) { say(false, r.error || 'Could not update Sarvam balance.'); return }
+    setEditingBalance(false)
+    setBalanceInput('')
+    await refresh()
+    say(true, 'Manual Sarvam balance updated.')
+  }
 
   const refresh = useCallback(async () => {
     const id = ++refreshId.current
@@ -356,18 +387,53 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const oldest = dates.length === cands.length ? dates[0] : null
   const b = batch.batch
   const bState = b ? BATCH_STATE[b.state] ?? [b.state, 'badge-grey'] : null
+  const prog = b?.progress
+  const pct = prog && prog.total > 0 ? Math.min(100, Math.round(((prog.completed + prog.skipped + prog.failed) / prog.total) * 100)) : 0
+  const timeOnly = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 
   const sendingLink = requestingLink || (status?.running && status.phase === 'dadlink')
   const linkEvent = status?.last_event?.phase === 'dadlink' && status.last_event.batch_id === b?.id ? status.last_event : null
   const currentBatch = (
       <Section id="current-batch" icon={<ListChecks size={18} color="#096a49" />} title="Current batch"
-        right={bState && <span className={`badge ${bState[1]}`}>{bState[0]}</span>}>
+        right={<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {bState && <span className={`badge ${bState[1]}`}>{bState[0]}</span>}
+          {b && ['approved', 'calling'].includes(b.state) && (
+            <button className="outline-btn btn-sm btn-stop" onClick={() => stopBatch(b, batch.policies.length)}>Stop batch</button>
+          )}
+        </div>}>
         {b ? (
           <>
             <div className="meta">
               Created {when(b.created_at)}{b.state !== 'stale' && b.dad_approval === 'skipped_by_operator' && ' · approved by you'}
               {b.state === 'awaiting_dad' && b.expires_at && ` · link valid until ${when(b.expires_at)}`}
             </div>
+            {prog && (
+              <div style={{ margin: '0.65rem 0 0.9rem', padding: '0.75rem 0.9rem', borderRadius: 10, background: 'rgba(0, 94, 86, 0.05)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
+                  <div style={{ flex: 1, height: 8, borderRadius: 99, background: 'rgba(0,0,0,0.08)', overflow: 'hidden' }}>
+                    <div style={{ width: `${pct}%`, height: '100%', background: '#096a49', transition: 'width 0.3s ease' }} />
+                  </div>
+                  <b style={{ fontSize: '0.85rem' }}>{pct}%</b>
+                </div>
+                <div style={{ fontSize: '0.85rem', display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem' }}>
+                  <span><b>{prog.total}</b> total</span>
+                  <span><b>{prog.completed}</b> completed</span>
+                  <span><b>{prog.calling}</b> calling</span>
+                  <span><b>{prog.pending}</b> pending</span>
+                  {prog.skipped > 0 && <span><b>{prog.skipped}</b> skipped</span>}
+                  {prog.failed > 0 && <span style={{ color: '#ad3340' }}><b>{prog.failed}</b> failed</span>}
+                </div>
+                {(b.estimated_next_call_at || b.estimated_completion_start || b.eta_reason) && (
+                  <div className="desc" style={{ marginTop: 6, fontSize: '0.82rem' }}>
+                    {b.estimated_next_call_at && <>Next call: <b>~{when(b.estimated_next_call_at)}</b></>}
+                    {b.estimated_completion_start && b.estimated_completion_end && (
+                      <> · Est. completion: <b>{timeOnly(b.estimated_completion_start)} – {timeOnly(b.estimated_completion_end)} IST</b></>
+                    )}
+                    {!b.estimated_next_call_at && b.eta_reason && <>{b.eta_reason}</>}
+                  </div>
+                )}
+              </div>
+            )}
             {sendingLink ? <div role="status" className="banner banner-warn">Sending on WhatsApp… waiting for confirmation.</div>
               : linkEvent && <div role="status" className={linkEvent.type === 'dadlink_done' ? 'banner banner-ok' : 'banner banner-err'}>
                 {linkEvent.message} {linkEvent.type !== 'dadlink_done' && 'Check the chat before resending.'}
@@ -438,6 +504,24 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
       {(listFailed || readFailed || syncFailed || !connected) && <div className="banner banner-warn" role="alert">
         Call data may be out of date. Refresh successfully before approving a batch.
       </div>}
+      {(ov?.sarvam_exhausted_at || (ov?.sarvam_balance_inr != null && ov.sarvam_balance_inr <= (ov.sarvam_low_balance_inr ?? 200))) && (
+        <div className="banner banner-err" role="alert">
+          <AlertCircle size={16} />
+          <span>
+            {ov.sarvam_exhausted_at
+              ? 'Sarvam credits exhausted (402). Top up in Sarvam Billing, then enter the new balance below to resume calling.'
+              : `Low Sarvam balance warning: ~${rupees(ov.sarvam_balance_inr ?? 0)} estimated remaining (manual entry minus calls).`}
+            {' '}
+            <a href="https://dashboard.sarvam.ai/settings/billing" target="_blank" rel="noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>Open Sarvam Billing</a>
+          </span>
+        </div>
+      )}
+      {ov?.missing_voice_config && ov.missing_voice_config.length > 0 && (
+        <div className="banner banner-warn">
+          <AlertCircle size={16} /> Missing Sarvam settings on Worker: {ov.missing_voice_config.join(', ')}.{' '}
+          <button className="link-btn" onClick={onVoiceSettings}>Open Voice settings</button>
+        </div>
+      )}
       <div className="kpis">
         {([['plan', 'Eligible policies', cands.length, PhoneCall, '#005e56'], ['payments', 'Payments due', payments.length, Wallet, '#925006'],
           ['callback', 'Call back for Dad', ov?.call_back.length ?? 0, PhoneIncoming, '#ad3340'],
@@ -448,17 +532,53 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
           </button>
         ))}
       </div>
-      <div className="glass-card strip">
-        <span><Clock size={14} /> Last scrape: <b>{ov?.last_scrape_at ? when(ov.last_scrape_at) : 'No verified scrape'}</b></span>
-        <span><Wallet size={14} /> This month: <b>{rupees(ov?.month_spend_inr ?? 0)}</b> of {rupees(ov?.budget_inr ?? 0)}</span>
-        <span><Smartphone size={14} /> Your WhatsApp: {linked
-          ? <span className="badge badge-green">linked</span>
-          : <button className="outline-btn btn-sm" onClick={() => setScreen(true)}>Link my WhatsApp</button>}</span>
-        <span style={{ flex: 1 }} />
-        <span className="desc live-note" aria-live="polite">{syncing ? <><span className="spinner spinner-sm" /> Sending latest portal data…</>
-          : updatedAt ? `Updated ${ago(Date.now() - updatedAt)} · live${active ? ' (every 10 s)' : ''}` : ''}</span>
-        <button className="outline-btn btn-sm" disabled={syncing || busy} onClick={() => syncNow(true)}>
-          <RefreshCw size={14} className={syncing ? 'spin' : undefined} /> Refresh</button>
+      <div className="glass-card strip" style={{ alignItems: 'flex-start', flexDirection: 'column', gap: 8 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1.25rem', width: '100%', alignItems: 'center' }}>
+          <span><Clock size={14} /> Last scrape: <b>{ov?.last_scrape_at ? when(ov.last_scrape_at) : 'No verified scrape'}</b></span>
+          <span>
+            <Wallet size={14} /> Monthly budget: <b>{rupees(ov?.month_spend_inr ?? 0)}</b> confirmed
+            {(ov?.in_flight_spend_inr ?? 0) > 0 && <> + ~{rupees(ov?.in_flight_spend_inr ?? 0)} active</>}
+            {' '}of <b>{rupees(ov?.budget_inr ?? 0)}</b>
+            {(ov?.pending_calls_est_inr ?? 0) > 0 && <span className="desc"> · est. pending {rupees(ov?.pending_calls_est_inr ?? 0)}</span>}
+          </span>
+          <span>
+            <PhoneCall size={14} /> Agent: <b>{ov?.customer_agent_version ? `Customer v${ov.customer_agent_version}` : 'Not set'}</b>
+          </span>
+          <span><Smartphone size={14} /> Your WhatsApp: {linked
+            ? <span className="badge badge-green">linked</span>
+            : <button className="outline-btn btn-sm" onClick={() => setScreen(true)}>Link my WhatsApp</button>}</span>
+          <span style={{ flex: 1 }} />
+          <span className="desc live-note" aria-live="polite">{syncing ? <><span className="spinner spinner-sm" /> Sending latest portal data…</>
+            : updatedAt ? `Updated ${ago(Date.now() - updatedAt)} · live${active ? ' (every 10 s)' : ''}` : ''}</span>
+          <button className="outline-btn btn-sm" disabled={syncing || busy} onClick={() => syncNow(true)}>
+            <RefreshCw size={14} className={syncing ? 'spin' : undefined} /> Refresh</button>
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem', alignItems: 'center', fontSize: '0.84rem', width: '100%', borderTop: '1px solid rgba(0,0,0,0.06)', paddingTop: 6 }}>
+          <span>
+            <b>Sarvam credits</b> (no live balance API — manual entry):{' '}
+            {ov?.sarvam_balance_inr != null
+              ? <><b>~{rupees(ov.sarvam_balance_inr)}</b> est. remaining{ov.sarvam_balance_at && <span className="desc"> (from {rupees(ov.sarvam_balance_entered_inr ?? 0)} entered {when(ov.sarvam_balance_at)})</span>}</>
+              : <span className="desc">Not recorded</span>}
+          </span>
+          {!editingBalance ? (
+            <>
+              <button className="outline-btn btn-sm" onClick={() => { setBalanceInput(String(ov?.sarvam_balance_inr ?? '')); setEditingBalance(true) }}>
+                Update balance
+              </button>
+              <a className="desc" href="https://dashboard.sarvam.ai/settings/billing" target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>
+                Sarvam Billing ↗
+              </a>
+              <span className="desc">· Usage estimates (~₹{ov?.cost_per_minute_inr ?? 4}/min) exclude monthly number rental.</span>
+            </>
+          ) : (
+            <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+              <input className="input-field" type="number" min={0} placeholder="₹ balance" value={balanceInput}
+                onChange={e => setBalanceInput(e.target.value)} style={{ width: 110, padding: '0.2rem 0.45rem' }} />
+              <button className="premium-btn btn-sm" disabled={savingBalance} onClick={saveManualBalance}>Save</button>
+              <button className="outline-btn btn-sm" onClick={() => setEditingBalance(false)}>Cancel</button>
+            </span>
+          )}
+        </div>
       </div>
       {message && (
         <div className={`banner ${message.ok ? 'banner-ok' : 'banner-err'}`}>

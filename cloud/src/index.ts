@@ -48,7 +48,12 @@ export default {
         const denied = requireOperator(req, env);
         if (denied) return denied;
       }
-      const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+      let params: Record<string, string>;
+      try {
+        params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+      } catch {
+        return new Response('Bad request', { status: 400 });
+      }
       return r.handler(req, env, params);
     }
     return new Response('Not found', { status: 404 });

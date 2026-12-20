@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dispatchTick, markUnknown, purgeOldTranscripts } from '../src/dispatch';
 import { policyFacts } from '../src/rules';
-import type { PlaceCall } from '../src/sarvam';
+import { type PlaceCall, SarvamError } from '../src/sarvam';
 import { fakeMobile, policyRow, reset, testEnv } from './helpers';
 
 const DB = () => testEnv.DB;
@@ -365,4 +365,75 @@ it.each([0,1])('respects only overlapping rechecks at dial time, attempts=%i', a
   await DB().prepare('INSERT INTO portal_dates VALUES (?,?)').bind('2026-12-23',MON_1030.toISOString()).run();
   expect((await tick()).placed).toBe(1);
   expect(placed[0].to).toBe(fakeMobile(2));
+});
+
+describe('dispatchTick — reliability and balance protection', () => {
+  it('does not blindly redial after an ambiguous provider timeout', async () => {
+    await contact(1);
+    await policy('P1', 1);
+    await batch(['P1']);
+    const r1 = await dispatchTick(testEnv, MON_1030, async () => {
+      throw new SarvamError('sarvam timeout: AbortError', 0, 'timeout', true);
+    });
+    expect(r1.placed).toBe(0);
+    expect(r1.skipped.error).toBe(1);
+    // Second tick 5 minutes later must NOT redial blindly
+    const r2 = await tick(new Date(MON_1030.getTime() + 5 * 60e3));
+    expect(r2.placed).toBe(0);
+    const call = await DB().prepare('SELECT disposition, needs_review FROM calls LIMIT 1').first<{ disposition: string; needs_review: number }>();
+    expect(call?.disposition).toBe('result_unknown');
+    expect(call?.needs_review).toBe(1);
+    const todo = await DB().prepare("SELECT detail FROM todos WHERE kind = 'review_result'").first<string>('detail');
+    expect(todo).toContain('timed out');
+  });
+
+  it('halts calling on 402 insufficient balance until balance is updated', async () => {
+    await contact(1); await policy('P1', 1);
+    await contact(2); await policy('P2', 2);
+    await batch(['P1', 'P2']);
+    const r1 = await dispatchTick(testEnv, MON_1030, async () => {
+      throw new SarvamError('sarvam 402: insufficient_quota', 402, 'insufficient_balance', false);
+    });
+    expect(r1.placed).toBe(0);
+    expect(r1.skipped.insufficient_balance).toBe(1);
+    // Subsequent tick stays paused without dialing P2
+    const r2 = await tick(new Date(MON_1030.getTime() + 5 * 60e3));
+    expect(r2.placed).toBe(0);
+    expect(r2.skipped.insufficient_balance).toBe(1);
+  });
+
+  it('halts tick on 422 invalid agent version/config and records a review todo', async () => {
+    await contact(1); await policy('P1', 1);
+    await contact(2); await policy('P2', 2);
+    await batch(['P1', 'P2']);
+    let callsAttempted = 0;
+    const r1 = await dispatchTick(testEnv, MON_1030, async () => {
+      callsAttempted += 1;
+      throw new SarvamError('sarvam 422: invalid app_version', 422, 'invalid_config', false);
+    });
+    expect(callsAttempted).toBe(1);
+    expect(r1.skipped.error).toBe(1);
+    const todo = await DB().prepare("SELECT detail FROM todos WHERE kind = 'review_result'").first<string>('detail');
+    expect(todo).toContain('Voice settings');
+  });
+
+  it('prevents dialing the same mobile while a call is already in flight', async () => {
+    await contact(1);
+    await policy('P1', 1);
+    await batch(['P1']);
+    await DB().prepare(`INSERT INTO calls (id, kind, mobile, dialled_number, placed_at)
+      VALUES ('inflight1', 'customer', ?, ?, ?)`).bind(fakeMobile(1), fakeMobile(1), hoursBefore(MON_1030, 0.1)).run();
+    const r = await tick();
+    expect(r.placed).toBe(0);
+    expect(r.skipped.in_flight).toBe(1);
+  });
+
+  it('prevents overlapping concurrent dispatchTick executions', async () => {
+    await contact(1);
+    await policy('P1', 1);
+    await batch(['P1']);
+    const [r1, r2] = await Promise.all([tick(), tick()]);
+    expect(r1.placed + r2.placed).toBe(1);
+    expect(r1.skipped.locked || r2.skipped.locked).toBe(1);
+  });
 });

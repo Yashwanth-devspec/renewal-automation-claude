@@ -1,1 +1,1 @@
-2026-12-20 — Reuse portal checks by expiry date across reminders and calls.
+2026-12-20 — Production-readiness hardening: Worker concurrency/timeout/402 guards, Sarvam billing & ETAs, agent version sync, and updated message tests.

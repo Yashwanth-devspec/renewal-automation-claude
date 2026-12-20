@@ -2153,6 +2153,17 @@ def voice_overview(ws: Workspace = Depends(workspace_for)):
     return voice_relay(ws, "GET", "/api/overview")
 
 
+@app.get("/api/voice/settings")
+def voice_get_settings(ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", "/api/settings")
+
+
+@app.put("/api/voice/settings")
+def voice_put_settings(body: dict, ws: Workspace = Depends(workspace_for)):
+    allowed = {"sarvamBalanceInr", "sarvamBalanceAt", "sarvamLowBalanceInr"}
+    return voice_relay(ws, "PUT", "/api/settings", {k: v for k, v in body.items() if k in allowed})
+
+
 @app.patch("/api/voice/contacts/{mobile}")
 def voice_patch_contact(mobile: str, body: dict, ws: Workspace = Depends(workspace_for)):
     allowed = {"preferred_language", "call_consent", "do_not_call", "family_ok", "wrong_number"}

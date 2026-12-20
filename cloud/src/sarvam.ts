@@ -28,43 +28,89 @@ function agentE164(raw: string): string {
   return `+${d.length === 10 ? `91${d}` : d}`;
 }
 
+export type SarvamErrorCode =
+  | 'insufficient_balance'
+  | 'invalid_config'
+  | 'permanent_restriction'
+  | 'timeout'
+  | 'provider_error'
+  | 'network_error';
+
+export class SarvamError extends Error {
+  readonly status: number;
+  readonly code: SarvamErrorCode;
+  readonly ambiguous: boolean;
+
+  constructor(message: string, status: number, code: SarvamErrorCode, ambiguous: boolean) {
+    super(message);
+    this.name = 'SarvamError';
+    this.status = status;
+    this.code = code;
+    this.ambiguous = ambiguous;
+  }
+}
+
+const PERMANENT_RESTRICTION_RE = /\b(ndnc|dnd|trai|blacklist\w*|blocked|restricted|invalid|unallocated|not in service)\b/i;
+const INVALID_NUMBER_RE = /\b(invalid|unallocated|not in service)\b/i;
+
 /** Sarvam's instant outbound call (docs: voice-agents/api/instant-outbound/create). */
 export async function placeCall(env: Env, s: Settings, req: PlaceCall): Promise<{ attemptId: string }> {
   let to = indianMobile(req.to);
   if (s.callTestMode) {
     to = indianMobile(s.testNumber);
-    if (!to) throw new Error('test number not set');
+    if (!to) throw new SarvamError('test number not set', 400, 'invalid_config', false);
   }
-  if (!to) throw new Error(`invalid number ${req.to}`);
+  if (!to) throw new SarvamError(`invalid number ${req.to}`, 400, 'permanent_restriction', false);
   const dad = req.agent === 'dad';
   const appId = dad ? s.dadAgentId : s.customerAgentId;
   const version = dad ? s.dadAgentVersion : s.customerAgentVersion;
   const agentNumber = agentE164(s.agentNumber);
   const missing = [!appId && `${req.agent} agent id`, !(version > 0) && `${req.agent} agent version`,
     !s.connectionId && 'connection id', !agentNumber && 'agent phone number'].filter(Boolean);
-  if (missing.length) throw new Error(`Sarvam not set up: ${missing.join(', ')}`);
+  if (missing.length) throw new SarvamError(`Sarvam not set up: ${missing.join(', ')}`, 400, 'invalid_config', false);
   const language = LANGUAGE_NAME[req.variables.language ?? ''];
   const base = env.SARVAM_BASE_URL.replace(/\/+$/, '').replace(/\/api$/, '');
   const url = `${base}/api/outbounds/v1/orgs/${env.SARVAM_ORG_ID}/workspaces/${env.SARVAM_WORKSPACE_ID}/outbounds`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-API-Key': env.SARVAM_API_KEY },
-    body: JSON.stringify({
-      app_config: {
-        app_id: appId,
-        app_version: version,
-        connection_config: { connection_id: s.connectionId, agent_phone_number: agentNumber },
-        agent_variables: req.variables,
-        ...(language ? { app_overrides: { initial_language_name: language } } : {}),
-      },
-      user_config: { user_phone_number: `+${to}` },
-      webhook_config: { url: req.webhookUrl },
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(15_000),
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': env.SARVAM_API_KEY },
+      body: JSON.stringify({
+        app_config: {
+          app_id: appId,
+          app_version: version,
+          connection_config: { connection_id: s.connectionId, agent_phone_number: agentNumber },
+          agent_variables: req.variables,
+          ...(language ? { app_overrides: { initial_language_name: language } } : {}),
+        },
+        user_config: { user_phone_number: `+${to}` },
+        webhook_config: { url: req.webhookUrl },
+      }),
+    });
+  } catch (e) {
+    const msg = (e as Error)?.message || 'network error';
+    const isTimeout = (e as Error)?.name === 'TimeoutError' || (e as Error)?.name === 'AbortError' || /timeout/i.test(msg);
+    throw new SarvamError(`sarvam ${isTimeout ? 'timeout' : 'network error'}: ${msg}`, 0, isTimeout ? 'timeout' : 'network_error', true);
+  }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new Error(`sarvam ${res.status}: ${JSON.stringify(data).slice(0, 300)}`);
+  if (!res.ok) {
+    const detail = JSON.stringify(data).slice(0, 300);
+    const msg = `sarvam ${res.status}: ${detail}`;
+    if (res.status === 402 || /insufficient[_\s]*(quota|balance|credit)/i.test(detail)) {
+      throw new SarvamError(msg, res.status, 'insufficient_balance', false);
+    }
+    if (res.status >= 500 || res.status === 429) {
+      throw new SarvamError(msg, res.status, 'provider_error', res.status >= 500);
+    }
+    if (PERMANENT_RESTRICTION_RE.test(detail)) {
+      throw new SarvamError(msg, res.status, 'permanent_restriction', false);
+    }
+    throw new SarvamError(msg, res.status, 'invalid_config', false);
+  }
   const attemptId = String(data.attempt_id ?? data.attemptId ?? '');
-  if (!attemptId) throw new Error('sarvam response had no attempt_id');
+  if (!attemptId) throw new SarvamError('sarvam response had no attempt_id', 502, 'provider_error', true);
   return { attemptId };
 }
 
@@ -184,7 +230,15 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
   if (!connected) {
     const why = text(p.failure_reason);
     if (why && !r.summary) r.summary = `Call could not be placed: ${why}`;
-    if (knownMiss || p.connected !== undefined) {
+    if (why && PERMANENT_RESTRICTION_RE.test(why)) {
+      if (INVALID_NUMBER_RE.test(why)) {
+        r.disposition = 'wrong_number';
+      } else {
+        r.disposition = 'do_not_call';
+        r.dncRequested = true;
+      }
+      r.confident = true;
+    } else if (knownMiss || p.connected !== undefined) {
       r.disposition = knownMiss ? NOT_CONNECTED[status] : 'no_answer';
       r.confident = true;
     } else {                 // a status we don't know and no outputs: unclear, a person looks at it

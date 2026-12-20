@@ -2,10 +2,10 @@ import { coverage, evidence, lastRun, portalReason, portalTime, staleAtApproval,
 import { DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPolicyFacts, nowIso, policiesByNo,
   putSettings, titleCase, uid } from './db';
 import { body, json, webhookUrl } from './http';
-import { monthSpendInr } from './dispatch';
+import { estimatedSarvamBalanceInr, monthSpendBreakdown, monthSpendInr } from './dispatch';
 import { bestSlot, callable, type Exclusion, FIRST_CALL_DAYS, isTestCall, MAX_TRIES, normMobile } from './rules';
 import { placeCall } from './sarvam';
-import { addDays, istDate, nextCallCheck, slotOf } from './time';
+import { addDays, inCallingWindow, istDate, nextCallCheck, slotOf } from './time';
 import { type BatchRow, type Env, type Lang, LANGS, type PolicyRow, type Settings } from './types';
 
 /** Proof-of-concept call: always goes to the test number, whatever the test-mode setting. */
@@ -186,14 +186,29 @@ export async function putSettingsApi(req: Request, env: Env): Promise<Response> 
   for (const [k, def] of Object.entries(DEFAULT_SETTINGS)) {
     const v = b[k];
     if (v === undefined) continue;
+    if (k === 'sarvamBalanceInr') {
+      if (v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0)) clean[k] = v;
+      continue;
+    }
+    if (k === 'sarvamBalanceAt') {
+      if (v === null || validIso(v)) clean[k] = v === null ? null : validIso(v);
+      continue;
+    }
     const ok = Array.isArray(def) ? Array.isArray(v) && v.every((x) => typeof x === 'string') : typeof v === typeof def;
     if (!ok) continue;
     if (k === 'dadLang' && !LANGS.includes(v as Lang)) continue;
     if (typeof v === 'number' && !(Number.isFinite(v) && v >= 0)) continue;
+    if ((k === 'customerAgentVersion' || k === 'dadAgentVersion') && !Number.isInteger(v)) continue;
     clean[k] = v;
+  }
+  if ('sarvamBalanceInr' in clean && typeof clean.sarvamBalanceInr === 'number' && !('sarvamBalanceAt' in clean)) {
+    clean.sarvamBalanceAt = nowIso();
   }
   const before = await getSettings(env.DB);
   await putSettings(env.DB, clean as Partial<Settings>);
+  if (typeof clean.sarvamBalanceInr === 'number' && clean.sarvamBalanceInr > 0) {
+    await env.DB.prepare("DELETE FROM settings WHERE key = '_sarvam_exhausted_at'").run();
+  }
   if (before.callTestMode && clean.callTestMode === false) await stopTestBatches(env.DB);
   return json(await getSettings(env.DB));
 }
@@ -337,6 +352,7 @@ export async function cancelBatch(_req: Request, env: Env, params: Record<string
   const r = await env.DB.prepare(`UPDATE batches SET state = 'cancelled'
       WHERE id = ? AND state IN ('awaiting_dad', 'approved', 'calling')`).bind(params.id).run();
   if (r.meta.changes !== 1) return json({ error: 'batch cannot be cancelled' }, 409);
+  await env.DB.prepare('UPDATE policies SET next_try_at = NULL, batch_id = NULL WHERE batch_id = ?').bind(params.id).run();
   return json({ id: params.id, state: 'cancelled' });
 }
 
@@ -373,7 +389,18 @@ export async function currentBatch(_req: Request, env: Env): Promise<Response> {
   const now = new Date();
   const [settings, latest] = await Promise.all([getSettings(db), coverage(db)]);
   const active = ['approved', 'calling'].includes(b.state);
-  const budgetBlocked = active && await monthSpendInr(db, now, settings) >= settings.budgetInr;
+  const { confirmedInr, inFlightInr } = active ? await monthSpendBreakdown(db, now, settings) : { confirmedInr: 0, inFlightInr: 0 };
+  const budgetBlocked = active && (confirmedInr + inFlightInr) >= settings.budgetInr;
+  const activeCalls = active ? (await db.prepare(`SELECT COUNT(*) AS n FROM calls WHERE batch_id = ? AND kind = 'customer'
+      AND result_at IS NULL AND disposition IS NULL`).bind(b.id).first<number>('n')) ?? 0 : 0;
+  const failedCalls = (await db.prepare(`SELECT COUNT(*) AS n FROM calls WHERE batch_id = ? AND kind = 'customer'
+      AND disposition IN ('result_unknown', 'do_not_call', 'wrong_number') AND result_at IS NULL`).bind(b.id).first<number>('n')) ?? 0;
+
+  let completedCount = 0;
+  let skippedCount = 0;
+  let pendingCount = 0;
+  const earliestTimes: number[] = [];
+
   const policies = nos.flatMap((no) => {
     const f = facts.find((x) => x.policy.policy_no === no);
     if (!f) return [];
@@ -390,16 +417,69 @@ export async function currentBatch(_req: Request, env: Env): Promise<Response> {
         return { call_hold: 'Eligibility check pending' };
       return { earliest_call_at: check.toISOString() };
     }
+    const t = timing();
+    if (skipped.has(no) || no in excluded) skippedCount += 1;
+    else if (p.renewed || tested.get(no) === 'test_done' || (f.last?.disposition && !['no_answer', 'busy', 'switched_off', 'dropped'].includes(f.last.disposition)) || (!p.next_try_at && p.cycle_attempts >= MAX_TRIES)) completedCount += 1;
+    else if (t.earliest_call_at || t.call_hold) pendingCount += 1;
+    else completedCount += 1;
+    if (t.earliest_call_at) earliestTimes.push(Date.parse(t.earliest_call_at));
     return [{ policy_no: no, name: f.contact.display_name || p.name, premium: p.premium, to_date: p.to_date,
       renewed: p.renewed, cycle_attempts: p.cycle_attempts, next_try_at: p.next_try_at,
-      ...timing(),
+      ...t,
       portal_skipped: skipped.has(no),
       dad_excluded: no in excluded ? excluded[no] : null, last_outcome: f.last, test_outcome: tested.get(no) ?? null }];
   });
+
+  // Honest ETA based on 5-min cron ticks, calling hours (10:00-19:00 IST), and MAX_PER_TICK=5 (1 in test mode).
+  let estimatedNextCallAt: string | null = null;
+  let estimatedCompletionStart: string | null = null;
+  let estimatedCompletionEnd: string | null = null;
+  let etaReason: string | null = null;
+  if (b.state === 'awaiting_dad') {
+    etaReason = 'Waiting for Dad’s approval before scheduling calls';
+  } else if (active) {
+    if (budgetBlocked) {
+      etaReason = 'Paused: monthly calling budget reached';
+    } else if (!earliestTimes.length) {
+      etaReason = activeCalls > 0 ? 'Waiting for in-progress calls to finish' : pendingCount > 0 ? 'Waiting on portal check or eligibility' : 'All calls in this batch are finished';
+    } else {
+      const nextMs = Math.min(...earliestTimes);
+      estimatedNextCallAt = new Date(nextMs).toISOString();
+      const perTick = settings.callTestMode ? 1 : 5;
+      const ticksNeeded = Math.max(1, Math.ceil(pendingCount / perTick));
+      // Walk forward tick-by-tick inside calling hours (10:00-19:00 IST) to avoid fabricated straight-line ETAs.
+      let cursor = nextMs;
+      let ticksLeft = ticksNeeded - 1;
+      let guard = 0;
+      while (ticksLeft > 0 && guard < 1000) {
+        cursor += 5 * 60_000;
+        guard += 1;
+        if (inCallingWindow(new Date(cursor), settings.noSundayCalls)) ticksLeft -= 1;
+      }
+      estimatedCompletionStart = new Date(cursor).toISOString();
+      estimatedCompletionEnd = new Date(cursor + 15 * 60_000).toISOString();
+    }
+  }
+
   const { token, ...rest } = b;
   return json({
-    batch: { ...rest, approval_url: b.state === 'awaiting_dad' && token ? `${env.PUBLIC_URL}/a/${token}` : null,
-      fyi_text: b.dad_approval === 'skipped_by_operator' ? fyiText(await batchNames(db, nos.filter(no => !skipped.has(no)))) : null },
+    batch: {
+      ...rest,
+      approval_url: b.state === 'awaiting_dad' && token ? `${env.PUBLIC_URL}/a/${token}` : null,
+      fyi_text: b.dad_approval === 'skipped_by_operator' ? fyiText(await batchNames(db, nos.filter(no => !skipped.has(no)))) : null,
+      progress: {
+        total: nos.length,
+        completed: completedCount,
+        calling: activeCalls,
+        pending: pendingCount,
+        skipped: skippedCount,
+        failed: failedCalls,
+      },
+      estimated_next_call_at: estimatedNextCallAt,
+      estimated_completion_start: estimatedCompletionStart,
+      estimated_completion_end: estimatedCompletionEnd,
+      eta_reason: etaReason,
+    },
     policies,
   });
 }
@@ -431,14 +511,50 @@ export async function overview(req: Request, env: Env): Promise<Response> {
     .all<Record<string, unknown>>()).results
     .map(({ dialled_number, ...r }) => ({ ...r, test: r.kind === 'customer'
       && isTestCall({ mobile: String(r.mobile ?? ''), dialled_number: String(dialled_number ?? '') }) }));
+  const { confirmedInr, inFlightInr } = await monthSpendBreakdown(db, now, s);
+  const sarvamBalanceInr = await estimatedSarvamBalanceInr(db, s);
+  const exhaustedRaw = await db.prepare("SELECT value FROM settings WHERE key = '_sarvam_exhausted_at'").first<string>('value');
+  let sarvamExhaustedAt: string | null = null;
+  if (exhaustedRaw) {
+    try { sarvamExhaustedAt = JSON.parse(exhaustedRaw); } catch { sarvamExhaustedAt = exhaustedRaw; }
+  }
+  const lastTestCall = await db.prepare(`SELECT placed_at, connected, disposition, summary FROM calls
+      WHERE kind = 'customer' AND dialled_number != mobile ORDER BY placed_at DESC LIMIT 1`)
+    .first<{ placed_at: string; connected: number | null; disposition: string | null; summary: string | null }>();
+  const pendingPolicies = (await db.prepare(`SELECT COUNT(*) AS n FROM policies p JOIN batches b ON b.id = p.batch_id
+      WHERE b.state IN ('approved', 'calling') AND p.renewed = 0 AND (p.cycle_attempts = 0 OR p.next_try_at IS NOT NULL)`).first<number>('n')) ?? 0;
+  const missingVoiceConfig = [
+    !s.customerAgentId && 'Customer agent ID',
+    !(s.customerAgentVersion > 0) && 'Customer agent version',
+    !s.dadAgentId && 'Dad agent ID',
+    !(s.dadAgentVersion > 0) && 'Dad agent version',
+    !s.connectionId && 'Sarvam connection ID',
+    !s.agentNumber && 'Rented calling number',
+  ].filter(Boolean) as string[];
   return json({
     payments_due: payments,
     call_back: todos.filter((t) => t.kind === 'call_back_dad')
       .map((t) => ({ id: t.id, mobile: t.mobile, name: t.name, detail: t.detail, created_at: t.created_at })),
     todos: todos.filter((t) => t.kind !== 'call_back_dad'),
     recent_calls: recent,
-    month_spend_inr: await monthSpendInr(db, now, s),
+    month_spend_inr: confirmedInr,
+    in_flight_spend_inr: inFlightInr,
+    pending_calls_est_inr: pendingPolicies * s.costPerMinuteInr,
     budget_inr: s.budgetInr,
+    cost_per_minute_inr: s.costPerMinuteInr,
+    sarvam_balance_inr: sarvamBalanceInr,
+    sarvam_balance_entered_inr: s.sarvamBalanceInr,
+    sarvam_balance_at: s.sarvamBalanceAt,
+    sarvam_low_balance_inr: s.sarvamLowBalanceInr,
+    sarvam_exhausted_at: sarvamExhaustedAt,
+    customer_agent_version: s.customerAgentVersion,
+    dad_agent_version: s.dadAgentVersion,
+    customer_agent_id: s.customerAgentId,
+    dad_agent_id: s.dadAgentId,
+    connection_id: s.connectionId,
+    agent_number: s.agentNumber,
+    missing_voice_config: missingVoiceConfig,
+    last_test_call: lastTestCall ?? null,
     test_mode: s.callTestMode,
     last_sync_at: await latestSyncAt(db), last_scrape_at: await lastRun(db),
   });
@@ -451,8 +567,8 @@ export async function todoDone(_req: Request, env: Env, params: Record<string, s
 
 export async function upcoming(_req: Request, env: Env): Promise<Response> {
   const rows = (await env.DB.prepare(`SELECT p.policy_no, ${nameSql} AS name, p.cycle_attempts + 1 AS try_no, p.next_try_at
-      FROM policies p LEFT JOIN contacts c ON c.mobile = p.mobile
-      WHERE p.next_try_at IS NOT NULL AND p.renewed = 0 ORDER BY p.next_try_at`)
+      FROM policies p LEFT JOIN batches b ON b.id = p.batch_id LEFT JOIN contacts c ON c.mobile = p.mobile
+      WHERE p.next_try_at IS NOT NULL AND p.renewed = 0 AND (b.id IS NULL OR b.state IN ('approved', 'calling')) ORDER BY p.next_try_at`)
     .all<{ policy_no: string; name: string; try_no: number; next_try_at: string }>()).results;
   return json({ upcoming: rows.map((r) => ({ ...r, slot: slotOf(new Date(r.next_try_at)) ?? 'morning' })) });
 }

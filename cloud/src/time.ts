@@ -60,7 +60,10 @@ function validDay(y: number, m: number, d: number): string | null {
 export function resolveSpokenDate(text: string, callDay: string): string | null {
   const t = (text || '').trim().toLowerCase().replace(/[,.]/g, '').replace(/\s+/g, ' ');
   if (!t) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
+    const [yy, mm, dd] = t.split('-').map(Number);
+    return validDay(yy, mm - 1, dd);
+  }
   if (t === 'today') return callDay;
   if (t === 'tomorrow') return addDays(callDay, 1);
   if (t === 'day after tomorrow') return addDays(callDay, 2);

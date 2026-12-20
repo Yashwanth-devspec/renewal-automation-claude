@@ -97,8 +97,45 @@ export default function Settings({ voiceJump = false }: { voiceJump?: boolean })
   const [saved, setSaved] = useState<Config>(EMPTY)
   const [loaded, setLoaded] = useState(false)
   const [status, setStatus] = useState({ type: '', msg: '' })
+  const [workerState, setWorkerState] = useState<{
+    checked: boolean
+    reachable: boolean
+    error?: string
+    customerAgentVersion?: number
+    dadAgentVersion?: number
+    customerAgentId?: string
+    dadAgentId?: string
+    connectionId?: string
+    agentNumber?: string
+    missing?: string[]
+    lastTestCall?: { placed_at: string; connected: number | null; disposition: string | null; summary: string | null } | null
+  }>({ checked: false, reachable: false })
   const refs = { WHATSAPP_MESSAGE: useRef<HTMLTextAreaElement>(null), REMINDER_MESSAGE: useRef<HTMLTextAreaElement>(null) }
   const [lastBox, setLastBox] = useState<TemplateKey>('WHATSAPP_MESSAGE')
+
+  const loadWorkerState = () => {
+    apiFetch('/api/voice/overview')
+      .then(async r => {
+        const d = await r.json().catch(() => ({}))
+        if (!r.ok) {
+          setWorkerState({ checked: true, reachable: false, error: d.error || 'Voice service unreachable' })
+          return
+        }
+        setWorkerState({
+          checked: true,
+          reachable: true,
+          customerAgentVersion: d.customer_agent_version,
+          dadAgentVersion: d.dad_agent_version,
+          customerAgentId: d.customer_agent_id,
+          dadAgentId: d.dad_agent_id,
+          connectionId: d.connection_id,
+          agentNumber: d.agent_number,
+          missing: d.missing_voice_config || [],
+          lastTestCall: d.last_test_call ?? null,
+        })
+      })
+      .catch(() => setWorkerState({ checked: true, reachable: false, error: 'Could not reach voice service' }))
+  }
 
   useEffect(() => {
     apiFetch('/api/config')
@@ -125,6 +162,7 @@ export default function Settings({ voiceJump = false }: { voiceJump?: boolean })
           SARVAM_CONNECTION_ID: d.SARVAM_CONNECTION_ID ?? '', SARVAM_AGENT_NUMBER: d.SARVAM_AGENT_NUMBER ?? '',
         }
         setConfig(c); setSaved(c); setLoaded(true)
+        if (c.VOICE_WORKER_URL) loadWorkerState()
       })
       .catch(() => setStatus({ type: 'error', msg: 'Could not load settings — check the connection.' }))
   }, [])
@@ -168,9 +206,11 @@ export default function Settings({ voiceJump = false }: { voiceJump?: boolean })
       if (data.status === 'ok' && data.warning) {
         setSaved(config)
         setStatus({ type: 'error', msg: data.warning })
+        if (config.VOICE_WORKER_URL) loadWorkerState()
       } else if (data.status === 'ok') {
         setSaved(config)
-        setStatus({ type: 'success', msg: 'Settings saved successfully' })
+        setStatus({ type: 'success', msg: 'Settings saved and synced with Voice Worker' })
+        if (config.VOICE_WORKER_URL) loadWorkerState()
         setTimeout(() => setStatus(s => (s.type === 'success' ? { type: '', msg: '' } : s)), 3000)
       } else {
         setStatus({ type: 'error', msg: (data.errors || []).join(' · ') || data.detail || 'Could not save settings.' })
@@ -383,6 +423,40 @@ export default function Settings({ voiceJump = false }: { voiceJump?: boolean })
           </div>
         </div>
         <p className="hint">Publishing an agent again in Sarvam gives it a new version — update the version here when you do.</p>
+        {workerState.checked && (
+          <div style={{ marginTop: '0.75rem', padding: '0.75rem 1rem', borderRadius: 8, background: 'rgba(0, 94, 86, 0.06)', fontSize: '0.88rem', display: 'grid', gap: 4 }}>
+            {!workerState.reachable ? (
+              <div style={{ color: '#ad3340' }}>
+                <b>Worker sync:</b> Saved locally, not synced ({workerState.error}).
+              </div>
+            ) : (
+              <>
+                <div>
+                  <b>Effective Worker versions:</b>{' '}
+                  Customer {workerState.customerAgentVersion ? `v${workerState.customerAgentVersion}` : 'not set'}
+                  {' · '}
+                  Dad {workerState.dadAgentVersion ? `v${workerState.dadAgentVersion}` : 'not set'}
+                  {(String(workerState.customerAgentVersion || '') !== config.SARVAM_CUSTOMER_VERSION.replace(/^v/i, '').trim() ||
+                    String(workerState.dadAgentVersion || '') !== config.SARVAM_DAD_VERSION.replace(/^v/i, '').trim()) && (
+                    <span className="badge badge-amber" style={{ marginLeft: 8 }}>local edit not yet synced</span>
+                  )}
+                </div>
+                {workerState.missing && workerState.missing.length > 0 && (
+                  <div style={{ color: '#925006' }}>
+                    <b>Missing required Sarvam fields:</b> {workerState.missing.join(', ')}
+                  </div>
+                )}
+                {workerState.lastTestCall && (
+                  <div className="desc">
+                    <b>Last test call:</b> {new Date(workerState.lastTestCall.placed_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+                    {' · '}
+                    {workerState.lastTestCall.disposition || (workerState.lastTestCall.connected ? 'Connected' : 'Waiting / Not answered')}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
 
       </section>
 

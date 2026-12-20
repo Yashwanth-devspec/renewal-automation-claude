@@ -48,11 +48,26 @@ describe('parseResult', () => {
     expect(r.confident).toBe(false);
   });
 
-  it('a failed attempt is not connected and keeps Sarvam\'s reason as the summary', () => {
+  it('a failed attempt with TRAI NDNC is treated as permanent do_not_call and keeps Sarvam\'s reason', () => {
     const r = parseResult(documentedFailed, '2026-12-19');
     expect(r.connected).toBe(false);
-    expect(r.disposition).toBe('switched_off');
+    expect(r.disposition).toBe('do_not_call');
+    expect(r.dncRequested).toBe(true);
     expect(r.summary).toBe('Call could not be placed: exotel: Phone number is registered under TRAI NDNC');
+  });
+
+  it('a transient failed attempt is treated as switched_off for retry', () => {
+    const r = parseResult({ ...documentedFailed, failure_reason: 'carrier temporary timeout' }, '2026-12-19');
+    expect(r.connected).toBe(false);
+    expect(r.disposition).toBe('switched_off');
+    expect(r.dncRequested).toBe(false);
+  });
+
+  it('missing confident keeps confident false so uncertain commitments are reviewed', () => {
+    const { confident: _, ...varsWithoutConfident } = documentedConnected.final_agent_variables;
+    const r = parseResult({ ...documentedConnected, final_agent_variables: varsWithoutConfident }, '2026-12-19');
+    expect(r.disposition).toBe('already_paid');
+    expect(r.confident).toBe(false);
   });
 
   it('reads a connected call', () => {

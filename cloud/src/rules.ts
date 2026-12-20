@@ -187,7 +187,7 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
 
   const optedOut = r.dncRequested || r.disposition === 'do_not_call'
     || Object.values(r.policyDispositions ?? {}).includes('do_not_call');
-  if (optedOut) Object.assign(e.contact, { do_not_call: 1, dnc_reason: 'customer' });
+  if (optedOut) Object.assign(e.contact, { do_not_call: 1, dnc_reason: r.connected ? 'customer' : 'restricted' });
   if (!r.confident) {
     e.needsReview = true;
     e.todos.push({ kind: 'review_result', policy_no: onePolicy, detail: `Check the call with ${name}: ${r.summary}`.trim() });

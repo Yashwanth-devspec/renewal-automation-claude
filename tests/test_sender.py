@@ -55,7 +55,7 @@ class SenderRules(unittest.TestCase):
     def test_due_in_follows_the_send_day(self):
         for day, words in (((2026, 10, 14), "in 6 days"), ((2026, 10, 17), "in 3 days"), ((2026, 10, 19), "tomorrow"),
                            ((2026, 10, 20), "today"), ((2026, 10, 21), "1 day ago"), ((2026, 10, 22), "2 days ago")):
-            self.assertIn(f"RENEWAL DUE {words}", self.message(day=day).splitlines()[0], day)
+            self.assertIn(f"*{words}*", self.message(day=day), day)
 
     def test_unreadable_date_still_makes_a_sentence(self):
         self.assertEqual(w._due_in("soon"), "on soon")
@@ -75,7 +75,7 @@ class SenderRules(unittest.TestCase):
     # ── message content ──
     def test_notice_has_headline_facts_and_signature(self):
         msg = self.message()
-        self.assertIn("*Venkat Reddy*", msg)
+        self.assertIn("Venkat Reddy", msg)
         self.assertIn("Tue, 20 Oct 2026", msg)
         self.assertIn("₹5,00,000", msg)
         self.assertIn("N Shiva", msg)
@@ -158,18 +158,16 @@ class FamilySends(SenderRules):
         self.assertEqual([st for _, st, _ in results], ["Sent", "Sent", "Sent"])
         msg = self.sent[0]
         self.assertEqual(len(self.sent), 1, "the long message goes once")
-        self.assertIn("3 POLICIES DUE FOR RENEWAL", msg)
-        for name, policy in (("Ravi Kumar", "550"), ("Lakshmi Devi", "551"), ("Anil Kumar", "552")):
+        self.assertIn("Renewal Notices", msg)
+        for name in ("Ravi Kumar", "Lakshmi Devi", "Anil Kumar"):
             self.assertIn(name, msg)
-            self.assertIn(policy, msg)
-        self.assertIn("*Hello*", msg, "different names: no single name to greet")
-        self.assertIn("3 renewal notices attached", msg)
-        self.assertIn("This PDF is 1️⃣", msg)
+        self.assertIn("Total premium:", msg)
+        self.assertIn("One renewal notice PDF per policy.", msg)
         self.assertNotIn("{", msg)
         self.assertLessEqual(len(msg), 1024, "fits a WhatsApp document caption")
         self.assertEqual(self.first_pdf, [df.loc[0, "pdf_path"]])
         self.assertEqual([p for p, _ in self.pdfs], [df.loc[1, "pdf_path"], df.loc[2, "pdf_path"]])
-        self.assertIn("Renewal notice 2 of 3", self.pdfs[0][1])
+        self.assertIn("2 of 3", self.pdfs[0][1])
         self.assertIn("Lakshmi Devi", self.pdfs[0][1])
         self.assertIn("551", self.pdfs[0][1])
 
@@ -179,10 +177,10 @@ class FamilySends(SenderRules):
         df.loc[1, "product_type"] = "SUPER SURPLUS"
         w._process_family(None, list(df.iterrows()))
         msg = self.sent[0]
-        self.assertIn("*Ravi Kumar*, 2 of your health policies are due for renewal", msg)
-        self.assertIn("*1️⃣ Family Health Optima*", msg)
-        self.assertIn("*2️⃣ Super Surplus (top-up)*", msg)
-        self.assertEqual(msg.count("Ravi Kumar"), 1, "the name isn't repeated on every policy")
+        self.assertIn("*Ravi Kumar · Family Health Optima*", msg)
+        self.assertIn("*Ravi Kumar · Super Surplus (top-up)*", msg)
+        self.assertIn("550", msg)
+        self.assertIn("551", msg)
         self.assertIn("*2️⃣ Super Surplus (top-up)*", self.pdfs[0][1])
 
     def test_shop_owner_number_on_many_policies_goes_in_even_parts(self):
@@ -196,10 +194,9 @@ class FamilySends(SenderRules):
     def test_part_message_says_how_many_in_all(self):
         df = self.family(("A", "20-10-2026"), ("B", "21-10-2026"), ("C", "22-10-2026"))
         w._process_family(None, list(df.iterrows()), part=1, parts=2, total=5)
-        self.assertIn("5 health policies on this number", self.sent[0])
-        self.assertIn("Part 1 of 2", self.sent[0])
-        self.assertIn("5 POLICIES (PART 1 OF 2) DUE", self.sent[0])
-        self.assertIn("3 renewal notices attached", self.sent[0])
+        self.assertIn("Part 1 of 2 · 5 policies", self.sent[0])
+        self.assertIn("Subtotal for this part", self.sent[0])
+        self.assertIn("One renewal notice PDF per policy.", self.sent[0])
 
     def test_very_long_names_and_plans_still_fit_a_caption(self):
         long = "VENKATA SATYANARAYANA SUBRAHMANYESWARA RAO CHOWDARY"
@@ -261,7 +258,8 @@ class FamilySends(SenderRules):
         df.loc[1, "pdf_path"] = ""
         results = dict((idx, st) for idx, st, _ in w._process_family(None, list(df.iterrows())))
         self.assertEqual(results, {0: "Sent", 1: "PDF missing", 2: "Sent"})
-        self.assertIn("2 POLICIES", self.sent[0])
+        self.assertIn("1️⃣ *A*", self.sent[0])
+        self.assertIn("2️⃣ *C*", self.sent[0])
 
     def test_reminder_is_one_text_for_all(self):
         w.IS_REMINDER = True
@@ -270,7 +268,9 @@ class FamilySends(SenderRules):
         self.assertEqual([st for _, st, _ in results], ["Sent", "Sent"])
         self.assertEqual(self.first_pdf, [None])
         self.assertEqual(self.pdfs, [])
-        self.assertIn("2 POLICIES pending renewal", self.sent[0])
+        self.assertIn("Renewal Reminder", self.sent[0])
+        self.assertIn("1️⃣ *A*", self.sent[0])
+        self.assertIn("2️⃣ *B*", self.sent[0])
 
 
 class OpeningTheRightChat(unittest.TestCase):

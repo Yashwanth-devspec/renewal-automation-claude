@@ -18,6 +18,9 @@ export const DEFAULT_SETTINGS: Settings = {
   connectionId: '',
   agentNumber: '',
   benefitLines: [],
+  sarvamBalanceInr: null,
+  sarvamBalanceAt: null,
+  sarvamLowBalanceInr: 200,
 };
 
 export async function getSettings(db: D1Database): Promise<Settings> {

@@ -2,7 +2,7 @@ import { coverage, portalReason } from './portal';
 import { getSettings, loadPolicyFacts, type PolicyFacts, titleCase, uid } from './db';
 import { webhookUrl } from './http';
 import { bestSlot, callable, differentPeople, factLine, inr, MAX_TRIES, policyLine, totalPremium } from './rules';
-import { type PlaceCall, placeCall } from './sarvam';
+import { type PlaceCall, placeCall, SarvamError } from './sarvam';
 import { addDays, dayLabel, inCallingWindow, istDate, istMonth, slotOf, weekdayLabel } from './time';
 import type { BatchRow, Env, PolicyRow, Settings, Slot } from './types';
 
@@ -22,12 +22,34 @@ function monthRange(now: Date): [string, string] {
   return [start.toISOString(), new Date(Date.parse(`${next}-01T00:00:00.000+05:30`)).toISOString()];
 }
 
+/** Confirmed and in-flight spend this IST month (INR). */
+export async function monthSpendBreakdown(db: D1Database, now: Date, s: Settings): Promise<{ confirmedInr: number; inFlightInr: number }> {
+  const [from, to] = monthRange(now);
+  const row = await db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN duration_sec IS NOT NULL THEN ((duration_sec + 59) / 60) ELSE 0 END), 0) AS confirmed_mins,
+      COALESCE(SUM(CASE WHEN duration_sec IS NULL AND result_at IS NULL AND disposition IS NULL THEN 1 ELSE 0 END), 0) AS active_calls
+    FROM calls WHERE placed_at >= ? AND placed_at < ?`).bind(from, to)
+    .first<{ confirmed_mins: number; active_calls: number }>();
+  return {
+    confirmedInr: (row?.confirmed_mins ?? 0) * s.costPerMinuteInr,
+    inFlightInr: (row?.active_calls ?? 0) * s.costPerMinuteInr,
+  };
+}
+
 /** Estimated spend this IST month: every call's minutes rounded up × cost per minute. */
 export async function monthSpendInr(db: D1Database, now: Date, s: Settings): Promise<number> {
-  const [from, to] = monthRange(now);
-  const mins = await db.prepare(`SELECT COALESCE(SUM((COALESCE(duration_sec, 0) + 59) / 60), 0) AS m FROM calls
-      WHERE placed_at >= ? AND placed_at < ?`).bind(from, to).first<number>('m');
-  return (mins ?? 0) * s.costPerMinuteInr;
+  const { confirmedInr } = await monthSpendBreakdown(db, now, s);
+  return confirmedInr;
+}
+
+/** Estimated remaining Sarvam wallet balance based on optional manual entry minus subsequent calls. */
+export async function estimatedSarvamBalanceInr(db: D1Database, s: Settings): Promise<number | null> {
+  if (s.sarvamBalanceInr === null || !s.sarvamBalanceAt) return null;
+  const row = await db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN result_at IS NOT NULL THEN ((COALESCE(duration_sec, 0) + 59) / 60) ELSE 1 END), 0) AS mins
+    FROM calls WHERE placed_at >= ? AND (result_at IS NOT NULL OR disposition IS NULL)`)
+    .bind(s.sarvamBalanceAt).first<{ mins: number }>();
+  return Math.max(0, s.sarvamBalanceInr - (row?.mins ?? 0) * s.costPerMinuteInr);
 }
 
 async function budgetTodo(db: D1Database, now: Date, s: Settings): Promise<void> {
@@ -36,6 +58,12 @@ async function budgetTodo(db: D1Database, now: Date, s: Settings): Promise<void>
   await db.prepare(`INSERT INTO todos (id, kind, detail, created_at) SELECT ?, 'review_result', ?, ?
       WHERE NOT EXISTS (SELECT 1 FROM todos WHERE kind = 'review_result' AND detail LIKE ?)`)
     .bind(uid(), detail, now.toISOString(), `%budget reached for ${month}%`).run();
+}
+
+async function balanceTodo(db: D1Database, now: Date, detail: string): Promise<void> {
+  await db.prepare(`INSERT INTO todos (id, kind, detail, created_at) SELECT ?, 'review_result', ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM todos WHERE kind = 'review_result' AND done_at IS NULL AND detail LIKE '%Sarvam credit balance%')`)
+    .bind(uid(), detail, now.toISOString()).run();
 }
 
 interface Due { f: PolicyFacts; batch: BatchRow; tryNo: number }
@@ -66,14 +94,40 @@ function variables(group: Due[], s: Settings, now: Date): Record<string, string>
 export async function dispatchTick(env: Env, now: Date, place: Placer = placeCall):
   Promise<{ placed: number; skipped: Record<string, number> }> {
   const db = env.DB;
+  const lockToken = uid();
+  const wallNow = Date.now();
+  const lockRes = await db.prepare(`INSERT INTO settings (key, value) VALUES ('_dispatch_lock', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE CAST(json_extract(value, '$.until') AS INTEGER) <= ?`)
+    .bind(JSON.stringify({ token: lockToken, until: wallNow + 30_000 }), wallNow).run();
+  if (lockRes.meta.changes !== 1) return { placed: 0, skipped: { locked: 1 } };
+
+  try {
+    return await runDispatchTick(env, now, place);
+  } finally {
+    await db.prepare("DELETE FROM settings WHERE key = '_dispatch_lock' AND json_extract(value, '$.token') = ?")
+      .bind(lockToken).run().catch(() => {});
+  }
+}
+
+async function runDispatchTick(env: Env, now: Date, place: Placer):
+  Promise<{ placed: number; skipped: Record<string, number> }> {
+  const db = env.DB;
   const s = await getSettings(db);
   const skipped: Record<string, number> = {};
   const skip = (k: string) => { skipped[k] = (skipped[k] ?? 0) + 1; };
   const slot = slotOf(now);
   if (!slot || !inCallingWindow(now, s.noSundayCalls)) return { placed: 0, skipped: { outside_window: 1 } };
-  if (await monthSpendInr(db, now, s) >= s.budgetInr) {
+  const { confirmedInr, inFlightInr } = await monthSpendBreakdown(db, now, s);
+  let reservedSpend = confirmedInr + inFlightInr;
+  if (reservedSpend >= s.budgetInr) {
     await budgetTodo(db, now, s);
     return { placed: 0, skipped: { budget: 1 } };
+  }
+  const exhausted = await db.prepare("SELECT value FROM settings WHERE key = '_sarvam_exhausted_at'").first<string>('value');
+  const estBalance = await estimatedSarvamBalanceInr(db, s);
+  if (exhausted || (estBalance !== null && estBalance < s.costPerMinuteInr)) {
+    await balanceTodo(db, now, 'Calling paused: Sarvam credit balance is exhausted or too low. Top up in Sarvam Billing and update balance in Calls.');
+    return { placed: 0, skipped: { insufficient_balance: 1 } };
   }
 
   const today = istDate(now);
@@ -145,9 +199,22 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
     return da === dbb ? a[0].f.policy.name.localeCompare(b[0].f.policy.name) : da < dbb ? -1 : 1;
   });
 
+  const inFlightMobiles = new Set((await db.prepare(`SELECT DISTINCT mobile FROM calls
+      WHERE kind = 'customer' AND result_at IS NULL AND disposition IS NULL`).all<{ mobile: string }>()).results.map((r) => r.mobile));
+
   let placed = 0;
   for (const planned of ordered) {
     if (placed >= (test ? 1 : MAX_PER_TICK)) { skip('paced'); continue; }
+    if (reservedSpend + s.costPerMinuteInr > s.budgetInr) {
+      await budgetTodo(db, now, s);
+      skip('budget');
+      break;
+    }
+    if (estBalance !== null && estBalance - placed * s.costPerMinuteInr < s.costPerMinuteInr) {
+      await balanceTodo(db, now, 'Calling paused: Sarvam credit balance is too low for another call.');
+      skip('insufficient_balance');
+      break;
+    }
     // A sync can arrive between two phone calls. Never reuse a changed group payload.
     const current = (await db.prepare(`SELECT p.* FROM policies p JOIN batches b ON b.id=p.batch_id
       WHERE b.state IN ('approved','calling') AND p.policy_no IN (SELECT value FROM json_each(b.policy_nos))
@@ -181,28 +248,90 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
     }
     if (!group.length) continue;
     const mobile = group[0].f.policy.mobile;
+    if (inFlightMobiles.has(mobile)) {
+      skip('in_flight');
+      continue;
+    }
     const nos = group.map((d) => d.f.policy.policy_no);
     const tryNo = Math.max(...group.map((d) => d.tryNo));
+    const at = now.toISOString();
+    const callId = uid();
+    const batchId = group[0].batch.id;
+
+    // Atomically claim policies before dialing so overlapping workers or retries never double-dial.
+    if (!test) {
+      const claimResults = await db.batch(group.map((d) => {
+        const prev = d.f.policy;
+        return db.prepare(`UPDATE policies SET cycle_attempts = cycle_attempts + 1, next_try_at = NULL, last_slot = ?
+            WHERE policy_no = ? AND cycle_attempts = ? AND ((? IS NULL AND next_try_at IS NULL) OR next_try_at = ?)`)
+          .bind(slot, prev.policy_no, prev.cycle_attempts, prev.next_try_at, prev.next_try_at);
+      }));
+      if (claimResults.some((r) => r.meta.changes !== 1)) {
+        skip('changed_before_call');
+        continue;
+      }
+    }
+    await db.prepare(`INSERT INTO calls (id, batch_id, kind, mobile, policy_nos, sarvam_attempt_id, dialled_number, placed_at,
+        slot, try_no) VALUES (?, ?, 'customer', ?, ?, NULL, ?, ?, ?, ?)`)
+      .bind(callId, batchId, mobile, JSON.stringify(nos), test ? s.testNumber : mobile, at, slot, tryNo).run();
+    inFlightMobiles.add(mobile);
+
     let attemptId: string;
     try {
       ({ attemptId } = await place(env, s, { to: mobile, agent: 'customer', variables: variables(group, s, now),
         webhookUrl: webhookUrl(env.PUBLIC_URL, env.WEBHOOK_SECRET) }));
     } catch (e) {
-      console.error('placeCall failed', (e as Error).message);
+      const err = e as Error & Partial<SarvamError>;
+      console.error('placeCall failed', err.message);
+      const code = err.code ?? 'provider_error';
+      if (code === 'insufficient_balance') {
+        await db.batch([
+          db.prepare("UPDATE calls SET disposition = 'result_unknown', needs_review = 1, summary = ? WHERE id = ?")
+            .bind('Sarvam credit balance exhausted (402)', callId),
+          db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('_sarvam_exhausted_at', ?)").bind(JSON.stringify(at)),
+        ]);
+        await balanceTodo(db, now, 'Calling paused: Sarvam credit balance exhausted (402). Top up in Sarvam Billing.');
+        skip('insufficient_balance');
+        break;
+      }
+      if (code === 'permanent_restriction') {
+        await db.batch([
+          db.prepare("UPDATE calls SET disposition = 'do_not_call', needs_review = 1, summary = ? WHERE id = ?")
+            .bind(`Permanent calling restriction: ${err.message.slice(0, 180)}`, callId),
+          db.prepare("UPDATE contacts SET do_not_call = 1, dnc_reason = 'restricted', dnc_at = COALESCE(dnc_at, ?), updated_at = ? WHERE mobile = ?")
+            .bind(at, at, mobile),
+          db.prepare("INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at) VALUES (?, 'review_result', ?, ?, ?, ?, ?)")
+            .bind(uid(), mobile, nos.length === 1 ? nos[0] : null, `Call blocked by permanent restriction: ${err.message.slice(0, 160)}`, callId, at),
+        ]);
+        skip('permanent_restriction');
+        continue;
+      }
+      if (code === 'invalid_config') {
+        await db.batch([
+          db.prepare("UPDATE calls SET disposition = 'result_unknown', needs_review = 1, summary = ? WHERE id = ?")
+            .bind(`Sarvam configuration error: ${err.message.slice(0, 180)}`, callId),
+          db.prepare("INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at) VALUES (?, 'review_result', ?, ?, ?, ?, ?)")
+            .bind(uid(), mobile, nos.length === 1 ? nos[0] : null, `Check Voice settings: ${err.message.slice(0, 160)}`, callId, at),
+        ]);
+        skip('error');
+        break;
+      }
+      // Ambiguous timeout / 5xx / network error: never blindly redial on the next tick.
+      await db.batch([
+        db.prepare("UPDATE calls SET disposition = 'result_unknown', needs_review = 1, summary = ? WHERE id = ?")
+          .bind(`Call placement timed out or failed (${err.message.slice(0, 140)}) — check Sarvam Monitor before retrying`, callId),
+        db.prepare("INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at) VALUES (?, 'review_result', ?, ?, ?, ?, ?)")
+          .bind(uid(), mobile, nos.length === 1 ? nos[0] : null, `Call placement timed out — check Sarvam Monitor before retrying`, callId, at),
+      ]);
       skip('error');
       continue;
     }
-    const at = now.toISOString();
-    const batchId = group[0].batch.id;
     await db.batch([
-      db.prepare(`INSERT INTO calls (id, batch_id, kind, mobile, policy_nos, sarvam_attempt_id, dialled_number, placed_at,
-          slot, try_no) VALUES (?, ?, 'customer', ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(uid(), batchId, mobile, JSON.stringify(nos), attemptId, test ? s.testNumber : mobile, at, slot, tryNo),
-      ...(test ? [] : [db.prepare(`UPDATE policies SET cycle_attempts = cycle_attempts + 1, next_try_at = NULL, last_slot = ?
-          WHERE policy_no IN (SELECT value FROM json_each(?))`).bind(slot, JSON.stringify(nos))]),
+      db.prepare('UPDATE calls SET sarvam_attempt_id = ? WHERE id = ?').bind(attemptId, callId),
       db.prepare("UPDATE batches SET state = 'calling' WHERE state = 'approved' AND id IN (SELECT value FROM json_each(?))")
         .bind(JSON.stringify([...new Set(group.map((d) => d.batch.id))])),
     ]);
+    reservedSpend += s.costPerMinuteInr;
     placed += 1;
   }
   return { placed, skipped };
