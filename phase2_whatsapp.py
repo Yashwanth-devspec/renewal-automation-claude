@@ -55,7 +55,8 @@ from playwright._impl._errors import TargetClosedError
 from config import (
     CSV_PATH, WHATSAPP_MESSAGE, STOP_FLAG, HISTORY_PATH,
     DRY_RUN_WHATSAPP, ADVISOR_PHONE, ADVISOR_NAME, ADVISOR_TITLE, ADVISOR_COMPANY,
-    FAMILY_NOTICE_MESSAGE, FAMILY_REMINDER_MESSAGE,
+    FAMILY_NOTICE_MESSAGE, FAMILY_REMINDER_MESSAGE, format_inr, rupees,
+    DEFAULT_REMINDER_MESSAGE, REMINDER_TODAY, REMINDER_TOMORROW,
 )
 import browser as chrome  # shared Chrome launcher (browser.py)
 from fileutil import safe_replace  # Windows: retry if the dashboard is reading the file
@@ -498,23 +499,7 @@ def _display_phone(raw: str) -> str:
 
 
 def _indian_number(raw: str) -> str:
-    """500000 → '5,00,000'; '' for missing / zero."""
-    try:
-        f = float(str(raw).replace(",", "").replace("₹", "").strip())
-        n = int(f + 0.5) if f >= 0 else int(f - 0.5)
-    except (ValueError, TypeError):
-        return ""
-    if n <= 0:
-        return ""
-    s = str(n)
-    if len(s) <= 3:
-        return s
-    head, tail = s[:-3], s[-3:]
-    groups = []
-    while len(head) > 2:
-        groups.insert(0, head[-2:])
-        head = head[:-2]
-    return ",".join([head] + groups + [tail]) if head else ",".join(groups + [tail])
+    return format_inr(raw) if rupees(raw) else ""
 
 
 def _normalise_phone(mobile: str) -> str:
@@ -618,6 +603,9 @@ def _signature() -> dict:
 
 def _fill(template: str, row) -> str:
     """One policy's message from the Settings template (raises on a broken template)."""
+    due = _due_in(_clean_str(row["expiry_date"]))
+    if template.replace("\r\n", "\n").strip() == DEFAULT_REMINDER_MESSAGE:
+        template = {"today": REMINDER_TODAY, "tomorrow": REMINDER_TOMORROW}.get(due, template)
     sum_insured = _indian_number(_clean_str(row.get("sum_insured", "")))
     product_type = _clean_str(row.get("product_type", ""))
     premium_raw = _clean_str(row.get("premium", ""))
@@ -632,7 +620,7 @@ def _fill(template: str, row) -> str:
         name=_display_name(_clean_str(row["name"])),
         policy_no=policy_no,
         expiry_date=_clean_str(row["expiry_date"]),
-        due_in=_due_in(_clean_str(row["expiry_date"])),
+        due_in=due,
         due_date=_due_date(_clean_str(row["expiry_date"])),
         premium=premium,
         product_type=product_type,
@@ -683,7 +671,7 @@ def _family_message(rows: list, part: int = 1, parts: int = 1, total: int = 0) -
     """The one message for several policies on one number (rows: soonest due first).
     Each policy is its own numbered block, matching the numbered PDFs that follow.
     Long names/plans switch to one line per policy so it always fits a caption."""
-    for style in ("full", "short", "shortest"):
+    for style in ("full", "short"):
         text = _family_text(rows, style, part, parts, total or len(rows))
         if len(text) <= CAPTION_LIMIT:
             break
@@ -694,40 +682,31 @@ CAPTION_LIMIT = 1024
 
 
 def _family_text(rows: list, style: str, part: int, parts: int, total: int) -> str:
-    names = {_display_name(r["name"]) for r in rows}
-    one_person = len(names) == 1
+    names = [_display_name(r["name"]) for r in rows]
+    amounts = [rupees(r.get("premium")) for r in rows]
     blocks = []
-    for n, r in enumerate(rows, 1):
-        premium = r.get("premium", "").strip()
-        title = _policy_title(r, one_person)
-        disp_pno = re.sub(r"_split\d*$", "", _clean_str(r['policy_no']), flags=re.IGNORECASE)
-        if style == "full":
-            block = [f"*{_number_emoji(n)} {title}*",
-                     f"> 📅 Due: *{_due_date(r['expiry_date'])}* ({_due_in(r['expiry_date'])})"]
-            if premium:
-                block.append(f"> 💰 Premium: *₹{premium}*")
-            block.append(f"> 📄 Policy No: {disp_pno}")
-        elif style == "short":
-            block = [f"*{_number_emoji(n)} {title}*",
-                     f"> 📅 *{_due_date(r['expiry_date'])}*" + (f" · ₹{premium}" if premium else "")
-                     + f" · No. {disp_pno}"]
-        else:   # very long names: name only, the PDFs carry the rest
-            block = [f"*{_number_emoji(n)} {_display_name(r['name'])[:40]}* · {_due_date(r['expiry_date'])}"]
-        blocks.append("\n".join(block))
-    policies = ("\n\n" if style == "full" else "\n").join(blocks)
+    for n, (row, name, amount) in enumerate(zip(rows, names, amounts), 1):
+        number = re.sub(r"_split\d*$", "", _clean_str(row["policy_no"]), flags=re.IGNORECASE)
+        title = name
+        if names.count(name) > 1:
+            title += " · " + (_plan_name(row) or "Policy")
+        if style != "full":
+            title = name[:32]
+        when = _due_date(row["expiry_date"])
+        line = f"{_number_emoji(n)} *{title}*\n📅 {when}"
+        if amount:
+            line += f" · 💰 ₹{format_inr(amount)}"
+        if names.count(name) > 1 and number:
+            line += f"\n📋 {number}"
+        blocks.append(line)
+    policies = "\n\n".join(blocks)
+    if all(amounts):
+        label = "Total premium" if parts == 1 else "Subtotal for this part"
+        policies += f"\n\n💰 *{label}: ₹{format_inr(sum(amounts))}*"
     if parts > 1:
-        policies += f"\n\n_Part {part} of {parts} — {total} policies in all; the rest come in the next message._"
+        policies = f"_Part {part} of {parts} · {total} policies_\n\n" + policies
     template = FAMILY_REMINDER_MESSAGE if IS_REMINDER else FAMILY_NOTICE_MESSAGE
-    return template.replace("\r\n", "\n").format(
-        greeting=names.pop() if one_person else "Hello",
-        about=(f"{total} of your health policies are" if one_person
-               else f"{total} health policies on this number are"),
-        count=len(rows),
-        headline=f"{total} POLICIES" + (f" (PART {part} OF {parts})" if parts > 1 else ""),
-        policies=policies,
-        due_in=_due_in(rows[0]["expiry_date"]),
-        **_signature(),
-    )
+    return template.format(policies=policies, **_signature())
 
 
 def _number_emoji(n: int) -> str:

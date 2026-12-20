@@ -42,8 +42,8 @@ const FILTER_OPTIONS = [
 ]
 
 function formatInr(raw: string): string {
-  const digits = String(raw || '').replace(/[^\d]/g, '')
-  if (!digits) return ''
+  const digits = String(raw || '').replace(/[₹,]/g, '').trim()
+  if (!/^\d+(?:\.\d{1,2})?$/.test(digits)) return ''
   return Number(digits).toLocaleString('en-IN')
 }
 
@@ -335,7 +335,7 @@ export default function RenewedSchedules() {
               Post-Payment Renewed Policy Schedules
             </h3>
             <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)', marginTop: 6, lineHeight: 1.5 }}>
-              Syncs paid customers from ATOM Pro → <strong>Renewed</strong> tab for the selected date range, downloads their complete multi-page <strong>Policy Schedule PDF</strong>, and sends it with their new policy details on WhatsApp.
+              Syncs paid customers from ATOM Pro → <strong>Renewed</strong> tab for the selected date range, downloads their complete multi-page <strong>Policy Schedule PDF</strong>, and lets you review before sending on WhatsApp. Policies on the same mobile number are grouped automatically.
             </p>
           </div>
 
@@ -481,7 +481,7 @@ export default function RenewedSchedules() {
         <div className="glass-card stat-card">
           <div className="stat-header"><CheckCircle2 size={15} color="#096a49" /> Schedule Sent</div>
           <div className="stat-value" style={{ fontSize: '1.8rem', color: '#096a49' }}>{counts.sent}</div>
-          <div className="stat-sub">Delivered on WhatsApp</div>
+          <div className="stat-sub">Sent via WhatsApp</div>
         </div>
         <div className="glass-card stat-card">
           <div className="stat-header"><FileWarning size={15} color="#925006" /> Missing PDF</div>
@@ -605,9 +605,9 @@ export default function RenewedSchedules() {
                 </tr>
               ) : shown.map(r => {
                 const checked = selected.has(r.policy_no)
-                const sumNum = Number(String(r.sum_insured || '').replace(/[^\d]/g, '') || 0)
-                const bonNum = Number(String(r.cumulative_bonus || '').replace(/[^\d]/g, '') || 0)
-                const totalNum = sumNum + bonNum
+                const sumNum = Number(formatInr(r.sum_insured).replace(/,/g, '') || 0)
+                const bonNum = Number(formatInr(r.cumulative_bonus).replace(/,/g, '') || 0)
+                const totalNum = sumNum ? sumNum + bonNum : 0
                 const newPno = r.current_policy_no.replace(/_split\d*$/i, '')
                 const oldPno = r.policy_no.replace(/_split\d*$/i, '')
                 return (
@@ -639,7 +639,7 @@ export default function RenewedSchedules() {
                     <td style={{ whiteSpace: 'nowrap' }}>{r.renewed_date || r.expiry_date || '—'}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       {r.mobile ? (
-                        <span className="badge badge-grey" style={{ fontFamily: 'JetBrains Mono, Menlo, monospace' }}>{r.mobile}</span>
+                        <span className="badge badge-grey" style={{ whiteSpace: 'nowrap', fontFamily: 'JetBrains Mono, Menlo, monospace' }}>{r.mobile}</span>
                       ) : (
                         <span className="badge badge-red">Missing</span>
                       )}

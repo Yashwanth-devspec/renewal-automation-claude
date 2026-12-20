@@ -107,7 +107,10 @@ def caption(people: list, days_ago: int, advisor_name: str, advisor_company: str
     from datetime import date
     year = year or date.today().year
     suffix = "_belated" if days_ago else ""
-    sign = f"\n\n_— {advisor_name}" + (f", {advisor_company}" if advisor_company else "") + "_"
+    sign = f"\n\n*{advisor_name}*"
+    if not days_ago:
+        return (f"🎂 *Happy Birthday, {_names(people)}!*\n\n"
+                "Wishing you good health, happiness and a wonderful year ahead. 💐" + sign)
     if len(people) == 1:
         p = people[0]
         if p["relation"] in ("SELF", ""):

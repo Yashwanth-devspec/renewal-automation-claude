@@ -50,14 +50,20 @@ const PLACEHOLDERS = ['name', 'due_in', 'due_date', 'expiry_date', 'premium', 's
 
 // A sample customer, to preview what the message will look like
 // (names are sent in normal case; {due_in} is counted on the day the message is sent)
-const SAMPLE = { name: 'Ravi Kumar', due_in: 'in 6 days', due_date: 'Thu, 05 Nov 2026', expiry_date: '05-11-2026',
+function sampleCustomer() {
+  const due = new Date(Date.now() + 6 * 86400000)
+  const options = { timeZone: 'Asia/Kolkata' }
+  return { name: 'Ravi Kumar', due_in: 'in 6 days',
+    due_date: due.toLocaleDateString('en-GB', { ...options, weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' }),
+    expiry_date: due.toLocaleDateString('en-GB', options).replaceAll('/', '-'),
                  premium: '17,755', sum_insured: '5,00,000', product_type: 'STAR COMPREHENSIVE', policy_no: '1099111709119575' }
+}
 
 const phoneShown = (d: string) => (d.length === 10 ? `+91 ${d.slice(0, 5)} ${d.slice(5)}` : '')
 
 function preview(template: string, c: Config) {
   const values: Record<string, string> = {
-    ...SAMPLE, advisor_name: c.ADVISOR_NAME, advisor_title: c.ADVISOR_TITLE,
+    ...sampleCustomer(), advisor_name: c.ADVISOR_NAME, advisor_title: c.ADVISOR_TITLE,
     advisor_company: c.ADVISOR_COMPANY, advisor_phone: phoneShown(c.ADVISOR_PHONE),
   }
   return template.replace(/\{(\w+)\}/g, (m, k) => (k in values ? values[k] : m))
@@ -262,7 +268,7 @@ export default function Settings({ voiceJump = false }: { voiceJump?: boolean })
           {PLACEHOLDERS.map(ph => <button key={ph} type="button" className="chip" onClick={() => insert(ph)}>{`{${ph}}`}</button>)}
         </div>
         {template('WHATSAPP_MESSAGE', 'Renewal notice', 'Sent with the renewal notice PDF.')}
-        {template('REMINDER_MESSAGE', 'Reminder', 'Sent as text only, a few days before expiry.')}
+        {template('REMINDER_MESSAGE', 'Reminder', 'Text only. The standard reminder automatically changes for tomorrow and today. Custom text stays as written.')}
       </section>
 
       <section id="voice-settings" className="glass-card settings-section">

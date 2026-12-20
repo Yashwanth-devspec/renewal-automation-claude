@@ -433,7 +433,7 @@ def settings(ws: Workspace) -> dict:
         try:
             with open(ws.settings_path, encoding="utf-8") as f:
                 saved = json.load(f)
-            values.update({k: v for k, v in saved.items() if k in config.EDITABLE_SETTINGS})
+            values.update({k: config.upgrade_setting(k, v) for k, v in saved.items() if k in config.EDITABLE_SETTINGS})
         except (FileNotFoundError, ValueError):
             pass
         return values
@@ -2961,9 +2961,9 @@ def _schedule_rows(ws: Workspace) -> list:
             "name": r["proposer_name"] or linked.get("proposer_name") or "",
             "product_type": r["product"] or linked.get("product") or "",
             "mobile": mob_val,
-            "premium": _indian(prem_val) if prem_val else "",
+            "premium": config.format_inr(prem_val),
             "sum_insured": sum_val,
-            "cumulative_bonus": _indian(bonus_val) if bonus_val else "",
+            "cumulative_bonus": config.format_inr(bonus_val),
             "renewed_date": ren_date,
             "from_date": from_d,
             "to_date": to_d,

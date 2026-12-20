@@ -56,22 +56,110 @@ ADVISOR_PHONE   = ""
 
 
 # Sent during "Send Renewal Notices" — includes the PDF attachment.
-WHATSAPP_MESSAGE = "🔔 *RENEWAL DUE {due_in}* · Star Health\n\n*{name}*, your health policy is due for renewal.\n\n> 📅 Due date: *{due_date}*\n> 💰 Premium: *₹{premium}*\n> 🛡️ Cover: *₹{sum_insured}*\n> 📋 Plan: {product_type}\n\n📎 Renewal notice attached.\n\n_{advisor_name} · {advisor_title}_\n_{advisor_company} · 📞 {advisor_phone}_"
+_LEGACY_WHATSAPP_MESSAGE = "🔔 *RENEWAL DUE {due_in}* · Star Health\n\n*{name}*, your health policy is due for renewal.\n\n> 📅 Due date: *{due_date}*\n> 💰 Premium: *₹{premium}*\n> 🛡️ Cover: *₹{sum_insured}*\n> 📋 Plan: {product_type}\n\n📎 Renewal notice attached.\n\n_{advisor_name} · {advisor_title}_\n_{advisor_company} · 📞 {advisor_phone}_"
+DEFAULT_WHATSAPP_MESSAGE = WHATSAPP_MESSAGE = """🔔 *Star Health | Renewal Notice*
+
+Hi {name}, your health insurance policy is due for renewal *{due_in}*.
+
+📅 Due date: *{due_date}*
+💰 Premium: *₹{premium}*
+🛡️ Cover: *₹{sum_insured}*
+📋 Plan: {product_type}
+
+📎 Renewal notice attached.
+Please let me know if you need any assistance.
+
+*{advisor_name} | {advisor_title}*"""
 
 # Sent during "Send Reminders" (~15 days later) — text only, no attachment,
 # since the customer already received the renewal notice + PDF earlier.
 # Only sent to customers who still appear on the portal's renewal list
 # (i.e. haven't paid yet).
-REMINDER_MESSAGE = "⏰ *REMINDER · Renewal due {due_in}*\n\n*{name}*, your Star Health policy is still pending renewal.\n\n> 📅 Due date: *{due_date}*\n> 💰 Premium: *₹{premium}*\n> 📄 Policy No: {policy_no}\n\nAlready renewed? Please ignore this 🙏\n\n_{advisor_name} · {advisor_title} · 📞 {advisor_phone}_"
+_LEGACY_REMINDER_MESSAGE = "⏰ *REMINDER · Renewal due {due_in}*\n\n*{name}*, your Star Health policy is still pending renewal.\n\n> 📅 Due date: *{due_date}*\n> 💰 Premium: *₹{premium}*\n> 📄 Policy No: {policy_no}\n\nAlready renewed? Please ignore this 🙏\n\n_{advisor_name} · {advisor_title} · 📞 {advisor_phone}_"
+DEFAULT_REMINDER_MESSAGE = REMINDER_MESSAGE = """⏰ *Star Health | Renewal Reminder*
 
-# When several policies share ONE mobile number (a customer's own, parents' and
-# children's policies), they go together: ONE message listing them all, instead
-# of the same long message 2-3 times. {greeting} is "Venkat Reddy" when all the
-# policies carry the same name, else a plain hello; {about} is "2 of your health
-# policies are" / "3 health policies on this number are"; {policies} is the list;
-# {headline} is "3 POLICIES" (or "5 POLICIES (PART 1 OF 2)" when split).
-FAMILY_NOTICE_MESSAGE = "🔔 *{headline} DUE FOR RENEWAL* · Star Health\n\n*{greeting}*, {about} due for renewal:\n\n{policies}\n\n📎 *{count} renewal notices attached* — one PDF for each policy above. This PDF is 1️⃣; the others follow just below, numbered the same way.\n\n_{advisor_name} · {advisor_title}_\n_{advisor_company} · 📞 {advisor_phone}_"
-FAMILY_REMINDER_MESSAGE = "⏰ *REMINDER · {headline} pending renewal*\n\n*{greeting}*, {about} still pending renewal:\n\n{policies}\n\nAlready renewed? Please ignore this 🙏\n\n_{advisor_name} · {advisor_title} · 📞 {advisor_phone}_"
+Hi {name}, your policy renewal is due *{due_in}*.
+
+📅 Due date: *{due_date}*
+💰 Premium: *₹{premium}*
+
+Already renewed? Please ignore this message. 🙏
+
+*{advisor_name}*"""
+
+REMINDER_TOMORROW = """🔔 *Policy Renewal Due Tomorrow*
+
+Hi {name}, your Star Health policy is due for renewal tomorrow.
+
+📅 *{due_date}*
+💰 Premium: *₹{premium}*
+
+Kindly renew if still pending. 🙏
+
+*{advisor_name}*"""
+
+REMINDER_TODAY = """⏰ *Policy Renewal Due Today*
+
+Hi {name}, your Star Health policy is due for renewal *today*.
+
+💰 Premium: *₹{premium}*
+
+Please renew today if still pending. 🙏
+
+*{advisor_name}*"""
+
+FAMILY_NOTICE_MESSAGE = """🔔 *Star Health | Renewal Notices*
+
+{policies}
+
+📎 One renewal notice PDF per policy.
+
+*{advisor_name} | {advisor_title}*"""
+FAMILY_REMINDER_MESSAGE = """🔔 *Star Health | Renewal Reminder*
+
+The following policies are due for renewal.
+
+{policies}
+
+Already renewed? Please ignore this message. 🙏
+
+*{advisor_name}*"""
+
+
+def upgrade_setting(key, value):
+    """Only migrate unchanged built-in templates, including CRLF copies."""
+    defaults = {
+        "WHATSAPP_MESSAGE": (_LEGACY_WHATSAPP_MESSAGE, DEFAULT_WHATSAPP_MESSAGE),
+        "REMINDER_MESSAGE": (_LEGACY_REMINDER_MESSAGE, DEFAULT_REMINDER_MESSAGE),
+    }
+    if key in defaults and isinstance(value, str):
+        old, new = defaults[key]
+        if value.replace("\r\n", "\n").strip() == old:
+            return new
+    return value
+
+
+def rupees(value):
+    """Read a nonnegative INR amount without collapsing paise into rupees."""
+    from decimal import Decimal
+    import re
+    raw = str(value if value is not None else "").strip().removeprefix("₹").strip()
+    if re.fullmatch(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3}|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]{1,2})?", raw):
+        return Decimal(raw.replace(",", ""))
+    return None
+
+
+def format_inr(value):
+    amount = rupees(value)
+    if amount is None:
+        return ""
+    whole, fraction = format(amount, ".2f").split(".")
+    head, result = whole[:-3], whole[-3:]
+    while head:
+        result = head[-2:] + "," + result
+        head = head[:-2]
+    return result if fraction == "00" else result + "." + fraction
+
 
 # ─────────────────────────────────────────────
 # BEHAVIOUR FLAGS
@@ -142,6 +230,6 @@ try:
         _saved = _json.load(_f)
     for _k in EDITABLE_SETTINGS:
         if _k in _saved:
-            globals()[_k] = _saved[_k]
+            globals()[_k] = upgrade_setting(_k, _saved[_k])
 except (FileNotFoundError, ValueError):
     pass

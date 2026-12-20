@@ -30,7 +30,7 @@ from typing import Optional
 
 import browser as chrome
 import customers as book
-from config import ADVISOR_NAME, ADVISOR_COMPANY, DATA_DIR
+from config import ADVISOR_NAME, DATA_DIR, format_inr, rupees
 from sites import (
     PORTAL_URL,
     PORTAL_RENEWAL_PATH,
@@ -93,21 +93,6 @@ def _display_policy_no(pno: str) -> str:
 
 def _sanitize_filename(name: str) -> str:
     return re.sub(r'[\\/*?:"<>|]+', "", _clean_str(name)).strip() or "Customer"
-
-
-def _indian_currency(val) -> str:
-    raw = re.sub(r"[^\d]", "", str(val or ""))
-    if not raw:
-        return ""
-    s = str(int(raw))
-    if len(s) <= 3:
-        return s
-    res = s[-3:]
-    s = s[:-3]
-    while s:
-        res = s[-2:] + "," + res if len(s) > 2 else s + "," + res
-        s = s[:-2]
-    return res
 
 
 def _fmt_nice_date(raw: str) -> str:
@@ -658,7 +643,7 @@ def fetch_schedules() -> bool:
                             c_db.close()
 
                         sum_digits = _parse_sum_digits(c.get("sum_insured_raw", ""))
-                        prem_digits = re.sub(r"[^\d]", "", str(c.get("premium", "")))
+                        prem_digits = format_inr(c.get("premium")).replace(",", "")
                         fname = _schedule_filename(c.get("name", "Customer"), c.get("product_type", ""), curr_pno or prev_pno)
                         final_path = os.path.join(SCHEDULES_DIR, fname)
 
@@ -776,49 +761,33 @@ def group_schedule_jobs(jobs: list, max_per_message: int = 5) -> list:
 
 
 def build_schedule_message(job: dict, advisor_name: str = "", advisor_company: str = "") -> str:
-    """Crisp, eye-catchy post-payment WhatsApp confirmation accompanying the Policy Schedule PDF."""
-    adv_name = _clean_str(advisor_name) or ADVISOR_NAME
-    adv_comp = _clean_str(advisor_company) or ADVISOR_COMPANY
-    name = _fmt_person_name(job.get("name", "Customer"))
-    plan = _fmt_plan_name(job.get("product_type", ""))
-    pol_disp = _display_policy_no(job.get("current_policy_no") or job.get("policy_no") or "")
+    """Renewal can precede the new policy period."""
+    name = _fmt_person_name(job.get("name"))
+    lines = ["✅ *Star Health | Renewal Successful*", "",
+             f"Hi {name}, your policy has been successfully renewed.", ""]
+    if _clean_str(job.get("product_type")):
+        lines.append(f"📋 Plan: {_fmt_plan_name(job['product_type'])}")
+    start, end = (_fmt_nice_date(job.get(k, "")) for k in ("from_date", "to_date"))
+    renewed = _fmt_nice_date(job.get("renewed_date", ""))
+    if start and end:
+        lines.append(f"📅 Validity: {start} – {end}")
+    elif renewed:
+        lines.append(f"📅 Renewed on: {renewed}")
+    paid = format_inr(job.get("premium"))
+    if paid:
+        lines.append(f"💰 Premium paid: *₹{paid}*")
+    cover = _schedule_cover(job)
+    if cover:
+        lines.append(f"🛡️ Total cover: *₹{cover}*")
+    lines.extend(["", "📎 Your renewed policy document is attached. Please save it for future reference.",
+                  "", "Thank you for your continued trust. 🙏", "", f"*{advisor_name or ADVISOR_NAME}*"])
+    return "\n".join(lines)
 
-    from_s = _fmt_nice_date(job.get("from_date", ""))
-    to_s = _fmt_nice_date(job.get("to_date", ""))
-    ren_s = _fmt_nice_date(job.get("renewed_date", ""))
-    if from_s and to_s:
-        date_line = f"> 📅 Active Period: *{from_s} → {to_s}*\n"
-    elif ren_s:
-        date_line = f"> 📅 Renewed On: *{ren_s}*\n"
-    else:
-        date_line = ""
 
-    prem_digits = re.sub(r"[^\d]", "", str(job.get("premium") or ""))
-    sum_val = int(re.sub(r"[^\d]", "", str(job.get("sum_insured") or "0")) or 0)
-    bon_val = int(re.sub(r"[^\d]", "", str(job.get("cumulative_bonus") or "0")) or 0)
-    total_cov = sum_val + bon_val
-
-    money_parts = []
-    if prem_digits:
-        money_parts.append(f"✅ Paid: *₹{_indian_currency(prem_digits)}*")
-    if total_cov > 0:
-        cov_txt = f"🛡️ Cover: *₹{_indian_currency(total_cov)}*"
-        if bon_val > 0 and sum_val > 0:
-            cov_txt += f" _(incl. ₹{_indian_currency(bon_val)} Bonus ✨)_"
-        money_parts.append(cov_txt)
-    money_line = ("> " + " · ".join(money_parts) + "\n") if money_parts else ""
-
-    sig = f"*{adv_name}*" + (f" · {adv_comp}" if adv_comp else "")
-    return (
-        f"✅ *RENEWAL CONFIRMED · Star Health*\n\n"
-        f"Namaste *{name}* 🙏\n"
-        f"Payment received — your *{plan}* policy is renewed & active. Complete *Policy Schedule* attached 📄\n\n"
-        f"> 🆕 New Policy No: *{pol_disp}*\n"
-        f"{date_line}"
-        f"{money_line}\n"
-        f"_No action needed — save this PDF for cashless care & 80D tax benefit._\n\n"
-        f"{sig}"
-    )
+def _schedule_cover(job):
+    base = rupees(job.get("sum_insured"))
+    bonus = rupees(job.get("cumulative_bonus") or 0)
+    return format_inr(base + bonus) if base and bonus is not None else ""
 
 
 def _schedule_policy_title(job: dict, one_person: bool) -> str:
@@ -841,13 +810,12 @@ def build_family_schedule_message(
         return build_schedule_message(jobs[0], advisor_name, advisor_company)
 
     adv_name = _clean_str(advisor_name) or ADVISOR_NAME
-    adv_comp = _clean_str(advisor_company) or ADVISOR_COMPANY
     names = {_fmt_person_name(j.get("name", "Customer")) for j in jobs}
     one_person = len(names) == 1
     greeting = f"Namaste *{next(iter(names))}* 🙏" if one_person else "Namaste 🙏"
     total_cnt = total or len(jobs)
-    intro = f"Payment received — all *{total_cnt} Policy Schedules* are attached below 📄"
-    sig = f"*{adv_name}*" + (f" · {adv_comp}" if adv_comp else "")
+    intro = "📎 Your renewed policy documents are being sent in this chat."
+    sig = f"*{adv_name}*"
 
     for style in ("full", "short", "shortest"):
         blocks = []
@@ -858,11 +826,10 @@ def build_family_schedule_message(
             to_s = _fmt_nice_date(job.get("to_date", ""))
             ren_s = _fmt_nice_date(job.get("renewed_date", ""))
             date_disp = f"{from_s} → {to_s}" if (from_s and to_s) else ren_s
-            prem_digits = re.sub(r"[^\d]", "", str(job.get("premium") or ""))
-            prem_disp = f"₹{_indian_currency(prem_digits)}" if prem_digits else ""
-            sum_val = int(re.sub(r"[^\d]", "", str(job.get("sum_insured") or "0")) or 0)
-            bon_val = int(re.sub(r"[^\d]", "", str(job.get("cumulative_bonus") or "0")) or 0)
-            cov_disp = f"₹{_indian_currency(sum_val + bon_val)}" if (sum_val + bon_val) > 0 else ""
+            prem_digits = format_inr(job.get("premium"))
+            prem_disp = f"₹{prem_digits}" if prem_digits else ""
+            cover = _schedule_cover(job)
+            cov_disp = f"₹{cover}" if cover else ""
 
             if style == "full":
                 top_meta = [f"🆕 *{pol_disp}*"]
@@ -871,7 +838,7 @@ def build_family_schedule_message(
                 lines = [f"{_number_emoji(n)} *{title}*", "> " + " · ".join(top_meta)]
                 money_parts = []
                 if prem_disp:
-                    money_parts.append(f"✅ Paid *{prem_disp}*")
+                    money_parts.append(f"💰 Paid *{prem_disp}*")
                 if cov_disp:
                     money_parts.append(f"🛡️ Cover *{cov_disp}*")
                 if money_parts:
@@ -890,11 +857,11 @@ def build_family_schedule_message(
         body = ("\n\n" if style == "full" else "\n").join(blocks)
         part_note = f"\n\n_Part {part} of {parts} — {total_cnt} policies total._" if parts > 1 else ""
         text = (
-            f"✅ *{total_cnt} POLICIES RENEWED · Payment Confirmed*\n\n"
+            f"✅ *Star Health | {total_cnt} Policies Renewed*\n\n"
             f"{greeting}\n"
             f"{intro}\n\n"
             f"{body}{part_note}\n\n"
-            f"_No action needed — save these PDFs for cashless care & 80D tax benefit._\n\n"
+            f"Please save the PDFs. Thank you for your continued trust. 🙏\n\n"
             f"{sig}"
         )
         if len(text) <= 1024:
@@ -905,10 +872,10 @@ def build_family_schedule_message(
 def build_schedule_attachment_label(n: int, total: int, job: dict, one_person: bool) -> str:
     """Caption for Policy Schedule #2, #3… sent in the same WhatsApp chat."""
     pol_disp = _display_policy_no(job.get("current_policy_no") or job.get("policy_no") or "")
-    prem_digits = re.sub(r"[^\d]", "", str(job.get("premium") or ""))
-    prem_part = f" · Paid ₹{_indian_currency(prem_digits)}" if prem_digits else ""
+    prem_digits = format_inr(job.get("premium"))
+    prem_part = f" · Paid ₹{prem_digits}" if prem_digits else ""
     return (
-        f"📄 *Policy Schedule {n} of {total}*\n"
+        f"📎 *Policy Schedule {n} of {total}*\n"
         f"{_number_emoji(n)} *{_schedule_policy_title(job, one_person)}*\n"
         f"No: *{pol_disp}*{prem_part}"
     )
