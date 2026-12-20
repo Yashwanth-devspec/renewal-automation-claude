@@ -1,1 +1,1 @@
-2026-12-20 — Dashboard, WhatsApp messages, approval-link improvements and reliable desktop updater.
+2026-12-20 — Mac installer checks Python 3.10+ and migrates the existing incompatible virtual environment.

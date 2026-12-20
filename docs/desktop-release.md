@@ -56,3 +56,11 @@ up and check the installation paths before switching.
 
 Never use the development launcher to open the source copy after migrating.
 No Git or Node commands are needed by the advisor for ordinary updates.
+
+## Mac Python compatibility
+
+The desktop app requires Python 3.10 or newer. The Mac installer checks both
+the selected Python and any existing virtual environment. An incompatible
+or broken environment is moved aside (not deleted) before a new one is
+created. Customer data lives separately and is not part of that migration.
+The installer waits for the launcher to report startup success or an error.

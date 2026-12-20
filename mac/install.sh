@@ -15,6 +15,7 @@ PACKAGE="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$HOME/Library/Application Support/StarRenewals"
 APP="$ROOT/app"
 VENV="$ROOT/venv"
+source "$PACKAGE/mac/python_env.sh"
 
 say()  { echo "   $1"; }
 step() { echo; echo "== $1"; }
@@ -27,18 +28,14 @@ if [ $AUTO = 1 ]; then echo "  Star Renewals — updating to the new version"; e
 echo "  This takes a few minutes the first time. Keep this window open."
 
 step "[1/6] Checking Python"
-PY=""
-for c in python3 /usr/bin/python3 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
-  if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null; then
-    PY="$c"; break
-  fi
-done
-if [ -z "$PY" ]; then
-  say "Python 3 is not installed. macOS will offer to install it (the \"command line developer tools\")."
-  xcode-select --install 2>/dev/null || true
-  fail "install Python 3 (accept the macOS prompt, or get it from python.org), then run Install again"
+if ! PY="$(find_python "$VENV/bin/python" python3 \
+    /opt/homebrew/bin/python3 /usr/local/bin/python3 \
+    /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.11 /opt/homebrew/bin/python3.10 \
+    /usr/local/bin/python3.13 /usr/local/bin/python3.12 /usr/local/bin/python3.11 /usr/local/bin/python3.10 \
+    /usr/bin/python3)"; then
+  fail "Python 3.10 or newer is required. Install Python from python.org, or use your existing Homebrew Python, then run Install again."
 fi
-say "Using $("$PY" -c 'import sys; print(sys.executable)')"
+say "Using $("$PY" -c 'import sys; print(sys.executable, sys.version.split()[0])')"
 
 step "[2/6] Stopping an older copy, if it is running"
 pkill -f "StarRenewals/app/backend/main.py" 2>/dev/null && say "Stopped the running copy." || true
@@ -52,7 +49,7 @@ say "Program copied to $APP"
 
 step "[4/6] Installing what the automation needs"
 say "Downloads about 150 MB — takes 5 to 10 minutes the first time (updates are faster). Please wait."
-[ -x "$VENV/bin/python" ] || "$PY" -m venv "$VENV"
+prepare_venv "$PY" "$VENV" || fail "could not prepare Python 3.10+; the old environment, if any, is backed up"
 "$VENV/bin/python" -m pip install --upgrade pip --disable-pip-version-check --progress-bar on
 "$VENV/bin/python" -m pip install -r "$APP/requirements.txt" --disable-pip-version-check --progress-bar on
 
@@ -79,5 +76,5 @@ say "Double-click \"Star Renewals\" on the Desktop to open it."
 say "Your data is kept in $ROOT/data — installing an update never touches it."
 if [ $AUTO = 1 ]; then ANSWER=y; say "Opening the dashboard again..."; else read -r -p "   Open it now? (Y/n) " ANSWER || ANSWER=y; fi
 if [ "${ANSWER:-y}" != "n" ] && [ "${ANSWER:-y}" != "N" ]; then
-  "$VENV/bin/python" "$APP/desktop/launcher.py" >/dev/null 2>&1 &
+  "$VENV/bin/python" "$APP/desktop/launcher.py" || fail "the dashboard could not start; check $ROOT/logs/app.log"
 fi
