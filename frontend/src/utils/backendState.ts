@@ -12,11 +12,12 @@ export type Mode = 'notice' | 'reminder' | 'grace' | 'book'
 
 export interface LastEvent {
   id: number
-  type: 'scrape_done' | 'grace_done' | 'book_done' | 'send_done' | 'birthday_done' | 'schedules_done' | 'schedules_send_done' | 'failed' | 'stopped'
+  type: 'scrape_done' | 'grace_done' | 'book_done' | 'send_done' | 'birthday_done' | 'schedules_done' | 'schedules_send_done' | 'dadlink_done' | 'failed' | 'stopped'
   mode: Mode
-  phase: 'scrape' | 'send'
+  phase: 'scrape' | 'send' | 'dadlink'
   message: string
   at: string
+  batch_id?: string
   count?: number
   sent?: number
   not_sent?: number
@@ -38,7 +39,7 @@ export interface CsvSummary {
 
 export interface Status {
   running: boolean
-  phase: 'scrape' | 'send' | null
+  phase: 'scrape' | 'send' | 'dadlink' | null
   mode: Mode | null
   started_at: string | null
   progress: { done: number, total: number }

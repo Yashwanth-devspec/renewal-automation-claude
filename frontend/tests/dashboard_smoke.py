@@ -221,6 +221,18 @@ with sync_playwright() as pw:
     expect(p.get_by_text("Stop all calls in this batch")).to_be_visible()
     assert p.locator("#current-batch").bounding_box()["y"] < p.locator("#plan").bounding_box()["y"]
     expect(p.locator("#plan .premium-btn")).to_be_disabled()
+    status.update(running=True, phase="dadlink")
+    emit()
+    expect(p.locator("#current-batch")).to_contain_text("waiting for confirmation")
+    status.update(running=False, phase=None, last_event=dict(id=12, phase="dadlink", batch_id="b",
+        type="failed", message="WhatsApp send unconfirmed", at=datetime.now().isoformat()))
+    emit()
+    expect(p.locator("#current-batch .banner-err")).to_contain_text("Check the chat")
+    status["last_event"].update(id=13, type="dadlink_done", message="WhatsApp marked the message as sent.")
+    emit()
+    expect(p.locator("#current-batch .banner-ok")).to_contain_text("marked the message as sent")
+    status.update(last_event=None)
+    emit()
     click("Voice settings")
     expect(p.locator("#voice-settings")).to_be_in_viewport()
     click("Templates")

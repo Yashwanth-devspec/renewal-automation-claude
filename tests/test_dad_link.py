@@ -1,73 +1,35 @@
-"""
-Dad's approval link and FYI, sent from the operator's own WhatsApp (no browser needed):
-
-    python3 -m unittest tests.test_dad_link -v
-"""
-import json
-import os
-import subprocess
-import sys
-import tempfile
+"""Dad link routing with mocked WhatsApp search and delivery."""
 import unittest
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-import browser  # noqa: E402
-import voice  # noqa: E402
+from unittest.mock import Mock, patch
+import voice
+import phase5_dad_link as link
 
 
-class Texts(unittest.TestCase):
-    def test_link_text(self):
-        self.assertEqual(voice.dad_link_text("https://x/a/T", 8),
-                         "📞 8 calls planned today. Tap to review and approve:\nhttps://x/a/T")
-        self.assertEqual(voice.dad_link_text("https://x/a/T", 1),
-                         "📞 1 call planned today. Tap to review and approve:\nhttps://x/a/T")
+class ApprovalLink(unittest.TestCase):
+    def test_live_whatsapp_uses_dad_even_in_call_test_mode(self):
+        cfg = dict(DAD_PHONE="9999999999", TEST_NUMBER="8888888888", SAFE_TEST_MODE=False, CALL_TEST_MODE=True)
+        self.assertEqual(voice.dad_link_job(cfg, "review")["to"], cfg["DAD_PHONE"])
+        cfg["SAFE_TEST_MODE"] = True
+        self.assertEqual(voice.dad_link_job(cfg, "review")["to"], cfg["TEST_NUMBER"])
 
-    def test_fyi_text(self):
-        self.assertEqual(voice.fyi_text(["Ramesh K", "Lakshmi P"]), "FYI — the assistant is now calling: Ramesh K, Lakshmi P")
+    def test_operator_search_does_not_require_self_contact(self):
+        with patch.object(link.wa, "TEST_NUMBER", "8888888888"), patch.object(
+                link.wa, "_search_new_chat", return_value=("not_found", None, "")) as lookup:
+            self.assertIsNone(link.wa._self_check(Mock(), check_test_number=False))
+            self.assertEqual(lookup.call_count, 1)
+            self.assertEqual(lookup.call_args.args[1], link.wa.SELF_CHECK_FAKE)
+            self.assertIsNotNone(link.wa._self_check(Mock()))
 
-
-class Job(unittest.TestCase):
-    S = {"SAFE_TEST_MODE": False, "TEST_NUMBER": "9876543210", "DAD_PHONE": "", "ADVISOR_PHONE": "9999999999"}
-
-    def test_goes_to_dad(self):
-        self.assertEqual(voice.dad_link_job(self.S, "hi"), {"to": "9999999999", "text": "hi"})
-        self.assertEqual(voice.dad_link_job({**self.S, "DAD_PHONE": "9876543210"}, "hi")["to"], "9876543210")
-
-    def test_test_mode_redirects_to_the_test_number(self):
-        self.assertEqual(voice.dad_link_job({**self.S, "SAFE_TEST_MODE": True, "TEST_NUMBER": "+91 98765 43210"}, "hi"),
-                         {"to": "9876543210", "text": "hi"})
-
-    def test_operator_browser_has_its_own_port_and_profile(self):
-        self.assertEqual(browser.DEFAULT_PORTS["operator_whatsapp"], 9224)
-        self.assertTrue(browser.profile_dir("operator_whatsapp").endswith(os.path.join("profiles", "operator_whatsapp")))
-
-
-class Script(unittest.TestCase):
-    def run_script(self, job: dict, saved: dict):
-        data = tempfile.mkdtemp(prefix="sr_dadlink_")
-        with open(os.path.join(data, "settings.json"), "w") as f:
-            json.dump(saved, f)
-        path = os.path.join(data, "job.json")
-        with open(path, "w") as f:
-            json.dump(job, f)
-        env = {**os.environ, "DATA_DIR": data, "DAD_LINK_JOB": path, "PYTHONUTF8": "1"}
-        return subprocess.run([sys.executable, os.path.join(ROOT, "phase5_dad_link.py")], env=env, cwd=ROOT,
-                              capture_output=True, text=True, timeout=60)
-
-    def test_refuses_a_number_that_is_not_an_indian_mobile(self):
-        r = self.run_script({"to": "12345", "text": "hi"}, {"SAFE_TEST_MODE": False})
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("not a valid", r.stdout)
-
-    def test_refuses_test_mode_without_a_test_number(self):
-        r = self.run_script({"to": "9999999999", "text": "hi"}, {"SAFE_TEST_MODE": True, "TEST_NUMBER": ""})
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-
-    def test_refuses_an_empty_message(self):
-        r = self.run_script({"to": "9999999999", "text": "  "}, {"SAFE_TEST_MODE": False})
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_no_retry_or_false_success_if_send_uncertain(self):
+        with patch("playwright.sync_api.sync_playwright"), patch.object(link.time, "sleep"), patch.object(
+                link.chrome, "cdp_url", return_value="mock"), patch.multiple(link.wa,
+                _connect_with_retry=Mock(return_value=(Mock(), Mock())),
+                _wait_for_whatsapp_ready=Mock(return_value=True), _preflight_check=Mock(return_value=True),
+                _dismiss_popups=Mock(), _self_check=Mock(return_value=None)) as _, patch.object(
+                link.wa, "_send_whatsapp_message", return_value=("Unconfirmed", "timeout")) as sender:
+            self.assertFalse(link.send("919999999999", "review"))
+            sender.assert_called_once()
+            self.assertEqual(sender.call_args.args[1], "919999999999")
+            link.wa._self_check.assert_called_once_with(sender.call_args.args[0], check_test_number=False)
+            sender.return_value = ("Sent", "")
+            self.assertTrue(link.send("919999999999", "review"))

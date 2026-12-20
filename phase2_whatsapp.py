@@ -970,7 +970,7 @@ def _dismiss_popups(page):
         pass
 
 
-def _self_check(page) -> Optional[str]:
+def _self_check(page, *, check_test_number=True) -> Optional[str]:
     """
     Before messaging anyone, prove WhatsApp search still behaves the way this
     script expects: a number that can't exist must come back "not found", and
@@ -982,7 +982,7 @@ def _self_check(page) -> Optional[str]:
         if result != "not_found":
             return f"a fake number wasn't reported as 'not found' ({result} {info})".strip()
         test = _normalise_phone(TEST_NUMBER or "")
-        if _valid_phone(test):
+        if check_test_number and _valid_phone(test):
             result, _, info = _search_new_chat(page, test)
             if result != "found":
                 return f"the test number {TEST_NUMBER} wasn't found ({result} {info})".strip()

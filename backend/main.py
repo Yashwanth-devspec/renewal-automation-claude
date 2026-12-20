@@ -2184,26 +2184,41 @@ def voice_send_dad_link(ws: Workspace = Depends(workspace_for)):
         text = voice.fyi_text(list(dict.fromkeys(p.get("name", "") for p in pols if p.get("dad_excluded") is None and not p.get("portal_skipped"))))
     else:
         return JSONResponse(status_code=409, content={"error": "Nothing to send to Dad — no batch is waiting for him"})
-    job = voice.dad_link_job(settings(ws), text)
+    cfg = settings(ws)
+    job = voice.dad_link_job(cfg, text)
+    if not job["to"]:
+        return JSONResponse(status_code=400, content={"error": "Check the WhatsApp test number or Dad’s number in Settings."})
+    target = ("test number" if cfg["SAFE_TEST_MODE"] else "Dad") + " ••••" + job["to"][-4:]
+    batch_id = b.get("id")
     if not try_begin(ws, "dadlink", "dadlink"):
         return JSONResponse(status_code=409, content={"error": "Busy — wait for the current run to finish"})
     path = os.path.join(ws.dir, "dad_link_job.json")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(job, f, ensure_ascii=False)
-    env = ws.script_env(DAD_LINK_JOB=path)
-    log_append(ws, "▶ Sending Dad the call list from your WhatsApp…")
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(job, f, ensure_ascii=False)
+    except OSError:
+        finish(ws, "failed", "Could not prepare the WhatsApp message.", batch_id=batch_id)
+        return JSONResponse(status_code=500, content={"error": "Could not prepare the WhatsApp message."})
+    env = ws.script_env(DAD_LINK_JOB=path, DAD_LINK_TEST=int(cfg["SAFE_TEST_MODE"]))
+    log_append(ws, f"▶ Sending the call list to {target} on WhatsApp…")
 
     def worker():
-        ok = run_script(ws, DAD_LINK_SCRIPT, env)
+        try:
+            ok = run_script(ws, DAD_LINK_SCRIPT, env)
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
         if ws.stop_requested:
-            finish(ws, "stopped", "Stopped — Dad's message may not have gone.")
+            finish(ws, "stopped", f"Stopped. Check the chat with {target} before retrying.", batch_id=batch_id)
         elif ok:
-            finish(ws, "dadlink_done", "Sent to Dad on WhatsApp.")
+            finish(ws, "dadlink_done", f"WhatsApp marked the message to {target} as sent.", batch_id=batch_id)
         else:
-            msg = (f"Couldn't send it to Dad: {ws.last_error}" if ws.last_error else "Couldn't send it to Dad") \
-                + " — use Copy link and send it yourself."
-            log_append(ws, "❌ " + msg, "err")
-            finish(ws, "failed", msg)
+            detail = (ws.last_error or "Check the Dashboard run log.")[:240]
+            msg = f"WhatsApp send to {target} not confirmed. {detail}"
+            log_append(ws, msg, "err")
+            finish(ws, "failed", msg, batch_id=batch_id)
 
     threading.Thread(target=worker, daemon=True).start()
     return {"status": "started", "text": text}

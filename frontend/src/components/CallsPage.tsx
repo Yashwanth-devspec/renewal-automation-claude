@@ -266,9 +266,14 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const dadRoute = !status ? 'Checking WhatsApp destination' : status.safe_test_mode
     ? 'Approval and FYI messages go to your WhatsApp test number.'
     : 'Approval and FYI messages go to Dad’s WhatsApp.'
+  const [requestingLink, setRequestingLink] = useState(false)
   const sendDad = async () => {
+    if (requestingLink) return
+    setRequestingLink(true)
+    setMessage(null)
     const r = await voice<{ status: string }>('/send-dad-link', 'POST')
-    say(r.ok, r.ok ? dadRoute + ' Check the Dashboard log for delivery.' : `${r.error} — use Copy link instead.`)
+    setRequestingLink(false)
+    if (!r.ok) say(false, r.error || 'Could not start WhatsApp. Check the run log.')
   }
 
   const createBatch = async (skipDad: boolean) => {
@@ -352,6 +357,8 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const b = batch.batch
   const bState = b ? BATCH_STATE[b.state] ?? [b.state, 'badge-grey'] : null
 
+  const sendingLink = requestingLink || (status?.running && status.phase === 'dadlink')
+  const linkEvent = status?.last_event?.phase === 'dadlink' && status.last_event.batch_id === b?.id ? status.last_event : null
   const currentBatch = (
       <Section id="current-batch" icon={<ListChecks size={18} color="#096a49" />} title="Current batch"
         right={bState && <span className={`badge ${bState[1]}`}>{bState[0]}</span>}>
@@ -361,11 +368,15 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
               Created {when(b.created_at)}{b.state !== 'stale' && b.dad_approval === 'skipped_by_operator' && ' · approved by you'}
               {b.state === 'awaiting_dad' && b.expires_at && ` · link valid until ${when(b.expires_at)}`}
             </div>
+            {sendingLink ? <div role="status" className="banner banner-warn">Sending on WhatsApp… waiting for confirmation.</div>
+              : linkEvent && <div role="status" className={linkEvent.type === 'dadlink_done' ? 'banner banner-ok' : 'banner banner-err'}>
+                {linkEvent.message} {linkEvent.type !== 'dadlink_done' && 'Check the chat before resending.'}
+              </div>}
             {b.state === 'awaiting_dad' && b.approval_url && (
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
                 <button className="outline-btn btn-sm" onClick={() => navigator.clipboard?.writeText(b.approval_url ?? '').then(() => say(true, 'Link copied.')).catch(() => say(false, 'Clipboard blocked. Copy the link manually.')) ?? say(false, 'Clipboard unavailable.')}>
                   <Copy size={14} /> Copy link</button>
-                <button className="outline-btn btn-sm" onClick={sendDad} disabled={busy || !connected || !!status?.running}><Send size={14} /> Send again on WhatsApp</button>
+                <button className="outline-btn btn-sm" onClick={sendDad} disabled={requestingLink || busy || !connected || !!status?.running}><Send size={14} /> Send again on WhatsApp</button>
                 <button className="outline-btn btn-sm" disabled={!ov || !status || busy || syncing || syncFailed || !connected || readFailed || listFailed} onClick={async () => { if (!window.confirm(`Approve ${ov?.test_mode ? 'test' : 'LIVE customer'} calls without Dad’s review? ${dadRoute}`)) return; const r = await act('/batch/skip-dad', 'POST', { id: b.id }); if (r.ok) await sendDad() }}>
                   Approve without Dad</button>
                 <button className="outline-btn btn-sm btn-stop" onClick={() => stopBatch(b, batch.policies.length)}>Cancel this list</button>

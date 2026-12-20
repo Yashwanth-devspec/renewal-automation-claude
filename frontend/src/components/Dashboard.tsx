@@ -193,7 +193,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
     finally { setUnlinking(false) }
   }
   // The browser a running phase is using must stay open when the remote screen closes
-  const runUses = (name: ScreenName) => running && ((name === 'portal' && status?.phase === 'scrape') || (name === 'whatsapp' && status?.phase === 'send'))
+  const runUses = (name: ScreenName) => running && ((name === 'portal' && status?.phase === 'scrape') || (name === 'whatsapp' && status?.phase === 'send') || (name === 'operator_whatsapp' && status?.phase === 'dadlink'))
 
   const [updating, setUpdating] = useState(false)
   const [runMode, setRunMode] = useState<'notice' | 'reminder' | 'grace'>('notice')
@@ -315,14 +315,15 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
 
     if (running) {
       const p = status.progress
-      const sending = status.phase === 'send'
+      const dadLink = status.phase === 'dadlink'
+      const sending = status.phase === 'send' || dadLink
       const pct = sending && p.total ? Math.round(((p.done - 1) / p.total) * 100) : 0
       out.push(
         <div key="run" className="banner banner-run">
           <div className="spinner" />
           <div className="grow">
             <div className="title">
-              {sending ? 'Sending on WhatsApp' : 'Scraping the Star Health portal'} · {MODE_NAMES[status.mode || 'notice']}
+              {sending ? 'Sending on WhatsApp' : 'Scraping the Star Health portal'} · {dadLink ? 'Call list' : MODE_NAMES[status.mode || 'notice']}
             </div>
             <div className="detail">
               {sending
@@ -341,7 +342,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
                 style={sending && p.total ? { width: `${Math.max(pct, 3)}%` } : undefined} />
             </div>
           </div>
-          <button className="outline-btn btn-sm" onClick={() => setScreenOpen(sending ? 'whatsapp' : 'portal')}>
+          <button className="outline-btn btn-sm" onClick={() => setScreenOpen(dadLink ? 'operator_whatsapp' : sending ? 'whatsapp' : 'portal')}>
             <Monitor size={15} /> Watch {sending ? 'WhatsApp' : 'portal'}
           </button>
           <button className="btn-stop btn-sm" onClick={handleStop} disabled={status.stopping}

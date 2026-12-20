@@ -32,7 +32,13 @@ def load_job():
         return None
     text = str(job.get("text") or "").strip()
     to = str(job.get("to") or "")
+    if "DAD_LINK_TEST" in os.environ and (os.environ["DAD_LINK_TEST"] == "1") != bool(wa.SAFE_TEST_MODE):
+        log("❌ WhatsApp test mode changed. Review Settings and try again.")
+        return None
     if wa.SAFE_TEST_MODE:
+        if wa._normalise_phone(to) != wa._normalise_phone(wa.TEST_NUMBER):
+            log("❌ Test recipient changed. Review Settings and try again.")
+            return None
         if not wa._valid_phone(wa.TEST_NUMBER):
             log("❌ Test mode is on but no valid test number is set — nothing was sent.")
             return None
@@ -58,7 +64,9 @@ def send(phone: str, text: str) -> bool:
             log("❌ Your WhatsApp did not load — link it once in Calls → Link my WhatsApp.")
             return False
         wa._dismiss_popups(page)
-        problem = wa._self_check(page)
+        # The sender searches and checks the actual recipient below. The operator's
+        # own number may not appear as a contact on this separate WhatsApp profile.
+        problem = wa._self_check(page, check_test_number=False)
         if problem:
             log(f"❌ WhatsApp self-check failed: {problem}")
             return False
@@ -69,7 +77,7 @@ def send(phone: str, text: str) -> bool:
                 status, reason = wa._send_whatsapp_message(page, phone, text, None)
             except Exception as e:
                 wa._reset_ui(page)
-                status, reason = "Failed", f"unexpected error ({e})"
+                status, reason = "Unconfirmed", type(e).__name__
             if status in ("Sent", "Unconfirmed"):
                 break                                   # never risk sending Dad the link twice
             log(f"  ⚠️  Attempt {attempt}/{ATTEMPTS}: {status}{': ' + reason if reason else ''}")
@@ -79,11 +87,11 @@ def send(phone: str, text: str) -> bool:
         except Exception:
             pass
     if status == "Sent":
-        log("✅ Sent to Dad.")
+        log(f"✅ WhatsApp marked the message sent to ••••{phone[-4:]}.")
         return True
     if status == "Unconfirmed":
-        log(f"⚠️  Not confirmed ({reason}) — check the chat with Dad on WhatsApp before sending again.")
-        return True
+        log("❌ Send unconfirmed. Check the WhatsApp chat before retrying.")
+        return False
     log(f"❌ Couldn't send it to Dad: {status}{': ' + reason if reason else ''}. Use Copy link instead.")
     return False
 
@@ -93,8 +101,8 @@ def main() -> bool:
     if not job:
         return False
     if wa.DRY_RUN_WHATSAPP:
-        log(f"🧪 DRY RUN — would send to +{job[0]}: {job[1]}")
-        return True
+        log("❌ Dry run. No WhatsApp message was sent.")
+        return False
     log("Starting Chrome for your WhatsApp…")
     chrome.launch(BROWSER)
     try:
