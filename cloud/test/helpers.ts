@@ -10,7 +10,7 @@ export function call(path: string, init: RequestInit = {}, withAuth = true): Pro
   return worker.fetch(new Request(`https://voice.test${path}`, { ...init, headers }), testEnv);
 }
 
-const TABLES = ['portal_snapshot', 'settings', 'contacts', 'policies', 'batches', 'calls', 'promises', 'todos'];
+const TABLES = ['portal_dates', 'portal_snapshot', 'settings', 'contacts', 'policies', 'batches', 'calls', 'promises', 'todos'];
 
 /** Storage persists between tests in a file: start every test from empty tables. */
 export async function reset(): Promise<void> {

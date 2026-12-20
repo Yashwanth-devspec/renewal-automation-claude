@@ -1,4 +1,4 @@
-import { lastRun, portalReason } from './portal';
+import { coverage, portalReason } from './portal';
 import { getSettings, loadPolicyFacts, type PolicyFacts, titleCase, uid } from './db';
 import { webhookUrl } from './http';
 import { bestSlot, callable, differentPeople, factLine, inr, MAX_TRIES, policyLine, totalPremium } from './rules';
@@ -82,7 +82,7 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
   const policies = (await db.prepare(`SELECT p.* FROM policies p JOIN batches b ON b.id = p.batch_id
       WHERE b.state IN ('approved', 'calling')`).all<PolicyRow>()).results;
   const facts = await loadPolicyFacts(db, policies);
-  const latest = await lastRun(db);
+  const latest = await coverage(db);
   const due: Due[] = [];
   // Test mode rehearses each customer once per batch on the test number, and leaves their tries alone.
   const test = s.callTestMode;
@@ -153,7 +153,7 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
       WHERE b.state IN ('approved','calling') AND p.policy_no IN (SELECT value FROM json_each(b.policy_nos))
         AND p.policy_no IN (SELECT value FROM json_each(?))`)
       .bind(JSON.stringify(planned.map(d => d.f.policy.policy_no))).all<PolicyRow>()).results;
-    const watermark = await lastRun(db);
+    const watermark = await coverage(db);
     const changed: D1PreparedStatement[] = [];
     const group = planned.filter(d => {
       const prev = d.f.policy;

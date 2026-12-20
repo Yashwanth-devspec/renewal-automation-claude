@@ -1,4 +1,4 @@
-import { evidence, lastRun, portalReason, portalTime, staleAtApproval, type PortalReason } from './portal';
+import { coverage, evidence, lastRun, portalReason, portalTime, staleAtApproval, type PortalReason } from './portal';
 import { DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPolicyFacts, nowIso, policiesByNo,
   putSettings, titleCase, uid } from './db';
 import { body, json, webhookUrl } from './http';
@@ -41,7 +41,7 @@ const validIso = (v: unknown): string | null => (typeof v === 'string' && !Numbe
 
 /** Upsert the laptop's policies. Only the agreed fields are read; anything else in the payload is ignored. */
 export async function syncPolicies(req: Request, env: Env): Promise<Response> {
-  const b = await body<{ synced_at?: unknown; portal_run_at?: unknown; policies?: unknown }>(req);
+  const b = await body<{ synced_at?: unknown; portal_run_at?: unknown; portal_dates?: unknown; policies?: unknown }>(req);
   if (!Array.isArray(b.policies)) return json({ error: 'policies must be a list' }, 400);
   const syncedAt = validIso(b.synced_at) ?? nowIso();
   const db = env.DB;
@@ -58,8 +58,23 @@ export async function syncPolicies(req: Request, env: Env): Promise<Response> {
   const ceiling = [syncedAt, nowIso()].sort()[0];
   const run = portalTime(b.portal_run_at, ceiling);
   // Publish the watermark first. Mid-upload and empty scrapes must invalidate absent rows.
-  if (run) await db.prepare(`INSERT INTO portal_snapshot VALUES (1, ?)
-    ON CONFLICT(id) DO UPDATE SET started_at = MAX(started_at, excluded.started_at)`).bind(run).run();
+  const dates: Record<string,string> = {};
+  let legacy = '';
+  if (run && b.portal_dates && typeof b.portal_dates === 'object') {
+    for (const [expiry, stamp] of Object.entries(b.portal_dates)) {
+      const time = portalTime(stamp, run);
+      if (!time) continue;
+      if (expiry === '*') legacy = time;
+      else if (YMD.test(expiry) && validIso(expiry)?.slice(0,10) === expiry) dates[expiry] = time;
+    }
+  }
+  if (run && !Object.values(dates).includes(run)) legacy = run;
+  if (legacy) await db.prepare(`INSERT INTO portal_snapshot VALUES (1, ?)
+    ON CONFLICT(id) DO UPDATE SET started_at = MAX(started_at, excluded.started_at)`).bind(legacy).run();
+  if (Object.keys(dates).length) await db.prepare(`INSERT INTO portal_dates(expiry,started_at)
+    SELECT key,value FROM json_each(?) WHERE 1
+    ON CONFLICT(expiry) DO UPDATE SET started_at=MAX(started_at,excluded.started_at)`)
+    .bind(JSON.stringify(dates)).run();
   let upserted = 0;
   let renewedNow = 0;
   const stmts: D1PreparedStatement[] = [];
@@ -75,6 +90,7 @@ export async function syncPolicies(req: Request, env: Env): Promise<Response> {
     const checkedAt = trusted && seen ? seen : '1970-01-01T00:00:00.000Z';
     const old = known.get(policyNo);
     // An offline laptop may push an older copy after a newer scrape. It can still report payment.
+    if (!renewed && old?.renewed && old.to_date === toDate) continue;
     if (!renewed && old?.portal_run_at && trusted && old.portal_run_at > trusted && old.to_date === toDate) continue;
     const newCycle = !old || old.to_date !== toDate;
     const justRenewed = renewed === 1 && (newCycle || old?.renewed !== 1);
@@ -128,7 +144,7 @@ export async function loadCandidates(env: Env, todayYmd: string, s: Settings, lo
   const policies = (await env.DB.prepare(`SELECT * FROM policies WHERE to_date BETWEEN ? AND ?
       ORDER BY to_date, name, policy_no`)
     .bind(addDays(todayYmd, -lookbackDays), addDays(todayYmd, FIRST_CALL_DAYS)).all<PolicyRow>()).results;
-  const latest = await lastRun(env.DB);
+  const latest = await coverage(env.DB);
   const candidates: CandidateOut[] = [];
   const excluded: { policy_no: string; name: string; mobile: string; to_date: string; premium: string; reason: Exclusion | PortalReason | 'retry_scheduled'; portal_seen_at?: string | null; portal_age_days?: number | null }[] = [];
   const booked = await retryBooked(env.DB, policies.map((p) => p.policy_no));
@@ -260,7 +276,7 @@ export async function createBatch(req: Request, env: Env): Promise<Response> {
   const b = await body<{ policy_nos?: unknown; skip_dad?: unknown }>(req);
   if (!Array.isArray(b.policy_nos) || !b.policy_nos.length) return json({ error: 'policy_nos must be a non-empty list' }, 400);
   const db = env.DB;
-  const synced = await lastRun(db);
+  const [synced, byDate] = await Promise.all([lastRun(db), coverage(db)]);
   if (!synced || istDate(new Date(synced)) < addDays(istDate(new Date()), -1)) {
     return json({ error: 'stale_data', synced_at: synced }, 409);
   }
@@ -274,7 +290,7 @@ export async function createBatch(req: Request, env: Env): Promise<Response> {
   for (const no of nos) {
     const f = facts.get(no);
     const reason = f ? callable(f.policy, f.contact, f.ctx, today, s, { allowPastDue: true })
-      || portalReason(f.policy, synced, today) || (booked.has(no) ? 'retry_scheduled' : null) : 'unknown';
+      || portalReason(f.policy, byDate, today) || (booked.has(no) ? 'retry_scheduled' : null) : 'unknown';
     if (reason) rejected.push({ policy_no: no, reason }); else ok.push(no);
   }
   if (!ok.length) return json({ error: 'nobody to call', rejected }, 400);
@@ -355,7 +371,7 @@ export async function currentBatch(_req: Request, env: Env): Promise<Response> {
       FROM calls c, json_each(c.policy_nos) j WHERE c.batch_id = ? AND c.kind = 'customer' AND c.dialled_number != c.mobile
       ORDER BY c.placed_at`).bind(b.id).all<{ policy_no: string; d: string }>()).results.map((r) => [r.policy_no, r.d]));
   const now = new Date();
-  const [settings, latest] = await Promise.all([getSettings(db), lastRun(db)]);
+  const [settings, latest] = await Promise.all([getSettings(db), coverage(db)]);
   const active = ['approved', 'calling'].includes(b.state);
   const budgetBlocked = active && await monthSpendInr(db, now, settings) >= settings.budgetInr;
   const policies = nos.flatMap((no) => {

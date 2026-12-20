@@ -1,4 +1,4 @@
-import { lastRun, portalReason, staleAtApproval } from './portal';
+import { coverage, portalReason, staleAtApproval } from './portal';
 import { getSettings, loadPolicyFacts, nowIso, policiesByNo, uid } from './db';
 import { istDate } from './time';
 import type { BatchRow, Disposition, Env } from './types';
@@ -89,7 +89,7 @@ export async function approvalPage(_req: Request, env: Env, params: Record<strin
 
   const nos: string[] = JSON.parse(b.policy_nos);
   const facts = await loadPolicyFacts(env.DB, await policiesByNo(env.DB, nos));
-  const latest = await lastRun(env.DB);
+  const latest = await coverage(env.DB);
   const today = istDate(new Date());
   const rows = nos.flatMap((no, i) => {
     const f = facts.find((x) => x.policy.policy_no === no);

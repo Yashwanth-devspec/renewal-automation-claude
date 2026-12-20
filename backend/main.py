@@ -1941,23 +1941,25 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
         log_append(ws, f"=== {label}: {req.from_date} → {req.to_date} ===")
 
     def worker():
-        # Invalidate the previous list even if Chrome fails before it writes a CSV.
+        # Invalidate only expiry dates being checked. Grace uses a separate tab.
         portal_run = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if req.mode == "grace":
+            portal_run = ""
         env["PORTAL_RUN_AT"] = portal_run
         try:
             conn = book_conn(ws)
             try:
                 with conn:
-                    customers.record_portal_check(conn, portal_run)
+                    dates = customers.start_portal_range(conn, portal_run, req.from_date, req.to_date) if portal_run else {}
             finally:
                 conn.close()
         except Exception as exc:
             finish(ws, "failed", f"Could not record portal run: {exc}")
             return
         cfg = settings(ws)
-        if cfg.get("VOICE_WORKER_URL") and cfg.get("VOICE_TOKEN"):
+        if portal_run and cfg.get("VOICE_WORKER_URL") and cfg.get("VOICE_TOKEN"):
             try:
-                voice.worker_call(cfg, "POST", "/api/sync", {"portal_run_at": portal_run, "policies": []})
+                voice.worker_call(cfg, "POST", "/api/sync", {"portal_run_at": portal_run, "portal_dates": dates, "policies": []})
             except voice.VoiceError as exc:
                 log_append(ws, f"⚠ Voice service could not receive the new scrape marker: {exc}", "warn")
         log_append(ws, "▶ Phase 1: Scraping Star Health portal…")

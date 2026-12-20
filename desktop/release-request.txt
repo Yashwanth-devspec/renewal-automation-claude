@@ -1,1 +1,1 @@
-2026-12-20 — Mac installer checks Python 3.10+ and migrates the existing incompatible virtual environment.
+2026-12-20 — Reuse portal checks by expiry date across reminders and calls.

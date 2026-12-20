@@ -176,7 +176,10 @@ def sync(s: dict, conn, today: date, force: bool = False) -> dict:
     key = str(s.get("VOICE_WORKER_URL") or "").rstrip("/")
     latest = conn.execute("SELECT run_at FROM portal_checks WHERE policy_no=''").fetchone()
     run_at = latest[0] if latest else ""
-    fingerprint = hashlib.sha256(json.dumps([settings_payload(s), policies, run_at], sort_keys=True, default=str)
+    # Replay recent range markers even after an offline or empty scrape.
+    dates = dict(conn.execute("SELECT expiry,run_at FROM portal_dates WHERE run_at >= ? OR run_at=? OR expiry='*'",
+                              ((today - timedelta(days=3)).isoformat(), run_at)))
+    fingerprint = hashlib.sha256(json.dumps([settings_payload(s), policies, run_at, dates], sort_keys=True, default=str)
                                  .encode()).hexdigest()
     last = _LAST_PUSH.get(key)
     if not force and last and last[0] == fingerprint and time.monotonic() - last[1] < SYNC_MAX_AGE:
@@ -187,7 +190,7 @@ def sync(s: dict, conn, today: date, force: bool = False) -> dict:
     total = {"upserted": 0, "renewed_now": 0}
     # Small groups: each request stays well inside the time limit and the free plan's per-request database limit
     for i in range(0, max(len(policies), 1), SYNC_GROUP):
-        r = worker_call(s, "POST", "/api/sync", {"synced_at": synced_at, "portal_run_at": run_at, "policies": policies[i:i + SYNC_GROUP]})
+        r = worker_call(s, "POST", "/api/sync", {"synced_at": synced_at, "portal_run_at": run_at, "portal_dates": dates, "policies": policies[i:i + SYNC_GROUP]})
         for k in total:
             total[k] += int(r.get(k) or 0)
     _LAST_PUSH[key] = (fingerprint, time.monotonic())

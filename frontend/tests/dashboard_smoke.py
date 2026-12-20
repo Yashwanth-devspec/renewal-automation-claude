@@ -196,7 +196,7 @@ with sync_playwright() as pw:
     expect(p.get_by_text("Everyone listed was seen unpaid on the portal on or after 19 Dec", exact=False)).to_be_visible()
     p.get_by_text("Left out (2)", exact=False).click()
     expect(p.get_by_text("Last seen on the portal 3 Dec (16 days ago)")).to_be_visible()
-    expect(p.get_by_text("Probably paid:", exact=False)).to_be_visible()
+    expect(p.get_by_text("Missing from the last check", exact=False)).to_be_visible()
     expect(p.get_by_text("Skipped: portal data old")).to_be_visible()
     expect(p.get_by_text("Stale: scrape again")).to_be_visible()
     expect(p.locator("#plan").get_by_text("WhatsApp reminder range:", exact=False)).to_be_visible()

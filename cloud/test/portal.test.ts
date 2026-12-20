@@ -68,3 +68,29 @@ describe('portal evidence', () => {
     expect(out).toMatchObject({ batch: { state:'stale' }, policies: [{ portal_skipped:true }] });
   });
 });
+
+it('keeps later expiries through a narrow empty scrape and a stale replay', async () => {
+  const early = hoursAgo(2), later = hoursAgo(1);
+  const today = istDate(new Date()), near = addDays(today,1), far = addDays(today,5);
+  const wide = { portal_run_at: early, portal_dates: { [near]:early, [far]:early },
+    policies: [{...term(1,early), to_date:near}, term(2,early)] };
+  const narrow = { portal_run_at: later, portal_dates: { [near]:later }, policies: [] };
+  for (const payload of [wide,narrow,wide]) {
+    expect((await call('/api/sync',{method:'POST',body:JSON.stringify(payload)})).status).toBe(200);
+  }
+  await db.prepare("UPDATE contacts SET call_consent='yes'").run();
+  const out = await (await call('/api/candidates')).json<{ candidates:{policy_no:string}[],excluded:unknown[] }>();
+  expect(out.candidates.map(p=>p.policy_no)).toEqual(['2']);
+  expect(out.excluded).toContainEqual(expect.objectContaining({policy_no:'1',reason:'portal_missing'}));
+  const b = await (await batch(['2'])).json<{id:string}>();
+  expect(b.id).toBeTruthy();
+  await call('/api/batches/'+b.id+'/skip-dad',{method:'POST'});
+  expect(await db.prepare('SELECT state FROM batches').first('state')).toBe('approved');
+});
+
+it('an older unpaid laptop cannot reopen a confirmed renewal', async () => {
+  const run = hoursAgo(1);
+  await push(run, [{...term(1,run),renewed:true}]);
+  await push(run, [term(1,run)]);
+  expect(await db.prepare('SELECT renewed FROM policies').first('renewed')).toBe(1);
+});

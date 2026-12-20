@@ -83,6 +83,12 @@ class Payload(unittest.TestCase):
         book.ingest_scrape(self.conn, path, run)
         return path
 
+    def test_out_of_range_card_does_not_authorize_calls(self):
+        book.start_portal_range(self.conn, "2026-12-10T04:00:00.000Z", "2026-12-20", "2026-12-21")
+        self.scrape()
+        [p] = voice.policies_payload(self.conn, TODAY)
+        self.assertFalse(p["checked_at"])
+
     def test_portal_date_survives_reports_and_hand_edits(self):
         self.scrape()
         report = os.path.join(self.dir, "report.csv")
@@ -339,3 +345,25 @@ class SettingsAndSync(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PortalRanges(unittest.TestCase):
+    def test_overlap_and_drive_replay(self):
+        import sync
+        with tempfile.TemporaryDirectory() as folder:
+            db, other, history = (os.path.join(folder, n) for n in ("a.db","b.db","history.csv"))
+            conn = book.connect(db)
+            early, late = "2026-12-20T04:00:00.000Z", "2026-12-20T08:00:00.000Z"
+            with conn:
+                book.start_portal_range(conn, early, "2026-12-20", "2026-12-31")
+                book.start_portal_range(conn, late, "2026-12-20", "2026-12-21")
+            conn.close()
+            sync.merge(other, history, sync.snapshot(db,history))
+            conn = book.connect(other)
+            with mock.patch.object(voice, "worker_call", return_value={}) as send:
+                voice.sync(SETTINGS,conn,date(2026,12,20),force=True)
+            dates = send.call_args.args[-1]["portal_dates"]
+            self.assertEqual(len(dates),12)
+            self.assertEqual(dates["2026-12-21"],late)
+            self.assertEqual(dates["2026-12-22"],early)
+            self.assertEqual(dates["2026-12-31"],early)
+            conn.close()

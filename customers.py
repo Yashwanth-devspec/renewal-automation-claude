@@ -25,6 +25,9 @@ import pandas as pd
 
 SCHEMA = """
 -- Separate from mutable customer data. Empty policy_no marks even an empty run.
+CREATE TABLE IF NOT EXISTS portal_dates (
+    expiry TEXT PRIMARY KEY, run_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS portal_checks (
     policy_no TEXT NOT NULL, to_date TEXT NOT NULL, run_at TEXT NOT NULL, seen_at TEXT NOT NULL,
     PRIMARY KEY (policy_no, to_date)
@@ -246,6 +249,23 @@ def ingest_members(conn, path: str) -> int:
     return count
 
 
+def record_portal_dates(conn, dates):
+    conn.executemany("""INSERT INTO portal_dates(expiry,run_at) VALUES (?,?)
+        ON CONFLICT(expiry) DO UPDATE SET run_at=MAX(run_at,excluded.run_at)""", dates.items())
+
+
+def start_portal_range(conn, run_at, first, last):
+    start, end = date.fromisoformat(first), date.fromisoformat(last)
+    dates = {(start + timedelta(days=i)).isoformat(): run_at for i in range((end-start).days+1)}
+    # Preserve the last unscoped run from a legacy client as a conservative floor.
+    old = conn.execute("SELECT run_at FROM portal_checks WHERE policy_no='' AND to_date=''").fetchone()
+    if old and not conn.execute("SELECT 1 FROM portal_dates WHERE run_at=?", (old[0],)).fetchone():
+        dates["*"] = old[0]
+    record_portal_dates(conn, dates)
+    record_portal_check(conn, run_at)
+    return dates
+
+
 def record_portal_check(conn, run_at: str, policy_no: str = "", to_date: str = "", seen_at: str = ""):
     """UTC ISO timestamps. Older laptop snapshots must never move a check backwards."""
     if not run_at or (policy_no and (not to_date or not seen_at or seen_at < run_at)):
@@ -259,6 +279,7 @@ def record_portal_check(conn, run_at: str, policy_no: str = "", to_date: str = "
 def ingest_scrape(conn, csv_path: str, portal_run: str = "") -> dict:
     """An imported or leftover CSV can update the book but cannot authorise calls."""
     if portal_run:
+        scoped = conn.execute("SELECT 1 FROM portal_dates WHERE run_at=? AND expiry!='*'", (portal_run,)).fetchone()
         with conn:
             record_portal_check(conn, portal_run)
     try:
@@ -283,7 +304,8 @@ def ingest_scrape(conn, csv_path: str, portal_run: str = "") -> dict:
                 "dob": clean(r.get("dob")),
                 "pdf_path": clean(r.get("pdf_path")),
             }
-            if portal_run and r.get("portal_run_at") == portal_run:
+            if portal_run and r.get("portal_run_at") == portal_run and (not scoped or conn.execute(
+                    "SELECT 1 FROM portal_dates WHERE expiry=? AND run_at=?", (values["to_date"], portal_run)).fetchone()):
                 record_portal_check(conn, portal_run, pno, values["to_date"], clean(r.get("portal_seen_at")))
             if _upsert(conn, pno, values, "scrape", ten_digits(r.get("mobile")), "portal"):
                 added += 1

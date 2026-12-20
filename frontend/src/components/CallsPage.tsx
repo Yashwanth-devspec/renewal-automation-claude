@@ -42,7 +42,7 @@ const OUTCOME: Record<string, string> = {
 }
 const REASON: Record<string, string> = {
   portal_old: 'Not checked on the portal recently',
-  portal_missing: 'Probably paid: not in the latest scrape (or the scrape stopped early)',
+  portal_missing: 'Missing from the last check for this expiry date. Payment is unconfirmed. Check the portal again.',
   renewed: 'Already renewed', do_not_call: 'Do not call', wrong_number: 'Wrong number', own_number: 'Our own number',
   invalid_mobile: 'No valid mobile', no_consent: 'Not agreed to calls yet', attempts: '3 tries used', dad_says_paid: 'Dad says paid',
   claims_paid: 'Said they paid', open_promise: 'Promised to pay', past_due: 'Due date passed', too_early: 'Not due yet',
@@ -476,7 +476,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
       {/* Plan calls */}
       <Section id="plan" icon={<PhoneCall size={18} color="#005e56" />} title={`Plan calls (${cands.length})`}
         sub={oldest ? `Everyone listed was seen unpaid on the portal on or after ${portalDay(oldest)} (IST). Untick anyone to leave out.`
-          : 'Only policies seen unpaid today or yesterday in the latest scrape qualify.'}>
+          : 'Only policies seen unpaid today or yesterday in the latest check for their expiry date qualify.'}>
         {range && <p className="sub">WhatsApp reminder range: {day(range[0])} – {day(range[1])}</p>}
         {cands.length ? (
           <div className="call-table"><table>

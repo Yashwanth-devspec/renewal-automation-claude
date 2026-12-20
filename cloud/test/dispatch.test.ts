@@ -354,3 +354,15 @@ describe('recheck portal evidence at dial time', () => {
     expect(await DB().prepare('SELECT portal_skipped FROM batches').first('portal_skipped')).toBe('["B"]');
   });
 });
+
+it.each([0,1])('respects only overlapping rechecks at dial time, attempts=%i', async attempts => {
+  for (const n of [1,2]) {
+    await contact(n);
+    await policy(String(n),n,{to_date:n===1?'2026-12-23':'2026-12-25',cycle_attempts:attempts,
+      next_try_at: attempts ? hoursBefore(MON_1030,1) : null});
+  }
+  await batch(['1','2'],{state:attempts?'calling':'approved'});
+  await DB().prepare('INSERT INTO portal_dates VALUES (?,?)').bind('2026-12-23',MON_1030.toISOString()).run();
+  expect((await tick()).placed).toBe(1);
+  expect(placed[0].to).toBe(fakeMobile(2));
+});
