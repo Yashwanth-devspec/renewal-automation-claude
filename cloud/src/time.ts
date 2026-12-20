@@ -128,3 +128,18 @@ export function parseCallbackAt(raw: string, callAt: Date): Date | null {
   const t = Date.parse(local ? `${local[1]}T${local[2]}+05:30` : v);
   return Number.isNaN(t) ? null : new Date(t);
 }
+
+/** Earliest possible cron check, before queue limits and final eligibility checks. */
+export function nextCallCheck(now: Date, noSunday: boolean, preferred: Slot, retry: string | null): Date {
+  const tick = 300000;
+  const earliest = Math.max((Math.floor(+now / tick) + 1) * tick,
+    retry ? Math.ceil(Date.parse(retry) / tick) * tick : 0);
+  const day = istDate(new Date(earliest));
+  const start = SLOT_START_MIN[retry ? 'morning' : preferred];
+  for (let i = 0; i < 3; i++) {
+    const opening = +parseYmd(day) + i * DAY_MS + (start - IST_MIN) * 60000;
+    const candidate = new Date(Math.max(earliest, opening));
+    if (inCallingWindow(candidate, noSunday)) return candidate;
+  }
+  throw new Error('Invalid calling window');
+}

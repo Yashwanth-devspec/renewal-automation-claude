@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, daysBetween, inCallingWindow, istDate, istMonth, resolveSpokenDate, slotOf, slotStart } from '../src/time';
+import { addDays, daysBetween, inCallingWindow, istDate, istMonth, nextCallCheck, resolveSpokenDate, slotOf, slotStart } from '../src/time';
 
 const at = (iso: string) => new Date(iso);
 
@@ -62,4 +62,13 @@ describe('resolveSpokenDate (call on Saturday 2026-12-19)', () => {
     ['20 December', '2026-12-20'],
   ])('%s → %s', (text, want) => expect(r(text)).toBe(want));
   it.each(['next week', 'after salary', 'end of month', ''])('%s → null', (text) => expect(r(text)).toBeNull());
+});
+
+it('estimates the next five-minute check in IST including Sunday, preferred slots and retries', () => {
+  const now = at('2026-12-20T12:39:00+05:30');
+  expect(nextCallCheck(now, false, 'morning', null)).toEqual(at('2026-12-20T12:40:00+05:30'));
+  expect(nextCallCheck(now, true, 'morning', null)).toEqual(at('2026-12-21T10:00:00+05:30'));
+  expect(nextCallCheck(now, false, 'evening', null)).toEqual(at('2026-12-20T16:00:00+05:30'));
+  expect(nextCallCheck(now, false, 'evening', '2026-12-20T13:01:00+05:30')).toEqual(at('2026-12-20T13:05:00+05:30'));
+  expect(nextCallCheck(at('2026-12-20T18:59:00+05:30'), false, 'lunch', null)).toEqual(at('2026-12-21T12:00:00+05:30'));
 });

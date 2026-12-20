@@ -18,7 +18,7 @@ type Candidate = {
 }
 type Excluded = { portal_seen_at?: string | null, portal_age_days?: number | null, policy_no: string, name: string, mobile: string, reason: string, to_date?: string, premium?: string }
 type BatchPolicy = { portal_skipped?: boolean, policy_no: string, name: string, premium: string, to_date: string, renewed: number,
-  cycle_attempts: number, next_try_at: string | null, dad_excluded: string | null, last_outcome: Outcome,
+  earliest_call_at?: string, call_hold?: string, cycle_attempts: number, next_try_at: string | null, dad_excluded: string | null, last_outcome: Outcome,
   test_outcome?: string | null }
 type Batch = { id: string, state: string, dad_approval: string, created_at: string, expires_at: string | null,
   approval_url: string | null, fyi_text: string | null }
@@ -64,7 +64,7 @@ const REASON_HELP: [string, string][] = [
   ['own_number', 'Your or Dad\'s own number — never called.'],
 ]
 const BATCH_STATE: Record<string, [string, string]> = {
-  awaiting_dad: ['Waiting for Dad', 'badge-amber'], approved: ['Approved — calls start in calling hours', 'badge-blue'],
+  awaiting_dad: ['Waiting for Dad', 'badge-amber'], approved: ['Approved — queued', 'badge-blue'],
   calling: ['Calling', 'badge-blue'], done: ['Done', 'badge-green'], cancelled: ['Cancelled', 'badge-grey'],
   expired: ['Link expired', 'badge-red'], stale: ['Stale: scrape again', 'badge-red'],
 }
@@ -525,6 +525,9 @@ export default function CallsPage({ onScrape }: { onScrape: () => void }) {
             {['approved', 'calling'].includes(b.state) && (
               <button className="outline-btn btn-sm btn-stop" style={{ marginBottom: 10 }} onClick={() => stopBatch(b, batch.policies.length)}>Stop all calls in this batch</button>
             )}
+            {batch.policies.some(p => p.earliest_call_at) && (
+              <p className="desc">Earliest call times are in IST. The queue is checked every 5 minutes. Calls may start later.</p>
+            )}
             <div className="call-table"><table>
               <thead><tr><th>Customer</th><th>Due</th><th>Tries</th><th>Result</th>{OPEN_BATCH.includes(b.state) && <th className="col-act" />}</tr></thead>
               <tbody>
@@ -532,12 +535,14 @@ export default function CallsPage({ onScrape }: { onScrape: () => void }) {
                   <tr key={p.policy_no}>
                     <td>{p.name}</td>
                     <td>{day(p.to_date)}</td>
-                    <td>{p.cycle_attempts}/3{p.next_try_at && <span className="desc"> · next {when(p.next_try_at)}</span>}</td>
+                    <td>{p.cycle_attempts}/3{!p.earliest_call_at && !p.call_hold && p.next_try_at && OPEN_BATCH.includes(b.state) && !p.renewed && p.dad_excluded === null && !p.portal_skipped && !p.test_outcome && <span className="desc"> · next {when(p.next_try_at)}</span>}</td>
                     <td>{p.renewed ? <span className="badge badge-green">Renewed</span>
                       : p.portal_skipped ? <span className="badge badge-amber">Skipped: portal data old</span>
                       : p.dad_excluded !== null ? <span className="badge badge-grey">Dad: skip{p.dad_excluded ? ` (${p.dad_excluded})` : ''}</span>
                       : p.test_outcome ? <span className="badge badge-amber">Test call: {testOutcome(p.test_outcome)}</span>
-                      : outcome(p.last_outcome) || <span className="desc">Not called yet</span>}</td>
+                      : outcome(p.last_outcome) || <span className="desc">Not called yet</span>}
+                      {p.earliest_call_at && <div style={{ color: '#096a49', marginTop: 4, fontWeight: 600 }}>Earliest call · {when(p.earliest_call_at)}</div>}
+                      {p.call_hold && <div className="desc">{p.call_hold}</div>}</td>
                     {OPEN_BATCH.includes(b.state) && (
                       <td className="col-act">{!p.renewed && p.dad_excluded === null && !p.test_outcome && (
                         <button className="outline-btn btn-sm" title="Take this customer out: they will not be called"

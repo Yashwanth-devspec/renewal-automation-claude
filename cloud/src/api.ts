@@ -3,9 +3,9 @@ import { DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPoli
   putSettings, titleCase, uid } from './db';
 import { body, json, webhookUrl } from './http';
 import { monthSpendInr } from './dispatch';
-import { callable, type Exclusion, FIRST_CALL_DAYS, isTestCall, MAX_TRIES, normMobile } from './rules';
+import { bestSlot, callable, type Exclusion, FIRST_CALL_DAYS, isTestCall, MAX_TRIES, normMobile } from './rules';
 import { placeCall } from './sarvam';
-import { addDays, istDate, slotOf } from './time';
+import { addDays, istDate, nextCallCheck, slotOf } from './time';
 import { type BatchRow, type Env, type Lang, LANGS, type PolicyRow, type Settings } from './types';
 
 /** Proof-of-concept call: always goes to the test number, whatever the test-mode setting. */
@@ -354,12 +354,29 @@ export async function currentBatch(_req: Request, env: Env): Promise<Response> {
         CASE WHEN c.result_at IS NULL THEN 'test_waiting' ELSE 'test_done' END) AS d
       FROM calls c, json_each(c.policy_nos) j WHERE c.batch_id = ? AND c.kind = 'customer' AND c.dialled_number != c.mobile
       ORDER BY c.placed_at`).bind(b.id).all<{ policy_no: string; d: string }>()).results.map((r) => [r.policy_no, r.d]));
+  const now = new Date();
+  const [settings, latest] = await Promise.all([getSettings(db), lastRun(db)]);
+  const active = ['approved', 'calling'].includes(b.state);
+  const budgetBlocked = active && await monthSpendInr(db, now, settings) >= settings.budgetInr;
   const policies = nos.flatMap((no) => {
     const f = facts.find((x) => x.policy.policy_no === no);
     if (!f) return [];
     const p = f.policy;
+    function timing() {
+      if (!active || !f || p.batch_id !== b?.id || p.renewed || skipped.has(no) || no in excluded || tested.has(no)) return {};
+      const first = settings.callTestMode || !p.cycle_attempts;
+      if (!first && (!p.next_try_at || p.cycle_attempts >= MAX_TRIES)) return {};
+      if (budgetBlocked) return { call_hold: 'Monthly budget reached' };
+      const check = nextCallCheck(now, settings.noSundayCalls, bestSlot(f.contact), first ? null : p.next_try_at);
+      const day = istDate(check);
+      if (portalReason(p, latest, day)) return { call_hold: 'Fresh scrape needed before calling' };
+      if (callable(p, f.contact, f.ctx, day, settings, { allowPastDue: first && p.to_date < istDate(new Date(b.created_at)) }))
+        return { call_hold: 'Eligibility check pending' };
+      return { earliest_call_at: check.toISOString() };
+    }
     return [{ policy_no: no, name: f.contact.display_name || p.name, premium: p.premium, to_date: p.to_date,
       renewed: p.renewed, cycle_attempts: p.cycle_attempts, next_try_at: p.next_try_at,
+      ...timing(),
       portal_skipped: skipped.has(no),
       dad_excluded: no in excluded ? excluded[no] : null, last_outcome: f.last, test_outcome: tested.get(no) ?? null }];
   });
