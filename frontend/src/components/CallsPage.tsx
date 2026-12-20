@@ -107,7 +107,7 @@ function seenText(row: Excluded) {
   return `Last seen on the portal ${portalDay(row.portal_seen_at)} (${age === 0 ? 'today' : age === 1 ? 'yesterday' : age + ' days ago'})`
 }
 
-export default function CallsPage({ onScrape }: { onScrape: () => void }) {
+export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettings: () => void, onScrape: () => void }) {
   const { status, refreshKey, connected } = useBackend()
   const refreshId = useRef(0)
   const candidateId = useRef(0)
@@ -263,20 +263,26 @@ export default function CallsPage({ onScrape }: { onScrape: () => void }) {
     say(!failed, failed ? `${failed} could not be saved — press Refresh, then try again.` : `Saved — ${mobiles.length} marked as agreed. They are now in Plan calls.`)
   }
 
+  const dadRoute = !status ? 'Checking WhatsApp destination' : status.safe_test_mode
+    ? 'Approval and FYI messages go to your WhatsApp test number.'
+    : 'Approval and FYI messages go to Dad’s WhatsApp.'
   const sendDad = async () => {
     const r = await voice<{ status: string }>('/send-dad-link', 'POST')
-    say(r.ok, r.ok ? 'Sending it to Dad from your WhatsApp — watch the log on the Dashboard.' : `${r.error} — use Copy link instead.`)
+    say(r.ok, r.ok ? dadRoute + ' Check the Dashboard log for delivery.' : `${r.error} — use Copy link instead.`)
   }
 
   const createBatch = async (skipDad: boolean) => {
     const policy_nos = cands.filter(c => ticked.has(c.policy_no)).map(c => c.policy_no)
     if (!policy_nos.length) { say(false, 'Tick at least one customer.'); return }
     const n = policy_nos.length
-    const who = `${n} customer${n === 1 ? '' : 's'}`
-    if (ov?.test_mode) {
+    const phones = new Set(cands.filter(c => ticked.has(c.policy_no)).map(c => c.mobile)).size
+    const who = `${n} ${n === 1 ? 'policy' : 'policies'} across ${phones} phone number${phones === 1 ? '' : 's'}`
+    if (active || !ov || !status) return
+    if (ov.test_mode) {
       if (!status?.test_number) { say(false, 'Test mode is on but no test number is set — add it in Settings → Test number first.'); return }
-      if (!window.confirm(`TEST MODE: the calls for these ${who} will ring YOUR test number (${status.test_number}), one at a time, in calling hours (10 am – 7 pm).\n\nNo customer is called and nothing about them changes — no tries used.\n\nTip: test with 1 or 2 customers.`)) return
-    } else if (skipDad && !window.confirm(`This calls ${who} for real, in calling hours, without asking Dad.\n\nContinue?`)) return
+      if (!window.confirm(`TEST MODE: the calls for these ${who} will ring YOUR test number (${status.test_number}), one at a time, in calling hours (10 am – 7 pm).\n\nNo customer is called. Test calls do not count toward retries.\n\n${dadRoute}`)) return
+    } else if (skipDad && !window.confirm(`Start live calls for ${who} during calling hours without Dad’s approval? ${dadRoute}\n\nContinue?`)) return
+    if (!ov.test_mode && !skipDad && !window.confirm(`Request approval for live calls covering ${who}? ${dadRoute}`)) return
     setBusy(true)
     const r = await voice<{ rejected: { policy_no: string, reason: string }[] }>('/batches', 'POST', { policy_nos, skip_dad: skipDad })
     if (!r.ok) {
@@ -336,7 +342,7 @@ export default function CallsPage({ onScrape }: { onScrape: () => void }) {
           ? 'Add the voice service address and token in Settings → Voice calling, then come back here.'
           : 'Check the internet connection and the voice service address and token in Settings → Voice calling, then try again.'}
           {' '}The rest of the app works as before.</p>
-        <button className="outline-btn btn-sm" onClick={openPage}><RefreshCw size={14} /> Try again</button>
+        <button className="outline-btn btn-sm" onClick={onVoiceSettings}>Voice settings</button> <button className="outline-btn btn-sm" onClick={openPage}><RefreshCw size={14} /> Try again</button>
       </div>
     )
   }
@@ -346,25 +352,83 @@ export default function CallsPage({ onScrape }: { onScrape: () => void }) {
   const b = batch.batch
   const bState = b ? BATCH_STATE[b.state] ?? [b.state, 'badge-grey'] : null
 
+  const currentBatch = (
+      <Section id="current-batch" icon={<ListChecks size={18} color="#096a49" />} title="Current batch"
+        right={bState && <span className={`badge ${bState[1]}`}>{bState[0]}</span>}>
+        {b ? (
+          <>
+            <div className="meta">
+              Created {when(b.created_at)}{b.state !== 'stale' && b.dad_approval === 'skipped_by_operator' && ' · approved by you'}
+              {b.state === 'awaiting_dad' && b.expires_at && ` · link valid until ${when(b.expires_at)}`}
+            </div>
+            {b.state === 'awaiting_dad' && b.approval_url && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                <button className="outline-btn btn-sm" onClick={() => navigator.clipboard?.writeText(b.approval_url ?? '').then(() => say(true, 'Link copied.')).catch(() => say(false, 'Clipboard blocked. Copy the link manually.')) ?? say(false, 'Clipboard unavailable.')}>
+                  <Copy size={14} /> Copy link</button>
+                <button className="outline-btn btn-sm" onClick={sendDad} disabled={busy || !connected || !!status?.running}><Send size={14} /> Send again on WhatsApp</button>
+                <button className="outline-btn btn-sm" disabled={!ov || !status || busy || syncing || syncFailed || !connected || readFailed || listFailed} onClick={async () => { if (!window.confirm(`Approve ${ov?.test_mode ? 'test' : 'LIVE customer'} calls without Dad’s review? ${dadRoute}`)) return; const r = await act('/batch/skip-dad', 'POST', { id: b.id }); if (r.ok) await sendDad() }}>
+                  Approve without Dad</button>
+                <button className="outline-btn btn-sm btn-stop" onClick={() => stopBatch(b, batch.policies.length)}>Cancel this list</button>
+              </div>
+            )}
+            {['approved', 'calling'].includes(b.state) && (
+              <button className="outline-btn btn-sm btn-stop" style={{ marginBottom: 10 }} onClick={() => stopBatch(b, batch.policies.length)}>Stop all calls in this batch</button>
+            )}
+            {batch.policies.some(p => p.earliest_call_at) && (
+              <p className="desc">Earliest call times are in IST. The queue is checked every 5 minutes. Calls may start later.</p>
+            )}
+            <div className="call-table"><table>
+              <thead><tr><th>Customer</th><th>Due</th><th>Tries</th><th>Result</th>{OPEN_BATCH.includes(b.state) && <th className="col-act" />}</tr></thead>
+              <tbody>
+                {batch.policies.map(p => (
+                  <tr key={p.policy_no}>
+                    <td>{p.name}</td>
+                    <td>{day(p.to_date)}</td>
+                    <td>{p.cycle_attempts}/3{!p.earliest_call_at && !p.call_hold && p.next_try_at && OPEN_BATCH.includes(b.state) && !p.renewed && p.dad_excluded === null && !p.portal_skipped && !p.test_outcome && <span className="desc"> · next {when(p.next_try_at)}</span>}</td>
+                    <td>{p.renewed ? <span className="badge badge-green">Renewed</span>
+                      : p.portal_skipped ? <span className="badge badge-amber">Skipped: portal data old</span>
+                      : p.dad_excluded !== null ? <span className="badge badge-grey">Dad: skip{p.dad_excluded ? ` (${p.dad_excluded})` : ''}</span>
+                      : p.test_outcome ? <span className="badge badge-amber">Test call: {testOutcome(p.test_outcome)}</span>
+                      : outcome(p.last_outcome) || <span className="desc">Not called yet</span>}
+                      {p.earliest_call_at && <div style={{ color: '#096a49', marginTop: 4, fontWeight: 600 }}>Earliest call · {when(p.earliest_call_at)}</div>}
+                      {p.call_hold && <div className="desc">{p.call_hold}</div>}</td>
+                    {OPEN_BATCH.includes(b.state) && (
+                      <td className="col-act">{!p.renewed && p.dad_excluded === null && !p.test_outcome && (
+                        <button className="outline-btn btn-sm" title="Take this customer out: they will not be called"
+                          onClick={() => removeOne(b, p, batch.policies.length === 1)}>Remove</button>)}</td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table></div>
+          </>
+        ) : <Empty text="No batch yet." />}
+      </Section>
+  )
   return (
     <motion.div className="stack calls-page" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ gap: '1.25rem' }}>
       {/* 1. Status strip */}
       {ov?.test_mode && (status?.test_number ? (
-        <div className="banner banner-warn"><FlaskConical size={16} /> Call test mode is on — every call, customers and Dad, rings only your test number ({status.test_number}), one at a time. Customers' records are not changed. Switching test mode off stops any list planned during the test.</div>
+        <div className="banner banner-warn"><FlaskConical size={16} /> Test calls ring only {status.test_number}. Turning off call test mode stops test batches.</div>
       ) : (
         <div className="banner banner-err"><FlaskConical size={16} /> Call test mode is on but no test number is set — no call can be placed. Add it in Settings → Test number.</div>
       ))}
+      <details className="call-help"><summary>How calling works</summary>
       <ol className="glass-card calls-steps" aria-label="How calling works">
         <li><b>1. Mark who may be called</b><span>“Agreed to calls” in Left out — once per customer</span></li>
         <li><b>2. Send the list to Dad</b><span>He gets a WhatsApp link from your number</span></li>
         <li><b>3. Dad approves</b><span>Unticks anyone, taps Approve (link lasts 24 h)</span></li>
-        <li><b>4. Calls go out</b><span>10 am – 7 pm; results land below, summary call to Dad at 6:30 pm</span></li>
-      </ol>
+        <li><b>4. Calls go out</b><span>10 am – 7 pm IST. Evening summary at 6:30 pm.</span></li>
+      </ol></details>
+      <div className="route-summary">
+        <b className={ov?.test_mode ? 'mode-test' : 'mode-live'}>{!ov ? 'Calls · checking' : ov.test_mode ? 'Calls · test number' : 'Calls · live customers'}</b>
+        <span>{dadRoute}</span>
+      </div>
       {(listFailed || readFailed || syncFailed || !connected) && <div className="banner banner-warn" role="alert">
         Call data may be out of date. Refresh successfully before approving a batch.
       </div>}
       <div className="kpis">
-        {([['plan', 'To call', cands.length, PhoneCall, '#005e56'], ['payments', 'Payments due', payments.length, Wallet, '#925006'],
+        {([['plan', 'Eligible policies', cands.length, PhoneCall, '#005e56'], ['payments', 'Payments due', payments.length, Wallet, '#925006'],
           ['callback', 'Call back for Dad', ov?.call_back.length ?? 0, PhoneIncoming, '#ad3340'],
           ['todos', 'To-dos', ov?.todos.length ?? 0, ListChecks, '#096a49']] as const).map(([id, label, n, Icon, color]) => (
           <button key={id} className="glass-card kpi" onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' })}>
@@ -391,7 +455,14 @@ export default function CallsPage({ onScrape }: { onScrape: () => void }) {
         </div>
       )}
 
-      {/* 2. Plan calls */}
+      <nav className="task-links" aria-label="Call workflow">
+        {Object.entries({'current-batch':'Current batch', plan:'Plan calls', retries:'Retries', history:'Recent calls'}).map(([id, label]) =>
+          <button key={id} onClick={() => document.getElementById(id)?.scrollIntoView()}>{label}</button>)}
+        <button onClick={onVoiceSettings}>Voice settings</button>
+      </nav>
+      {active && currentBatch}
+
+      {/* Plan calls */}
       <Section id="plan" icon={<PhoneCall size={18} color="#005e56" />} title={`Plan calls (${cands.length})`}
         sub={oldest ? `Everyone listed was seen unpaid on the portal on or after ${portalDay(oldest)} (IST). Untick anyone to leave out.`
           : 'Only policies seen unpaid today or yesterday in the latest scrape qualify.'}>
@@ -401,7 +472,7 @@ export default function CallsPage({ onScrape }: { onScrape: () => void }) {
             <thead><tr>
               <th style={{ width: 36 }}><input type="checkbox" aria-label="Select all call candidates" checked={ticked.size === cands.length}
                 onChange={e => setTicked(e.target.checked ? new Set(cands.map(c => c.policy_no)) : new Set())} /></th>
-              <th>Customer</th><th>Premium</th><th>Due</th><th>WhatsApp reminder</th><th>Language</th><th>Agreed to calls</th><th>Last outcome</th>
+              <th>Customer</th><th>Due</th><th>Premium</th><th>WhatsApp reminder</th><th>Language</th><th>Agreed to calls</th><th>Last outcome</th>
             </tr></thead>
             <tbody>
               {cands.map(c => {
@@ -412,8 +483,8 @@ export default function CallsPage({ onScrape }: { onScrape: () => void }) {
                       const next = new Set(prev); if (e.target.checked) next.add(c.policy_no); else next.delete(c.policy_no); return next
                     })} /></td>
                     <td><b>{c.display_name || c.name}</b><div className="row-sub">{c.policy_no}</div></td>
-                    <td>{rupees(c.premium)}</td>
                     <td className="nowrap">{day(c.to_date)} <span className="desc">({left === 0 ? 'today' : `${left} day${left === 1 ? '' : 's'}`})</span></td>
+                    <td>{rupees(c.premium)}</td>
                     <td><span className={`badge ${c.whatsapp_reminder === 'Sent' ? 'badge-green' : c.whatsapp_reminder === 'Failed' ? 'badge-red' : 'badge-grey'}`}>
                       {c.whatsapp_reminder ?? 'Unknown'}
                     </span></td>
@@ -493,68 +564,19 @@ export default function CallsPage({ onScrape }: { onScrape: () => void }) {
             </div>
           )
         })()}
+        {active && <p className="sub">A batch is open. Finish or stop it before creating another.</p>}
         <div className="actions">
-          <button className="premium-btn" disabled={!oldest || syncing || busy || savingContact || syncFailed || readFailed || listFailed || !connected || !ticked.size} onClick={() => createBatch(false)}>
-            <Send size={16} /> Send to Dad ({ticked.size})
+          <span className="desc">{ticked.size} of {cands.length} policies selected</span>
+          <button className="premium-btn" disabled={active || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || readFailed || listFailed || !connected || !ticked.size} onClick={() => createBatch(false)}>
+            <Send size={16} /> {status?.safe_test_mode ? 'Test approval link' : 'Send to Dad'} ({ticked.size})
           </button>
-          <button className="outline-btn" disabled={!oldest || syncing || busy || savingContact || syncFailed || readFailed || listFailed || !connected || !ticked.size} onClick={() => createBatch(true)}>
-            Approve &amp; call now — skip Dad
+          <button className="outline-btn" disabled={active || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || readFailed || listFailed || !connected || !ticked.size} onClick={() => createBatch(true)}>
+            Approve without Dad
           </button>
         </div>
       </Section>
 
-      {/* 3. Current batch */}
-      <Section icon={<ListChecks size={18} color="#096a49" />} title="Current batch"
-        right={bState && <span className={`badge ${bState[1]}`}>{bState[0]}</span>}>
-        {b ? (
-          <>
-            <div className="meta">
-              Created {when(b.created_at)}{b.state !== 'stale' && b.dad_approval === 'skipped_by_operator' && ' · approved by you'}
-              {b.state === 'awaiting_dad' && b.expires_at && ` · link valid until ${when(b.expires_at)}`}
-            </div>
-            {b.state === 'awaiting_dad' && b.approval_url && (
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-                <button className="outline-btn btn-sm" onClick={() => navigator.clipboard?.writeText(b.approval_url ?? '').then(() => say(true, 'Link copied.')).catch(() => say(false, 'Clipboard blocked. Copy the link manually.')) ?? say(false, 'Clipboard unavailable.')}>
-                  <Copy size={14} /> Copy link</button>
-                <button className="outline-btn btn-sm" onClick={sendDad}><Send size={14} /> Send again on WhatsApp</button>
-                <button className="outline-btn btn-sm" disabled={syncing || syncFailed || !connected || readFailed || listFailed} onClick={async () => { if (!window.confirm('Approve this batch without Dad’s review?')) return; const r = await act('/batch/skip-dad', 'POST', { id: b.id }); if (r.ok) await sendDad() }}>
-                  Approve without Dad</button>
-                <button className="outline-btn btn-sm btn-stop" onClick={() => stopBatch(b, batch.policies.length)}>Cancel this list</button>
-              </div>
-            )}
-            {['approved', 'calling'].includes(b.state) && (
-              <button className="outline-btn btn-sm btn-stop" style={{ marginBottom: 10 }} onClick={() => stopBatch(b, batch.policies.length)}>Stop all calls in this batch</button>
-            )}
-            {batch.policies.some(p => p.earliest_call_at) && (
-              <p className="desc">Earliest call times are in IST. The queue is checked every 5 minutes. Calls may start later.</p>
-            )}
-            <div className="call-table"><table>
-              <thead><tr><th>Customer</th><th>Due</th><th>Tries</th><th>Result</th>{OPEN_BATCH.includes(b.state) && <th className="col-act" />}</tr></thead>
-              <tbody>
-                {batch.policies.map(p => (
-                  <tr key={p.policy_no}>
-                    <td>{p.name}</td>
-                    <td>{day(p.to_date)}</td>
-                    <td>{p.cycle_attempts}/3{!p.earliest_call_at && !p.call_hold && p.next_try_at && OPEN_BATCH.includes(b.state) && !p.renewed && p.dad_excluded === null && !p.portal_skipped && !p.test_outcome && <span className="desc"> · next {when(p.next_try_at)}</span>}</td>
-                    <td>{p.renewed ? <span className="badge badge-green">Renewed</span>
-                      : p.portal_skipped ? <span className="badge badge-amber">Skipped: portal data old</span>
-                      : p.dad_excluded !== null ? <span className="badge badge-grey">Dad: skip{p.dad_excluded ? ` (${p.dad_excluded})` : ''}</span>
-                      : p.test_outcome ? <span className="badge badge-amber">Test call: {testOutcome(p.test_outcome)}</span>
-                      : outcome(p.last_outcome) || <span className="desc">Not called yet</span>}
-                      {p.earliest_call_at && <div style={{ color: '#096a49', marginTop: 4, fontWeight: 600 }}>Earliest call · {when(p.earliest_call_at)}</div>}
-                      {p.call_hold && <div className="desc">{p.call_hold}</div>}</td>
-                    {OPEN_BATCH.includes(b.state) && (
-                      <td className="col-act">{!p.renewed && p.dad_excluded === null && !p.test_outcome && (
-                        <button className="outline-btn btn-sm" title="Take this customer out: they will not be called"
-                          onClick={() => removeOne(b, p, batch.policies.length === 1)}>Remove</button>)}</td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
-          </>
-        ) : <Empty text="No batch yet." />}
-      </Section>
+      {!active && currentBatch}
 
       {/* 4. Payments due */}
       <Section id="payments" icon={<Wallet size={18} color="#925006" />} title={`Payments due (${payments.length})`}
@@ -613,7 +635,7 @@ export default function CallsPage({ onScrape }: { onScrape: () => void }) {
         ) : <Empty text="Nothing to do." />}
       </Section>
 
-      <Section icon={<Clock size={18} color="#005e56" />} title={`Upcoming tries (${upcoming.length})`}
+      <Section id="retries" icon={<Clock size={18} color="#005e56" />} title={`Upcoming tries (${upcoming.length})`}
         sub="Automatic retries for customers who didn't pick up. Cancel to stop calling someone this cycle.">
         {upcoming.length ? (
           <div className="call-table"><table>
@@ -634,7 +656,7 @@ export default function CallsPage({ onScrape }: { onScrape: () => void }) {
       </Section>
 
       {/* 7. Recent calls */}
-      <Section icon={<History size={18} color="#54697b" />} title="Recent calls">
+      <Section id="history" icon={<History size={18} color="#54697b" />} title="Recent calls">
         {ov?.recent_calls.length ? (
           <div className="call-table"><table>
             <thead><tr><th /><th>Who</th><th>When</th><th>Language</th><th>Outcome</th><th>Summary</th></tr></thead>

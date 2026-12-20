@@ -523,7 +523,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
             <XCircle size={20} color="#ad3340" />
             <div className="grow">
               <div className="title">Not connected to the backend</div>
-              <div className="detail">Start the Python server (port 8000) — this page reconnects by itself.</div>
+              <div className="detail">Restart StarRenewals on this computer. This page will reconnect automatically.</div>
             </div>
           </div>
         )}
@@ -540,6 +540,12 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
           <button className="outline-btn btn-sm" onClick={refresh}>Retry</button>
         </div>}
         {renderNow()}
+        <nav className="task-links" aria-label="Renewal workflow">
+          <button onClick={() => document.getElementById('prepare')?.scrollIntoView()}>Fetch from portal</button>
+          <button onClick={() => document.getElementById('current-list')?.scrollIntoView()}>Current list &amp; PDFs</button>
+          <button onClick={() => showActivity('results')}>WhatsApp results</button>
+          <button onClick={() => showActivity('log')}>Run log</button>
+        </nav>
 
         <section className="metrics" aria-label="Customer book">
           {([
@@ -557,7 +563,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
         </section>
 
         <div className="work-grid">
-          <section className="glass-card prepare">
+          <section id="prepare" className="glass-card prepare">
             <h2>Prepare renewals</h2>
             <div className="run-choices" role="group" aria-label="Renewal task">
               {([
@@ -602,7 +608,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
               <ArrowRight size={18} />
             </button>
             {runMode !== 'grace' && fromDate > toDate && <div role="alert" className="run-hint">Choose an end date on or after the start date.</div>}
-            {runMode !== 'grace' && <div className="run-hint"><ShieldCheck size={15} /> Review the list before sending on WhatsApp.</div>}
+            {runMode !== 'grace' && <div className="run-hint"><ShieldCheck size={15} /> Fetching does not send messages. Review the list before sending on WhatsApp.</div>}
           </section>
           <MonthlyChart months={months} onOpen={onOpenMonth} renewed={book.renewed_30_days} />
         </div>
@@ -619,10 +625,10 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
             Date.now() - Date.parse(status.sync.last) <= 1800000 &&
             <button className="outline-btn btn-sm" onClick={syncNow} disabled={busy}>{syncing ? 'Syncing…' : 'Sync now'}</button>}
         </div>
-        <BirthdaysCard />
+
 
         {/* Numbers for the list currently in renewals.csv */}
-        <section className="glass-card current-list">
+        <section id="current-list" className="glass-card current-list">
           <div className="section-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
               <span className="section-title">Current list</span>
@@ -734,6 +740,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
             <SendLog />
           )}
         </section>
+        <BirthdaysCard />
       </motion.div>
     </>
   )

@@ -193,3 +193,27 @@ button:disabled { cursor: not-allowed; }
   .calls-page .kpi { padding: 12px; }
   .calls-page .actions button { width: 100%; }
 }
+
+/* Task navigation and delivery destinations */
+.sidebar h3 { padding-top: 18px; }
+.sidebar nav button { padding-block: 11px; }
+.task-links, .route-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.task-links button {
+  border: 1px solid #cfdee4; border-radius: 9px; background: #fff; padding: 10px 14px;
+  color: #18554f; font-size: .85rem; font-weight: 600;
+}
+.task-links button:hover, .task-links button:focus-visible { background: #e6f6f1; border-color: #64b5a3; }
+.stack > [id], #prepare { scroll-margin-top: 96px; }
+.route-summary { font-size: .88rem; color: #455e6c; gap: 12px; }
+.mode-live, .mode-test { font-size: .84rem; line-height: 1.45; }
+.mode-live { color: #9a3825; }
+.mode-test { color: #775308; }
+.call-help summary { cursor: pointer; font-size: .85rem; font-weight: 600; color: #006459; }
+.call-help[open] summary { margin-bottom: 10px; }
+.calls-page .actions { align-items: center; flex-wrap: wrap; }
+.review-overlay .review-search { width: min(100%, 245px); min-width: 0; }
+.review-overlay td { font-variant-numeric: tabular-nums; }
+@media (max-width: 680px) {
+  .task-links button { flex: 1 1 115px; padding: 10px 6px; }
+  .review-overlay .review-search { width: 100%; }
+}

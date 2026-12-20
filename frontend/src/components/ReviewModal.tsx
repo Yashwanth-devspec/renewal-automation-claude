@@ -76,8 +76,11 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
   const selectAll = () => setExcluded(new Set())
   const deselectAll = () => setExcluded(new Set(customers.map(c => c.policy_no)))
 
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const visible = customers.filter(c => [c.name, c.policy_no, c.mobile].some(v => String(v ?? '').toLowerCase().includes(needle)))
   const selectedCount = customers.filter(c => !excluded.has(c.policy_no)).length
-  const blocked = confirming || !revision || !connected || status?.running || status?.checking || !selectedCount
+  const blocked = !status || !!needle || confirming || !revision || !connected || status?.running || status?.checking || !selectedCount
 
   const handleConfirm = async () => {
     if (blocked) return
@@ -158,7 +161,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
         </div>
 
         {/* Toolbar */}
-        <div style={{
+        <div style={{ flexWrap: 'wrap', gap: 8,
           padding: '0.75rem 2rem', borderBottom: '1px solid #dfe6ec',
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           background: '#f4f7fa',
@@ -175,6 +178,9 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
               </div>
             )}
           </div>
+          <input className="input-field review-search" type="search" aria-label="Find WhatsApp recipient"
+            placeholder="Name, policy or mobile" disabled={confirming} value={query} onChange={e => setQuery(e.target.value)} />
+          {needle ? <button className="outline-btn btn-sm" onClick={() => setQuery('')}>Show all ({customers.length})</button> :
           <div style={{ display: 'flex', gap: '0.75rem' }}>
             <button className="outline-btn" style={{ fontSize: '0.82rem', padding: '0.35rem 0.9rem' }} disabled={confirming} onClick={selectAll}>
               <CheckSquare size={14} /> Select All
@@ -182,7 +188,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
             <button className="outline-btn" style={{ fontSize: '0.82rem', padding: '0.35rem 0.9rem' }} disabled={confirming} onClick={deselectAll}>
               <Square size={14} /> Deselect All
             </button>
-          </div>
+          </div>}
         </div>
 
         {/* Table */}
@@ -191,22 +197,21 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
             <div style={{ padding: '3rem', textAlign: 'center', color: '#54697b' }}>Loading customers…</div>
           ) : customers.length === 0 ? (
             <div style={{ padding: '3rem', textAlign: 'center', color: '#54697b' }}>No customers found.</div>
-          ) : (
+          ) : !visible.length ? <p style={{padding: 20}}>No matching recipients.</p> : (
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr style={{ background: '#f4f7fa', position: 'sticky', top: 0, zIndex: 1 }}>
                   <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec', width: '48px' }}>☑</th>
-                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Name</th>
-                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Policy No</th>
+                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Customer / policy</th>
                   <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Mobile</th>
                   <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Expiry</th>
                   <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Premium</th>
-                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Product</th>
                   <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Note</th>
+                  <th style={{ padding: '0.8rem 1rem', textAlign: 'left', color: '#54697b', fontWeight: 600, fontSize: '0.82rem', borderBottom: '1px solid #dfe6ec' }}>Product</th>
                 </tr>
               </thead>
               <tbody>
-                {customers.map((c, i) => {
+                {visible.map((c, i) => {
                   const isExcluded = excluded.has(c.policy_no)
                   return (
                     <tr
@@ -215,7 +220,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
                       style={{
                         cursor: 'pointer',
                         background: isExcluded ? '#fff2f2' : (i % 2 === 0 ? '#ffffff' : '#f7f9fc'),
-                        opacity: isExcluded ? 0.55 : 1,
+                        opacity: isExcluded ? 0.85 : 1,
                         transition: 'background 0.15s, opacity 0.15s',
                       }}
                     >
@@ -223,12 +228,10 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
                         <input type="checkbox" aria-label={`Include ${c.name}`} checked={!isExcluded}
                           disabled={confirming} onClick={e => e.stopPropagation()} onChange={() => toggleRow(c.policy_no)} />
                       </td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#152d3b', fontWeight: 500 }}>{c.name}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b', fontFamily: 'monospace', fontSize: '0.85rem' }}>{c.policy_no}</td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#152d3b', fontWeight: 500 }}>{c.name}<div className="row-sub">{c.policy_no}</div></td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b' }}>{c.mobile}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b' }}>{c.expiry_date}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#995505', fontWeight: 600 }}>{c.premium}</td>
-                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b', fontSize: '0.85rem' }}>{c.product_type}</td>
                       <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', fontSize: '0.82rem' }}>
                         {c.note ? (
                           <span style={{
@@ -239,6 +242,7 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
                           </span>
                         ) : ''}
                       </td>
+                      <td style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #f7f9fc', color: '#54697b', fontSize: '0.85rem' }}>{c.product_type}</td>
                     </tr>
                   )
                 })}
@@ -254,6 +258,10 @@ export default function ReviewModal({ fromDate, toDate, onClose, onSendStarted }
           background: '#f4f7fa',
         }}>
           <div>
+            {status && <strong className={status.safe_test_mode ? 'mode-test' : 'mode-live'}>
+              {status.safe_test_mode ? 'Test · WhatsApp to your test number only' : 'Live · WhatsApp to selected customers'}
+            </strong>}
+            {needle && <div role="status">Show all recipients before sending.</div>}
             {!connected && <div role="alert">Reconnect before sending.</div>}
             {error && (
               <div style={{ color: '#da373c', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '6px' }}>

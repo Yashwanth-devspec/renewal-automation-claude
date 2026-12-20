@@ -24,11 +24,11 @@ interface Session {
 
 const WORKSPACE_TABS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'customers', label: 'Customers', icon: BookUser },
-  { id: 'monthly', label: 'Monthly Register', icon: Calendar },
+  { id: 'notices', label: 'Renewals CSV', icon: FileText },
   { id: 'calls', label: 'Calls', icon: PhoneCall },
   { id: 'schedules', label: 'Renewed Schedules', icon: FileCheck2 },
-  { id: 'notices', label: 'Renewals CSV', icon: FileText },
+  { id: 'customers', label: 'Customers', icon: BookUser },
+  { id: 'monthly', label: 'Monthly Register', icon: Calendar },
   { id: 'settings', label: 'Settings', icon: Settings },
   { id: 'guide', label: 'Guide', icon: BookOpen },
 ]
@@ -44,7 +44,7 @@ function RunBadge() {
   const s = !connected
     ? { text: 'Backend offline', cls: 'badge-red', pulse: false }
     : status?.running
-      ? { text: status.phase === 'send' ? 'Sending on WhatsApp…' : 'Scraping portal…', cls: 'badge-blue', pulse: true }
+      ? { text: status.phase === 'send' ? 'Sending on WhatsApp…' : status.phase === 'scrape' ? 'Scraping portal…' : 'Task in progress…', cls: 'badge-blue', pulse: true }
       : { text: 'Online', cls: 'badge-green', pulse: false }
   return <span className={`badge run-badge ${s.cls}`}><span className={`dot ${s.pulse ? 'pulse' : ''}`} /> {s.text}</span>
 }
@@ -56,7 +56,7 @@ function TestModeBadge() {
   const detail = status.test_number ? `messages go only to ${status.test_number}` : 'nothing is sent until you add a test number'
   return (
     <span className="badge badge-amber test-badge" title={`Test mode — ${detail}`}>
-      <span className="dot" /> <b>TEST MODE</b><span className="test-detail"> — {detail}</span>
+      <span className="dot" /> <b>WhatsApp test</b><span className="test-detail"> — {detail}</span>
     </span>
   )
 }
@@ -90,6 +90,7 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
   const tab = tabs.some(t => t.id === activeTab) ? activeTab : tabs[0].id
   const viewing = isAdmin ? session.advisors?.find(a => a.id === advisor) : undefined
 
+  const [voiceJump, setVoiceJump] = useState(false)
   const drawer = useRef<HTMLDialogElement>(null)
   const main = useRef<HTMLDivElement>(null)
   useEffect(() => { main.current?.scrollTo(0, 0) }, [tab, advisor])
@@ -117,12 +118,13 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
         </div>
       )}
       <nav aria-label="Main">
-        <h3>Workspace</h3>
+        <h3>Daily work</h3>
         {tabs.map(({ id, label, icon: Icon }) => (
           <div key={id}>
+            {id === 'customers' && <h3>Records</h3>}
             {id === 'settings' && <h3>Tools</h3>}
             <button aria-current={tab === id ? 'page' : undefined}
-              onClick={() => { setActiveTab(id); drawer.current?.close() }}>
+              onClick={() => { setVoiceJump(false); setActiveTab(id); drawer.current?.close() }}>
               <Icon size={18} /> {label}
             </button>
           </div>
@@ -157,10 +159,10 @@ function Shell({ session, advisor, onSelectAdvisor, onAdvisorsChanged, onLogout 
             onOpenMonth={m => { setMonthNav(prev => ({ month: m, seq: prev.seq + 1 })); setActiveTab('monthly') }} />}
           {tab === 'customers' && <CustomersPage filter={customersFilter} onFilter={setCustomersFilter} />}
           {tab === 'monthly' && <MonthlyRegister requestedMonth={monthNav.month} navSeq={monthNav.seq} />}
-          {tab === 'calls' && <CallsPage onScrape={() => setActiveTab('dashboard')} />}
+          {tab === 'calls' && <CallsPage onVoiceSettings={() => { setVoiceJump(true); setActiveTab('settings') }} onScrape={() => setActiveTab('dashboard')} />}
           {tab === 'schedules' && <RenewedSchedules />}
           {tab === 'notices' && <DataTable />}
-          {tab === 'settings' && <SettingsPage />}
+          {tab === 'settings' && <SettingsPage voiceJump={voiceJump} />}
           {tab === 'guide' && <GuidePage onOpenSettings={() => setActiveTab('settings')} onOpenDashboard={() => setActiveTab('dashboard')} />}
           {tab === 'admin' && (
             <AdminPage onOpen={id => { onSelectAdvisor(id); setActiveTab('dashboard') }} onChanged={onAdvisorsChanged} />

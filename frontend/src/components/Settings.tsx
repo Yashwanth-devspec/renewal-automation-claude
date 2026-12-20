@@ -81,7 +81,12 @@ function WhatsAppText({ text }: { text: string }) {
   )
 }
 
-export default function Settings() {
+export default function Settings({ voiceJump = false }: { voiceJump?: boolean }) {
+  useEffect(() => {
+    if (!voiceJump) return
+    const frame = requestAnimationFrame(() => document.getElementById('voice-settings')?.scrollIntoView())
+    return () => cancelAnimationFrame(frame)
+  }, [voiceJump])
   const [config, setConfig] = useState<Config>(EMPTY)
   const [saved, setSaved] = useState<Config>(EMPTY)
   const [loaded, setLoaded] = useState(false)
@@ -118,7 +123,7 @@ export default function Settings() {
       .catch(() => setStatus({ type: 'error', msg: 'Could not load settings — check the connection.' }))
   }, [])
 
-  const set = <K extends keyof Config>(k: K, v: Config[K]) => setConfig(prev => ({ ...prev, [k]: v }))
+  const set = <K extends keyof Config>(k: K, v: Config[K]) => { setStatus({ type: '', msg: '' }); setConfig(prev => ({ ...prev, [k]: v })) }
   const [sampleBusy, setSampleBusy] = useState(false)
   const [sampleMsg, setSampleMsg] = useState('')
   const sendSample = async () => {
@@ -145,6 +150,9 @@ export default function Settings() {
   const [saving, setSaving] = useState(false)
   const handleSave = async () => {
     if (!loaded || saving) return
+    const live = [saved.SAFE_TEST_MODE && !config.SAFE_TEST_MODE && 'WhatsApp messages',
+      saved.CALL_TEST_MODE && !config.CALL_TEST_MODE && 'voice calls'].filter(Boolean)
+    if (live.length && !window.confirm('Switch to real recipients for ' + live.join(' and ') + '?')) return
     setSaving(true)
     setStatus({ type: '', msg: 'Saving…' })
     try {
@@ -198,8 +206,13 @@ export default function Settings() {
     <motion.div className="stack" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}
       style={{ gap: '1.25rem' }}>
 
-      <section className="glass-card settings-section">
-        <h3><FlaskConical size={18} color="#925006" /> Test mode</h3>
+      <nav className="task-links" aria-label="Settings sections">
+        {Object.entries({'wa-test':'WhatsApp test', profile:'Your details', messages:'Templates', 'voice-settings':'Voice calling',
+          birthday:'Birthdays', maintenance:'Sync & updates'}).map(([id, label]) =>
+          <button key={id} onClick={() => document.getElementById(id)?.scrollIntoView()}>{label}</button>)}
+      </nav>
+      <section id="wa-test" className="glass-card settings-section">
+        <h3><FlaskConical size={18} color="#925006" /> WhatsApp test mode</h3>
         <p className="sub">While test mode is on, <b>every</b> WhatsApp message goes to your test number instead of the customer — use it to try things safely. Turn it off to message real customers.</p>
         <div className="form-grid" style={{ alignItems: 'start' }}>
           <div>
@@ -219,7 +232,7 @@ export default function Settings() {
         </div>
       </section>
 
-      <section className="glass-card settings-section">
+      <section id="profile" className="glass-card settings-section">
         <h3><UserRound size={18} color="#005e56" /> Your details</h3>
         <p className="sub">Shown as your signature at the end of every message.</p>
         <div className="form-grid">
@@ -240,7 +253,7 @@ export default function Settings() {
         </div>
       </section>
 
-      <section className="glass-card settings-section">
+      <section id="messages" className="glass-card settings-section">
         <h3><MessageSquareText size={18} color="#096a49" /> Messages</h3>
         <p className="sub">
           Click a field to put it where your cursor is — it's filled in for each customer. <b>*text*</b> shows in bold on WhatsApp.
@@ -252,61 +265,12 @@ export default function Settings() {
         {template('REMINDER_MESSAGE', 'Reminder', 'Sent as text only, a few days before expiry.')}
       </section>
 
-      <section className="glass-card settings-section">
+      <section id="voice-settings" className="glass-card settings-section">
         <h3><PhoneCall size={18} color="#005e56" /> Voice calling</h3>
         <p className="sub">
           The AI assistant calls customers about their renewal from the batches you and Dad approve (see the Calls tab).
           While <b>call test mode</b> is on, <b>every</b> call — customers and Dad's evening summary — goes to your test number.
         </p>
-        <h4 className="subhead">Connection</h4>
-        <p className="hint">
-          Paste these from your Cloudflare Worker and your Sarvam dashboard. The Sarvam API key itself is never typed here —
-          it is stored as a secret in Cloudflare (<code>wrangler secret put SARVAM_API_KEY</code>).
-        </p>
-        <div className="form-grid" style={{ alignItems: 'start' }}>
-          <div>
-            <label className="field-label">Cloudflare Worker URL</label>
-            <input className="input-field" value={config.VOICE_WORKER_URL} placeholder="https://starrenewals-voice.<you>.workers.dev"
-              onChange={e => set('VOICE_WORKER_URL', e.target.value.trim())} />
-          </div>
-          <div>
-            <label className="field-label">Worker token (OPERATOR_TOKEN)</label>
-            <input className="input-field" type="password" autoComplete="off" value={config.VOICE_TOKEN}
-              onChange={e => set('VOICE_TOKEN', e.target.value.trim())} />
-          </div>
-          <div>
-            <label className="field-label">Sarvam customer agent ID</label>
-            <input className="input-field" value={config.SARVAM_CUSTOMER_AGENT} placeholder="from Sarvam → Agents"
-              onChange={e => set('SARVAM_CUSTOMER_AGENT', e.target.value.trim())} />
-          </div>
-          <div>
-            <label className="field-label">Sarvam Dad agent ID</label>
-            <input className="input-field" value={config.SARVAM_DAD_AGENT} placeholder="from Sarvam → Agents"
-              onChange={e => set('SARVAM_DAD_AGENT', e.target.value.trim())} />
-          </div>
-          <div>
-            <label className="field-label">Customer agent version</label>
-            <input className="input-field" value={config.SARVAM_CUSTOMER_VERSION} placeholder="e.g. v9 — the published version"
-              onChange={e => set('SARVAM_CUSTOMER_VERSION', e.target.value.trim())} />
-          </div>
-          <div>
-            <label className="field-label">Dad agent version</label>
-            <input className="input-field" value={config.SARVAM_DAD_VERSION} placeholder="e.g. v2 — the published version"
-              onChange={e => set('SARVAM_DAD_VERSION', e.target.value.trim())} />
-          </div>
-          <div>
-            <label className="field-label">Sarvam connection ID</label>
-            <input className="input-field" value={config.SARVAM_CONNECTION_ID} placeholder="from Sarvam → Deploy → Phone Numbers"
-              onChange={e => set('SARVAM_CONNECTION_ID', e.target.value.trim())} />
-          </div>
-          <div>
-            <label className="field-label">Rented calling number</label>
-            <input className="input-field" value={config.SARVAM_AGENT_NUMBER} placeholder="the number calls come from, e.g. 080…"
-              onChange={e => set('SARVAM_AGENT_NUMBER', e.target.value.trim())} />
-          </div>
-        </div>
-        <p className="hint">Publishing an agent again in Sarvam gives it a new version — update the version here when you do.</p>
-
         <h4 className="subhead">Safety</h4>
         <div className="form-grid" style={{ alignItems: 'start' }}>
           <div>
@@ -365,21 +329,58 @@ export default function Settings() {
             placeholder={'Cashless treatment at network hospitals\nTax benefit under section 80D'}
             onChange={e => set('CALL_BENEFIT_LINES', e.target.value)} />
         </div>
+        <h4 className="subhead">Connection</h4>
+        <p className="hint">
+          Paste these from your Cloudflare Worker and your Sarvam dashboard. The Sarvam API key itself is never typed here —
+          it is stored as a secret in Cloudflare (<code>wrangler secret put SARVAM_API_KEY</code>).
+        </p>
+        <div className="form-grid" style={{ alignItems: 'start' }}>
+          <div>
+            <label className="field-label">Cloudflare Worker URL</label>
+            <input className="input-field" value={config.VOICE_WORKER_URL} placeholder="https://starrenewals-voice.<you>.workers.dev"
+              onChange={e => set('VOICE_WORKER_URL', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Worker token (OPERATOR_TOKEN)</label>
+            <input className="input-field" type="password" autoComplete="off" value={config.VOICE_TOKEN}
+              onChange={e => set('VOICE_TOKEN', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Sarvam customer agent ID</label>
+            <input className="input-field" value={config.SARVAM_CUSTOMER_AGENT} placeholder="from Sarvam → Agents"
+              onChange={e => set('SARVAM_CUSTOMER_AGENT', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Sarvam Dad agent ID</label>
+            <input className="input-field" value={config.SARVAM_DAD_AGENT} placeholder="from Sarvam → Agents"
+              onChange={e => set('SARVAM_DAD_AGENT', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Customer agent version</label>
+            <input className="input-field" value={config.SARVAM_CUSTOMER_VERSION} placeholder="e.g. v9 — the published version"
+              onChange={e => set('SARVAM_CUSTOMER_VERSION', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Dad agent version</label>
+            <input className="input-field" value={config.SARVAM_DAD_VERSION} placeholder="e.g. v2 — the published version"
+              onChange={e => set('SARVAM_DAD_VERSION', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Sarvam connection ID</label>
+            <input className="input-field" value={config.SARVAM_CONNECTION_ID} placeholder="from Sarvam → Deploy → Phone Numbers"
+              onChange={e => set('SARVAM_CONNECTION_ID', e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="field-label">Rented calling number</label>
+            <input className="input-field" value={config.SARVAM_AGENT_NUMBER} placeholder="the number calls come from, e.g. 080…"
+              onChange={e => set('SARVAM_AGENT_NUMBER', e.target.value.trim())} />
+          </div>
+        </div>
+        <p className="hint">Publishing an agent again in Sarvam gives it a new version — update the version here when you do.</p>
+
       </section>
 
-      <div className="save-bar">
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.9rem' }}>
-          {status.type === 'success' && <><CheckCircle2 size={18} color="var(--success)" /> <span style={{ color: 'var(--success)' }}>{status.msg}</span></>}
-          {status.type === 'error' && <><AlertCircle size={18} color="var(--danger)" /> <span style={{ color: '#ad3340' }}>{status.msg}</span></>}
-          {!status.type && (dirty ? <span style={{ color: '#925006' }}>● You have unsaved changes</span>
-                                  : <span style={{ color: '#54697b' }}>{status.msg || 'All changes saved'}</span>)}
-        </div>
-        <button className="premium-btn" onClick={handleSave} disabled={!loaded || saving}
-          style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0.7rem 1.6rem', fontWeight: 600 }}>
-          <Save size={18} /> Save Settings
-        </button>
-      </div>
-      <section className="glass-card settings-section">
+      <section id="birthday" className="glass-card settings-section">
         <h3><Cake size={18} color="#925006" /> Birthday wishes</h3>
         <p className="sub">
           The Dashboard lists customers and family members with a birthday today, each with a greeting card and a short
@@ -403,9 +404,22 @@ export default function Settings() {
         </div>
       </section>
 
-      <SyncCard />
+      <div id="maintenance"><SyncCard /></div>
 
       <UpdatesCard />
+      <div className="save-bar">
+        <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.9rem' }}>
+          {status.type === 'success' && <><CheckCircle2 size={18} color="var(--success)" /> <span style={{ color: 'var(--success)' }}>{status.msg}</span></>}
+          {status.type === 'error' && <><AlertCircle size={18} color="var(--danger)" /> <span style={{ color: '#ad3340' }}>{status.msg}</span></>}
+          {!status.type && (dirty ? <span style={{ color: '#925006' }}>● You have unsaved changes</span>
+                                  : <span style={{ color: '#54697b' }}>{status.msg || 'All changes saved'}</span>)}
+        </div>
+        <button className="premium-btn" onClick={handleSave} disabled={!loaded || saving}
+          style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0.7rem 1.6rem', fontWeight: 600 }}>
+          <Save size={18} /> Save Settings
+        </button>
+      </div>
+
     </motion.div>
   )
 }

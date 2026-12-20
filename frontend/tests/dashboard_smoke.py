@@ -154,6 +154,12 @@ with sync_playwright() as pw:
     click("Check now")
     assert {"/api/open/pdfs", "/api/sync/now", "/api/health/check"} <= {w[0] for w in writes}
     click("Review list")
+    search = p.get_by_label("Find WhatsApp recipient")
+    search.fill("ash")
+    expect(p.get_by_label("Include Asha")).to_be_visible()
+    expect(p.get_by_label("Include Kiran")).to_have_count(0)
+    expect(p.locator(".review-overlay .success")).to_be_disabled()
+    click("Show all (2)")
     click("Deselect All")
     send = p.locator(".review-overlay .success")
     expect(send).to_be_disabled()
@@ -208,6 +214,19 @@ with sync_playwright() as pw:
     expect(boxes).to_have_count(2)
     click("Refresh")
     expect(boxes.first).not_to_be_checked()
+    data["/api/voice/batch"] = dict(batch=dict(id="b", state="approved"), policies=[
+        dict(rows[0], cycle_attempts=0, dad_excluded=None, earliest_call_at="2026-12-20T07:10:00Z")])
+    click("Refresh")
+    expect(p.get_by_text("Earliest call ·", exact=False)).to_be_visible()
+    expect(p.get_by_text("Stop all calls in this batch")).to_be_visible()
+    assert p.locator("#current-batch").bounding_box()["y"] < p.locator("#plan").bounding_box()["y"]
+    expect(p.locator("#plan .premium-btn")).to_be_disabled()
+    click("Voice settings")
+    expect(p.locator("#voice-settings")).to_be_in_viewport()
+    click("Templates")
+    expect(p.locator("#messages")).to_be_in_viewport()
+    page("Calls")
+    p.get_by_text("Left out (2)", exact=False).click()
     click("Scrape first")
     expect(p.locator("h1")).to_have_text("Dashboard")
     for title in ["Calls", "Customers", "Monthly Register", "Renewed Schedules", "Renewals CSV", "Settings", "Guide", "Dashboard"]:
