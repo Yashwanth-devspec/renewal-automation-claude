@@ -20,7 +20,7 @@ export default function UpdatesCard() {
       const d = await res.json()
       if (!res.ok) { setMsg({ type: 'error', text: d.detail || 'That did not work' }); return }
       if (path.endsWith('/key')) { setKey(''); setMsg({ type: 'success', text: 'Key saved — updates are on.' }) }
-      else setMsg({ type: 'success', text: d.error ? d.error : d.available ? `Version ${d.latest} is available — use Update now on the Dashboard.` : 'You have the latest version.' })
+      else setMsg({ type: d.error ? 'error' : 'success', text: d.error || (d.source_copy ? 'This is a source copy. Install the desktop release once to enable one-click updates.' : d.available ? `Version ${d.latest} is available — use Update now on the Dashboard.` : 'No newer published version found.') })
     } catch { setMsg({ type: 'error', text: 'Could not reach the app.' }) }
     finally { setBusy(false) }
   }
@@ -34,7 +34,8 @@ export default function UpdatesCard() {
       </p>
       <div style={{ display: 'grid', gap: 6, fontSize: '0.9rem', margin: '0.5rem 0 1rem' }}>
         <div>Installed version: <b>{u.current}</b></div>
-        {u.latest && <div>Latest version: <b>{u.latest}</b> {u.available ? <span className="badge badge-amber">update available</span> : <span className="badge badge-green">up to date</span>}</div>}
+        {u.source_copy && <div className="desc">This is a source checkout. Install the packaged Star Renewals app once and open it from the desktop icon to enable automatic updates.</div>}
+        {u.latest && <div>Latest version: <b>{u.latest}</b> {!u.error && !u.source_copy && (u.available ? <span className="badge badge-amber">update available</span> : <span className="badge badge-green">no newer release</span>)}</div>}
         {u.checked_at && <div className="desc" style={{ fontSize: '0.82rem' }}>Last checked {describeScrapedAt(u.checked_at).label}</div>}
         {u.error && <div style={{ color: '#ad3340' }}>{u.error}</div>}
       </div>
@@ -51,7 +52,7 @@ export default function UpdatesCard() {
         <button className="premium-btn btn-sm" onClick={() => call('/api/update/key', { key })} disabled={busy || key.trim().length < 20}
           style={{ display: 'flex', alignItems: 'center', gap: 6 }}><KeyRound size={15} /> Save key</button>
         {u.configured && (
-          <button className="outline-btn btn-sm" onClick={() => call('/api/update/check')} disabled={busy}
+          <button className="outline-btn btn-sm" onClick={() => call('/api/update/check')} disabled={busy || u.installing}
             style={{ display: 'flex', alignItems: 'center', gap: 6 }}><RefreshCw size={15} /> Check now</button>
         )}
       </div>

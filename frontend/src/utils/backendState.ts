@@ -74,6 +74,7 @@ export type ConnectionState = 'linked' | 'unlinked' | 'logged_in' | 'logged_out'
 export type ScreenName = 'portal' | 'whatsapp' | 'operator_whatsapp'
 
 export interface UpdateInfo {
+  source_copy?: boolean
   current: string
   latest: string
   available: boolean

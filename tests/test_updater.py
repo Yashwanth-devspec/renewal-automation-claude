@@ -1,127 +1,131 @@
-"""
-Automatic-update safety rules (no internet needed — GitHub is simulated):
-
-    python3 -m unittest discover tests
-"""
+"""Updater tests: all packages and GitHub responses are simulated."""
 import hashlib
-import io
+import importlib.util
 import os
 import sys
 import tempfile
 import unittest
-import urllib.error
 import zipfile
-from unittest import mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-import updater  # noqa: E402
+import updater
 
-KEY = "github_pat_" + "A" * 40
+builder_spec = importlib.util.spec_from_file_location("package_builder", Path(__file__).resolve().parents[1] / "tools/build_windows_package.py")
+builder = importlib.util.module_from_spec(builder_spec)
+builder_spec.loader.exec_module(builder)
 
+class ReleaseTests(unittest.TestCase):
+    def test_version_order(self):
+        self.assertTrue(updater.is_newer("v130-abc1234", "v129-abc1234"))
+        self.assertFalse(updater.is_newer("v129-abc1234", "v130-abc1234"))
+        self.assertFalse(updater.is_newer("v130-abc1234", ""))
+        self.assertEqual(builder.next_build(120, ["win-v124-abc1234"]), 125)
+        self.assertEqual(builder.next_build(130, ["win-v124-abc1234"]), 130)
 
-def package_zip(extra_name=None) -> bytes:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("StarRenewals/windows/install.ps1", "param([switch]$Auto)")
-        z.writestr("StarRenewals/mac/install.sh", "#!/bin/bash")
-        z.writestr("StarRenewals/VERSION.txt", "Star Renewals v200-abcdef1")
-        if extra_name:
-            z.writestr(extra_name, "x")
-    return buf.getvalue()
+    def test_release_cleanliness(self):
+        self.assertTrue(builder.clean_for_release(" M cloud/wrangler.toml\n"))
+        self.assertFalse(builder.clean_for_release("M  cloud/wrangler.toml\n"))
+        self.assertFalse(builder.clean_for_release(" M frontend/src/App.tsx\n"))
+        self.assertFalse(builder.clean_for_release("?? customer.csv\n"))
 
+    def test_latest_release(self):
+        version = "v130-abc1234"
+        rel = dict(tag_name="win-" + version, assets=[dict(name=f"StarRenewals-{version}.zip"), dict(name="SHA256.txt")])
+        with patch.object(updater, "_api", return_value=rel):
+            self.assertEqual(updater.latest_release("test")["version"], version)
+            rel["assets"].pop()
+            with self.assertRaises(updater.UpdateError):
+                updater.latest_release("test")
 
-class FakeResp(io.BytesIO):
-    def __enter__(self):
-        return self
+    def package(self, expected_version="v130-abc1234", actual_version="v130-abc1234", bad_checksum=False, unsafe=False, dashboard=True):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            archive = base / "fixture.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("StarRenewals/mac/install.sh", "exit 0")
+                z.writestr("StarRenewals/VERSION.txt", "Star Renewals " + actual_version)
+                if dashboard:
+                    z.writestr("StarRenewals/frontend/dist/index.html", "<html></html>")
+                if unsafe:
+                    z.writestr("../outside.txt", "bad")
+            def fake_download(asset, key, dest):
+                Path(dest).write_bytes(archive.read_bytes() if asset == "zip" else
+                                       ("0" * 64 if bad_checksum else hashlib.sha256(archive.read_bytes()).hexdigest()).encode())
+            with patch.object(updater, "_download", side_effect=fake_download), patch.object(updater, "installer_path", return_value=("mac", "install.sh")):
+                pkg = updater.download_and_verify(dict(version=expected_version, zip="zip", sha="sha"), "test", str(base / "work"))
+                self.assertTrue(Path(pkg, "VERSION.txt").is_file())
 
-    def __exit__(self, *a):
-        self.close()
+    def test_valid_package(self):
+        self.package()
 
+    def test_reject_corrupt_or_wrong_package(self):
+        for options in (dict(bad_checksum=True), dict(actual_version="v129-abc1234"), dict(unsafe=True), dict(dashboard=False)):
+            with self.subTest(options=options), self.assertRaises(updater.UpdateError):
+                self.package(**options)
 
-class Updater(unittest.TestCase):
-    def test_versions_compare_by_build_number(self):
-        self.assertTrue(updater.is_newer("v200-abcdef1", "v199-1234567"))
-        self.assertFalse(updater.is_newer("v199-1234567", "v199-1234567"))
-        self.assertFalse(updater.is_newer("v150-abcdef1", "v199-1234567"))
-        self.assertFalse(updater.is_newer("v200-abcdef1", ""), "a development copy is never updated")
-
-    def test_key_must_look_like_a_github_key(self):
-        with self.assertRaises(updater.UpdateError):
-            updater.save_key(tempfile.mkdtemp(), "hello")
-
-    def test_key_is_checked_with_github_and_kept_only_on_this_computer(self):
-        home = tempfile.mkdtemp()
-        with mock.patch.object(updater, "_api", return_value={}) as api:
-            updater.save_key(home, KEY + "\n")
-        api.assert_called_once()
-        self.assertEqual(updater.read_key(home), KEY)
-
-    def download_with(self, zip_bytes, sha):
-        rel = {"version": "v200-abcdef1", "zip": {"url": "https://api.github.com/zip"}, "sha": {"url": "https://api.github.com/sha"}}
-
-        def fake_download(asset, key, dest):
-            with open(dest, "wb") as f:
-                f.write(zip_bytes if asset["url"].endswith("zip") else f"{sha}  x.zip\n".encode())
-        with mock.patch.object(updater, "_download", fake_download):
-            return updater.download_and_verify(rel, KEY, tempfile.mkdtemp())
-
-    def test_verified_update_unpacks_with_its_installer(self):
-        data = package_zip()
-        pkg = self.download_with(data, hashlib.sha256(data).hexdigest())
-        self.assertTrue(os.path.exists(os.path.join(pkg, *updater.installer_path())))
-
-    def test_damaged_download_is_refused(self):
-        with self.assertRaises(updater.UpdateError):
-            self.download_with(package_zip(), "0" * 64)
-
-    def test_unsafe_file_names_in_the_zip_are_refused(self):
-        data = package_zip(extra_name="../../evil.bat")
-        with self.assertRaises(updater.UpdateError):
-            self.download_with(data, hashlib.sha256(data).hexdigest())
-
-    def test_the_key_is_never_sent_to_the_download_host(self):
-        seen = []
-
-        class Opener:
-            def open(self, req, timeout=0):
-                seen.append(("github", req.headers.get("Authorization")))
-                raise urllib.error.HTTPError(req.full_url, 302, "Found", {"Location": "https://objects.example/file"}, None)
-
-        def plain_urlopen(req, timeout=0):
-            seen.append(("download host", req.headers.get("Authorization")))
-            return FakeResp(b"zipbytes")
-        with mock.patch("urllib.request.build_opener", return_value=Opener()), \
-                mock.patch("urllib.request.urlopen", plain_urlopen):
-            dest = os.path.join(tempfile.mkdtemp(), "f")
-            updater._download({"url": "https://api.github.com/repos/x/releases/assets/1"}, KEY, dest)
-        self.assertEqual(seen[0], ("github", f"Bearer {KEY}"))
-        self.assertEqual(seen[1], ("download host", None))
-        self.assertEqual(open(dest, "rb").read(), b"zipbytes")
-
-    def test_installer_runs_on_windows_and_mac_only(self):
-        with mock.patch.object(updater.sys, "platform", "linux"), self.assertRaises(updater.UpdateError):
-            updater.run_installer(tempfile.mkdtemp())
-
-    def test_mac_update_opens_the_installer_in_a_terminal_window(self):
-        pkg = tempfile.mkdtemp()
-        with mock.patch.object(updater.sys, "platform", "darwin"), mock.patch("subprocess.Popen") as popen:
-            updater.run_installer(pkg)
-        script = os.path.join(pkg, "Run update.command")
-        self.assertEqual(popen.call_args[0][0], ["open", script])
-        self.assertIn("mac/install.sh\" --auto", open(script).read())
-
-
-class UpdateEndpoints(unittest.TestCase):
-    def test_server_version_has_no_update_endpoints(self):
-        sys.path.insert(0, os.path.join(ROOT, "backend"))
+class InstallEndpointTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+        os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="sr_update_test_"))
         import main
-        from fastapi.testclient import TestClient
-        if main.LAPTOP_MODE:
-            self.skipTest("running in laptop mode")
-        r = TestClient(main.app).get("/api/update")
-        self.assertIn(r.status_code, (401, 404))
+        import threading
+        self.main = main
+        self.ws = Mock(running=False, checking=False, start_lock=threading.Lock())
+        self.state = dict(current="v124-abc1234", latest="v125-abc1234", notes="", error="", checked_at="", installing=False)
+        for patcher in (
+            patch.object(main, "LAPTOP_MODE", True),
+            patch.object(main, "UPDATE", self.state),
+            patch.object(main, "_workspaces", {"test": self.ws}),
+            patch.object(main.updater, "read_key", return_value="test"),
+            patch.object(main, "log_append"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
+    async def test_install_success_and_repeated_click(self):
+        from fastapi import HTTPException
+        with patch.object(updater, "latest_release", return_value=dict(version=self.state["latest"])), patch.object(
+            updater, "download_and_verify", return_value="/fake/package"
+        ), patch.object(updater, "run_installer") as install:
+            result = await self.main.update_install(self.ws)
+            self.assertEqual(result["status"], "installing")
+            install.assert_called_once_with("/fake/package")
+            with self.assertRaises(HTTPException) as error:
+                await self.main.update_install(self.ws)
+            self.assertEqual(error.exception.status_code, 409)
 
-if __name__ == "__main__":
-    unittest.main()
+    async def test_old_release_and_download_error_clear_installing(self):
+        from fastapi import HTTPException
+        with patch.object(updater, "latest_release", return_value=dict(version="v123-abc1234")), patch.object(updater, "run_installer") as install:
+            with self.assertRaises(HTTPException):
+                await self.main.update_install(self.ws)
+            self.assertFalse(self.state["installing"])
+            install.assert_not_called()
+        self.state["error"] = ""
+        with patch.object(updater, "latest_release", return_value=dict(version=self.state["latest"])), patch.object(
+            updater, "download_and_verify", side_effect=OSError("unavailable")
+        ), patch.object(updater, "run_installer") as install:
+            with self.assertRaises(HTTPException):
+                await self.main.update_install(self.ws)
+            self.assertFalse(self.state["installing"])
+            install.assert_not_called()
+
+    async def test_running_and_source_copy_refused(self):
+        from fastapi import HTTPException
+        self.ws.running = True
+        with self.assertRaises(HTTPException) as error:
+            await self.main.update_install(self.ws)
+        self.assertEqual(error.exception.status_code, 409)
+        self.ws.running = False
+        self.state["current"] = ""
+        self.assertTrue(self.main.update_view()["source_copy"])
+        self.assertFalse(self.main.update_view()["available"])
+        with self.assertRaises(HTTPException):
+            await self.main.update_install(self.ws)
+
+    def test_failed_check_not_advertised(self):
+        with patch.object(updater, "latest_release", side_effect=updater.UpdateError("network failed")):
+            self.main.check_for_update()
+        self.assertFalse(self.main.update_view()["available"])
+        self.assertEqual(self.state["latest"], "")

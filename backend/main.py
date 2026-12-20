@@ -219,7 +219,7 @@ def try_begin(ws: Workspace, phase: str, mode: str) -> bool:
     """Start a phase unless one is already running — atomically, so two clicks
     (e.g. the advisor and the admin at the same moment) can't start two runs."""
     with ws.start_lock:
-        if ws.running or ws.checking:
+        if ws.running or ws.checking or (LAPTOP_MODE and UPDATE["installing"]):
             return False
         begin(ws, phase, mode)
         return True
@@ -336,7 +336,7 @@ def snapshots(ws: Workspace) -> list:
 def run_health_check(ws: Workspace, why: str) -> bool:
     """Run health_check.py for this advisor (blocking). False if a run/check is already going."""
     with ws.start_lock:
-        if ws.running or ws.checking:
+        if ws.running or ws.checking or (LAPTOP_MODE and UPDATE["installing"]):
             return False
         ws.checking = True
     try:
@@ -610,20 +610,23 @@ UPDATE = {"current": updater.current_version(), "latest": "", "notes": "", "erro
 def check_for_update() -> dict:
     key = updater.read_key(UPDATE_HOME)
     if not key:
-        UPDATE.update(error="", latest="")
+        UPDATE.update(error="", latest="", notes="")
         return UPDATE
     try:
         rel = updater.latest_release(key)
         UPDATE.update(latest=rel["version"], notes=rel["notes"], error="")
     except updater.UpdateError as e:
-        UPDATE.update(error=str(e))
+        UPDATE.update(error=str(e), latest="", notes="")
+    except Exception:
+        UPDATE.update(error="Could not check GitHub — try again", latest="", notes="")
     UPDATE["checked_at"] = datetime.now().isoformat(timespec="seconds")
     return UPDATE
 
 
 def update_view() -> dict:
     return {"current": UPDATE["current"] or "development copy", "latest": UPDATE["latest"],
-            "available": updater.is_newer(UPDATE["latest"], UPDATE["current"]), "notes": UPDATE["notes"],
+            "available": not UPDATE["error"] and updater.is_newer(UPDATE["latest"], UPDATE["current"]), "notes": UPDATE["notes"],
+            "source_copy": not bool(UPDATE["current"]),
             "error": UPDATE["error"], "checked_at": UPDATE["checked_at"], "installing": UPDATE["installing"],
             "configured": bool(updater.read_key(UPDATE_HOME))}
 
@@ -2415,6 +2418,8 @@ def start_phase2(req: Phase2Request, ws: Workspace = Depends(workspace_for)):
         return {"status": "error", "message": "Test mode is on but there's no test number — add it in Settings "
                                               "(or turn test mode off for real customers). Nothing was sent."}
     with ws.start_lock:
+        if LAPTOP_MODE and UPDATE["installing"]:
+            return {"status": "error", "message": "An update is installing — wait for the dashboard to reopen."}
         if ws.running or ws.checking:
             return {"status": "error", "message": "The daily check is running — try again in a minute." if ws.checking else "Already running"}
         if req.revision:
@@ -2657,19 +2662,30 @@ async def update_check_now(ws: Workspace = Depends(workspace_for)):
 async def update_install(ws: Workspace = Depends(workspace_for)):
     """Download + verify the new version, then hand over to its installer (which restarts the app)."""
     laptop_only()
-    if any(w.running or w.checking for w in list(_workspaces.values())):
-        raise HTTPException(status_code=409, detail="A run is going — update after it finishes")
-    if not updater.is_newer(UPDATE["latest"], UPDATE["current"]):
-        raise HTTPException(status_code=400, detail="There's no newer version")
-    key = updater.read_key(UPDATE_HOME)
-    UPDATE["installing"] = True
+    with ws.start_lock:
+        if UPDATE["installing"]:
+            raise HTTPException(status_code=409, detail="An update is already installing")
+        if any(w.running or w.checking for w in list(_workspaces.values())):
+            raise HTTPException(status_code=409, detail="A run is going — update after it finishes")
+        if not UPDATE["current"]:
+            raise HTTPException(status_code=400, detail="Install the desktop package first; this is a source copy.")
+        if not update_view()["available"]:
+            raise HTTPException(status_code=400, detail="There's no verified newer version — check GitHub again")
+        target = UPDATE["latest"]
+        key = updater.read_key(UPDATE_HOME)
+        UPDATE["installing"] = True
     try:
         rel = await asyncio.to_thread(updater.latest_release, key)
+        if rel["version"] != target or not updater.is_newer(rel["version"], UPDATE["current"]):
+            raise updater.UpdateError("The published version changed — check for updates again")
         pkg = await asyncio.to_thread(updater.download_and_verify, rel, key, os.path.join(UPDATE_HOME, "update"))
         updater.run_installer(pkg)
     except updater.UpdateError as e:
-        UPDATE["installing"] = False
+        UPDATE.update(installing=False, error=str(e))
         raise HTTPException(status_code=400, detail=str(e))
+    except Exception:
+        UPDATE.update(installing=False, error="The update could not be downloaded or started — check again.")
+        raise HTTPException(status_code=400, detail=UPDATE["error"])
     log_append(ws, f"⬇️  Installing {rel['version']} — the dashboard reopens by itself in a few minutes", "ok")
     return {"status": "installing", "version": rel["version"]}
 

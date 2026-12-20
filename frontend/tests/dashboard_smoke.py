@@ -269,6 +269,35 @@ with sync_playwright() as pw:
     expect(p.get_by_label("Close review")).to_be_visible()
     p.get_by_label("Close review").click()
     expect(p.locator(".empty-chart")).to_be_visible()
+    # The Settings check advertises a verified release and the Dashboard
+    # starts exactly one installation. Never invoke the real installer.
+    status["update"] = dict(current="v124-abc1234", latest="", configured=True, available=False, source_copy=False, installing=False)
+    emit()
+    page("Settings")
+    checked = dict(status["update"], latest="v125-abc1234", available=True)
+    data["/api/update/check"] = checked
+    click("Check now")
+    expect(p.get_by_text("Version v125-abc1234 is available", exact=False)).to_be_visible()
+    status["update"] = checked.copy()
+    emit()
+    page("Dashboard")
+    expect(p.get_by_role("button", name="Update now")).to_be_enabled()
+    status["running"] = True
+    emit()
+    expect(p.get_by_role("button", name="Update now")).to_be_disabled()
+    status["running"] = False
+    emit()
+    failures.add("/api/update/install")
+    p.once("dialog", lambda d: d.accept())
+    click("Update now")
+    expect(p.get_by_text("Test failure", exact=True)).to_be_visible()
+    expect(p.get_by_role("button", name="Update now")).to_be_enabled()
+    failures.remove("/api/update/install")
+    p.once("dialog", lambda d: d.accept())
+    data["/api/update/install"] = dict(status="installing", version="v125-abc1234")
+    click("Update now")
+    expect(p.get_by_text("Installing the new version", exact=False)).to_be_visible()
+    assert len([w for w in writes if w[0] == "/api/update/install"]) == 2
     assert not errors, errors
     assert not [w for w in writes if w[0].startswith("/api/voice/") and w[0] != "/api/voice/sync"]
     print("Dashboard smoke checks passed. All network traffic mocked.")

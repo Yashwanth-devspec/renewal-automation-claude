@@ -1,7 +1,7 @@
 """
 updater.py — automatic updates for the desktop (laptop) install.
 
-New versions are published as releases of the PRIVATE GitHub repo
+New versions are published as releases of the GitHub repo
 (tools/build_windows_package.py --publish): one zip for Windows and Mac, plus SHA256.txt.
 Each laptop holds a read-only GitHub key (fine-grained token: this one repo,
 Contents: Read-only) saved once in Settings → Updates. It's kept outside the
@@ -98,11 +98,11 @@ def _api(path: str, key: str, accept: str = "application/vnd.github+json"):
 
 
 def latest_release(key: str) -> dict:
-    """{'version', 'zip': asset, 'sha': asset, 'notes'} of the newest published Windows version."""
+    """{'version', 'zip': asset, 'sha': asset, 'notes'} of the newest published desktop version."""
     rel = _api("/releases/latest", key)
     version = (rel.get("tag_name") or "").removeprefix("win-")
     assets = {a["name"]: a for a in rel.get("assets", [])}
-    zip_asset = next((a for n, a in assets.items() if n.endswith(".zip")), None)
+    zip_asset = assets.get(f"StarRenewals-{version}.zip")
     if not VERSION_RE.match(version) or not zip_asset or "SHA256.txt" not in assets:
         raise UpdateError("The latest published version is incomplete")
     return {"version": version, "zip": zip_asset, "sha": assets["SHA256.txt"], "notes": (rel.get("body") or "")[:2000]}
@@ -132,7 +132,10 @@ def download_and_verify(release: dict, key: str, workdir: str) -> str:
     _download(release["zip"], key, zip_path)
     _download(release["sha"], key, sha_path)
     with open(sha_path, encoding="utf-8") as f:
-        expected = f.read().split()[0].lower()
+        parts = f.read().split()
+    if not parts or not re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+        raise UpdateError("The published update has an invalid checksum")
+    expected = parts[0].lower()
     h = hashlib.sha256()
     with open(zip_path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -149,6 +152,15 @@ def download_and_verify(release: dict, key: str, workdir: str) -> str:
     pkg = os.path.join(out, "StarRenewals")
     if not os.path.exists(os.path.join(pkg, *installer_path())):
         raise UpdateError("The update is missing its installer")
+    try:
+        with open(os.path.join(pkg, "VERSION.txt"), encoding="utf-8") as f:
+            versions = [word for word in f.read().split() if VERSION_RE.fullmatch(word)]
+    except OSError as e:
+        raise UpdateError("The update is missing its version file") from e
+    if versions != [release["version"]]:
+        raise UpdateError("The package version does not match the published version")
+    if not os.path.isfile(os.path.join(pkg, "frontend", "dist", "index.html")):
+        raise UpdateError("The update is missing its built dashboard")
     return pkg
 
 

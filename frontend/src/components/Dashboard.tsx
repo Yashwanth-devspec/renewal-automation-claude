@@ -215,21 +215,28 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
   const refreshing = [monthRead, dueRead, summaryRead].some(r => r.loading)
   // While the new version installs, this tab waits for it and then reloads itself into it,
   // so the old page never sits there saying "installing"
-  const fromVersion = status?.update?.current
+  const fromVersion = useRef('')
+  const observedVersion = status?.update?.current
+  useEffect(() => {
+    if (!updating && !status?.update?.installing) fromVersion.current = observedVersion || ''
+    else if (!fromVersion.current) fromVersion.current = observedVersion || ''
+    else if (observedVersion && observedVersion !== fromVersion.current) window.location.reload()
+  }, [updating, status?.update?.installing, observedVersion])
   useEffect(() => {
     if (!updating && !status?.update?.installing) return
     const timer = setInterval(async () => {
       try {
         const res = await apiFetch('/api/update', { cache: 'no-store' })
         const d = res.ok ? await res.json() : null
-        if (d?.current && fromVersion && d.current !== fromVersion) window.location.reload()
+        if (d?.current && fromVersion.current && d.current !== fromVersion.current) window.location.reload()
       } catch { /* the app is restarting */ }
     }, 3000)
     return () => clearInterval(timer)
-  }, [updating, status?.update?.installing, fromVersion])
+  }, [updating, status?.update?.installing])
   const updateNow = async () => {
     if (!window.confirm('Install the new version now?\n\nThe app closes, a window shows the progress, and the dashboard opens again by itself '
       + 'in a few minutes. Your customers, logins and settings are kept.')) return
+    fromVersion.current = status?.update?.current || ''
     setActionError(''); setUpdating(true)
     try {
       const res = await apiFetch('/api/update/install', { method: 'POST' })
@@ -245,7 +252,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
 
     // Desktop install: a newer version is published
     const up = status.update
-    if (up?.available && !status.attention) {
+    if ((up?.available || up?.installing || updating) && up && !status.attention) {
       out.push(
         <div key="update" className="banner banner-run">
           <Download size={20} color="#005e56" />

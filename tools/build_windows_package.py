@@ -5,9 +5,9 @@ Windows: double-click Install.bat.  Mac: double-click Install.command.
     python3 tools/build_windows_package.py             # just the zip
     python3 tools/build_windows_package.py --publish   # zip + publish it: laptops offer "Update now"
 
---publish creates a release of the private GitHub repo (via the gh CLI) with the
+--publish creates a release of the GitHub repo (via the gh CLI) with the
 zip and SHA256.txt. The commit must be pushed first. Versions are v<build>-<commit>,
-where <build> is the number of commits — so a newer version always has a bigger number.
+where <build> is at least the commit count and greater than the latest published build.
 
 The program comes ONLY from what's committed in git (git archive), so customer
 data, logins, phone numbers or browser sessions on this Mac can never end up in
@@ -16,6 +16,8 @@ Output: dist/StarRenewals-<version>.zip
 """
 import hashlib
 import io
+import json
+import re
 import os
 import subprocess
 import sys
@@ -25,7 +27,8 @@ from datetime import date
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LEAVE_OUT = ("Dockerfile", "docker-compose.yml", "Caddyfile", ".dockerignore", ".env.example", "DEPLOY.md",
-             ".githooks/", "tests/", "tools/", "frontend/src/", "frontend/public/", "frontend/node_modules/")
+             ".githooks/", ".github/", "cloud/", "docs/", "tests/", "tools/",
+             "frontend/src/", "frontend/public/", "frontend/tests/", "frontend/node_modules/", "frontend/dist/")
 WINDOWS_TEXT = (".bat", ".ps1", ".txt")
 EXECUTABLE = (".command", ".sh")       # Mac: must keep "can run" permission inside the zip
 FORBIDDEN = (".csv", ".pdf", ".db", ".sqlite", ".age", ".env", "settings.json", "accounts.json", "local_settings.json")
@@ -35,19 +38,39 @@ def run(cmd, cwd=ROOT):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
+def clean_for_release(status: str) -> bool:
+    # The laptop's unstaged Worker config is deliberate and never copied to the
+    # desktop package. Everything else must be committed before building.
+    return all(line == " M cloud/wrangler.toml" for line in status.splitlines() if line)
+
+
+def next_build(count: int, tags: list[str]) -> int:
+    published = [int(m.group(1)) for tag in tags
+                 if (m := re.fullmatch(r"(?:win-)?v(\d+)-[0-9a-f]{6,40}", tag))]
+    return max([count, *(n + 1 for n in published)])
+
+
 def main() -> int:
-    if run(["git", "status", "--porcelain"]).strip():
+    if not clean_for_release(run(["git", "status", "--porcelain"])):
         print("Commit your changes first — the package is built from git only.")
         return 1
     publish = "--publish" in sys.argv
     commit = run(["git", "rev-parse", "--short", "HEAD"]).strip()
-    build = run(["git", "rev-list", "--count", "HEAD"]).strip()
-    version = f"v{build}-{commit}"
+    build = int(run(["git", "rev-list", "--count", "HEAD"]).strip())
+    previous = ""
     if publish:
         branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"]).strip()
         run(["git", "fetch", "-q", "origin"])
         if run(["git", "rev-parse", "HEAD"]).strip() != run(["git", "rev-parse", f"origin/{branch}"]).strip():
             print(f"Push {branch} first — a published version must match GitHub."); return 1
+        releases = json.loads(run(["gh", "release", "list", "--limit", "100", "--json", "tagName,isDraft,isPrerelease"]))
+        tags = [r["tagName"] for r in releases if not r["isDraft"] and not r["isPrerelease"]]
+        if tags:
+            previous = run(["gh", "release", "view", "--json", "tagName", "-q", ".tagName"]).strip()
+            build = next_build(build, [*tags, previous])
+            if previous.removeprefix("win-").split("-")[-1] == commit:
+                print("This commit is already the latest published release."); return 0
+    version = f"v{build}-{commit}"
 
     print("Building the dashboard…")
     subprocess.run(["npm", "ci", "--no-audit", "--no-fund", "--silent"], cwd=os.path.join(ROOT, "frontend"), check=True)
@@ -90,20 +113,25 @@ def main() -> int:
                 files += 1
         z.writestr(f"{top}/VERSION.txt", f"Star Renewals {version}  ({date.today():%Y-%m-%d})\r\n")
     print(f"✅ {out_path}  ({files} files, {os.path.getsize(out_path) // 1024} KB)")
-    if not publish:
-        return 0
-
     sha_path = os.path.join(ROOT, "dist", "SHA256.txt")
     with open(out_path, "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()
     with open(sha_path, "w") as f:
         f.write(f"{digest}  {os.path.basename(out_path)}\n")
-    previous = subprocess.run(["gh", "release", "list", "--limit", "1", "--json", "tagName", "-q", ".[0].tagName"],
-                              cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if not publish:
+        return 0
     since = f"{previous.removeprefix('win-').split('-')[-1]}..HEAD" if previous else "-10"
-    notes = run(["git", "log", "--no-merges", "--format=- %s", since]).strip() or "- Small improvements"
-    subprocess.run(["gh", "release", "create", f"win-{version}", out_path, sha_path, "--target", commit_full(),
-                    "--title", f"Star Renewals {version}", "--notes", notes, "--latest"], cwd=ROOT, check=True)
+    try:
+        notes = run(["git", "log", "--no-merges", "--format=- %s", since]).strip()
+    except subprocess.CalledProcessError:
+        notes = run(["git", "log", "--no-merges", "--format=- %s", "-10"]).strip()
+    # Upload both assets to a draft first. An interrupted upload must not
+    # advertise an incomplete update to every laptop.
+    tag = f"win-{version}"
+    subprocess.run(["gh", "release", "create", tag, out_path, sha_path, "--target", commit_full(),
+                    "--title", f"Star Renewals {version}", "--notes", notes or "- Small improvements",
+                    "--draft"], cwd=ROOT, check=True)
+    subprocess.run(["gh", "release", "edit", tag, "--draft=false", "--latest"], cwd=ROOT, check=True)
     print(f"🚀 Published {version} — Windows laptops and Macs will offer \"Update now\" within 12 hours (or at their next start).")
     return 0
 
@@ -114,3 +142,4 @@ def commit_full() -> str:
 
 if __name__ == "__main__":
     sys.exit(main())
+
