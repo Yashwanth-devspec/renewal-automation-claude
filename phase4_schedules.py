@@ -28,9 +28,11 @@ import urllib.parse
 from datetime import datetime, date, timedelta
 from typing import Optional
 
+from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeout
+
 import browser as chrome
 import customers as book
-from config import ADVISOR_NAME, DATA_DIR, format_inr, rupees
+from config import ADVISOR_NAME, DATA_DIR, STOP_FLAG, format_inr, rupees
 from sites import (
     PORTAL_URL,
     PORTAL_RENEWAL_PATH,
@@ -50,7 +52,6 @@ def log(msg: str):
 
 BOOK_DB = os.environ.get("BOOK_DB", os.path.join(DATA_DIR, "customers.db"))
 SCHEDULES_DIR = os.environ.get("SCHEDULES_DIR", os.path.join(DATA_DIR, "downloads", "schedules"))
-STOP_FLAG = os.path.join(DATA_DIR, "stop.flag")
 SCHEDULE_ACTION = os.environ.get("SCHEDULE_ACTION", "fetch").strip().lower()
 RENEWED_FILTER = os.environ.get("RENEWED_FILTER", "last7Days").strip()
 SCHEDULE_FROM = os.environ.get("SCHEDULE_FROM", "").strip()
@@ -176,9 +177,11 @@ def _save_download_to_pdf(download, final_path: str) -> str:
 
 def _is_login_page(page) -> bool:
     try:
-        u = (page.url or "").lower()
+        u = urllib.parse.urlsplit(page.url or "").path.lower()
         t = (page.title() or "").lower()
-        if any(h in u or h in t for h in PORTAL_LOGIN_HINTS):
+        if any(h in u or h in t or h.replace("-", " ") in t for h in PORTAL_LOGIN_HINTS):
+            return True
+        if page.locator("input[type=password]").filter(visible=True).count():
             return True
         txt = (page.locator("body").inner_text(timeout=3000) or "")[:2000]
         if re.search(r"OTP Verification|Security Question|User ID\s*\*?\s*\n|^\s*Login\s*$", txt, re.M):
@@ -186,6 +189,10 @@ def _is_login_page(page) -> bool:
     except Exception:
         pass
     return False
+
+
+class PortalLoginRequired(RuntimeError):
+    pass
 
 
 def _wait_for_portal_ready(page) -> None:
@@ -200,15 +207,13 @@ def _wait_for_portal_ready(page) -> None:
         log("  ACTION REQUIRED — Please log in to Star Health portal.")
         log("  Open the portal login screen in the dashboard and sign in.")
         log("=" * 60)
-        page.wait_for_function(
-            """() => {
-                const t = document.title.toLowerCase();
-                const u = window.location.href.toLowerCase();
-                return !t.includes('login') && !t.includes('sso') && !t.includes('sign in')
-                    && !u.includes('login') && !u.includes('sso');
-            }""",
-            timeout=600_000,
-        )
+        deadline = time.monotonic() + 600
+        while not _on_portal(page) or _is_login_page(page):
+            if _stop_requested():
+                raise RuntimeError("Stop requested while waiting for portal login.")
+            if time.monotonic() >= deadline:
+                raise PortalLoginRequired("Portal login required. Sign in and retry the schedule fetch.")
+            time.sleep(2)
         time.sleep(3)
         log("✅ Login detected. Continuing…")
 
@@ -233,53 +238,182 @@ def _in_renewed_window(renewed_date_str: str) -> bool:
     return True
 
 
+# The app has both desktop and compact navigation. A hidden copy can precede
+# the actual tab in the DOM; a visible count badge can also be part of its name.
+_RENEWED_TAB_NAME = re.compile(rf"^\s*{re.escape(TAB_RENEWED)}(?:\s*\(?[0-9,]+\)?)?\s*$", re.I)
+_RENEWED_FILTER_NAME = re.compile(r"^\s*Renewed In\b", re.I)
+
+
+def _on_portal(page) -> bool:
+    current = urllib.parse.urlsplit(page.url or "")
+    expected = urllib.parse.urlsplit(PORTAL_URL)
+    return (current.scheme, current.netloc) == (expected.scheme, expected.netloc)
+
+
+def _on_renewals_page(page) -> bool:
+    return _on_portal(page) and urllib.parse.urlsplit(page.url).path.rstrip("/") == PORTAL_RENEWAL_PATH
+
+
+def _visible_control(page, name, timeout: int, roles=()):
+    """Wait for a visible match, preferring actual interactive elements."""
+    semantic = [page.get_by_role(role, name=name, exact=True) for role in roles]
+    text = page.get_by_text(name, exact=True)
+    combined = text
+    for candidate in semantic:
+        combined = candidate.or_(combined)
+    combined.filter(visible=True).first.wait_for(state="visible", timeout=timeout)
+    for candidate in [*semantic, text]:
+        visible = candidate.filter(visible=True).first
+        if visible.is_visible():
+            return visible
+    raise RuntimeError("The portal control disappeared before it could be used.")
+
+
+def _dismiss_renewal_popups(page) -> None:
+    """Dismiss explicit close controls on portal dialogs before opening a tab."""
+    for _ in range(3):
+        dialogs = page.locator(".MuiDialog-root, [role=dialog], [aria-modal=true]").filter(visible=True)
+        close = dialogs.locator(
+            "button[aria-label*='close' i], button:has(svg[data-testid*='Close'])"
+        ).filter(visible=True).first
+        if not close.is_visible():
+            return
+        close.click(timeout=2_000)
+        # Allow the dialog's exit transition before looking for another popup.
+        try:
+            close.wait_for(state="hidden", timeout=2_000)
+        except Exception:
+            return
+
+
+def _open_renewals_from_sidebar(page) -> None:
+    if not _on_portal(page) or _is_login_page(page):
+        raise RuntimeError("Portal login or navigation is not ready.")
+    log("  Opening Renewals using the portal sidebar…")
+    _visible_control(page, "Renewals", 12_000, ("link", "button")).click(timeout=5_000)
+
+
+def _wait_for_renewed_view(page, timeout: int = 15_000) -> None:
+    """Require positive evidence of the Renewed view, including on empty lists."""
+    selected = page.get_by_role("tab", name=_RENEWED_TAB_NAME, selected=True)
+    # MUI/other tabs can expose selection through their DOM state instead.
+    marked = page.locator(
+        "[aria-selected=true], [aria-current=page], [data-state=active], .Mui-selected"
+    ).filter(has_text=_RENEWED_TAB_NAME)
+    filters = page.get_by_text(_RENEWED_FILTER_NAME)
+    cards = page.get_by_text("Current Policy Number", exact=True)
+    selected.or_(marked).or_(filters).or_(cards).filter(visible=True).first.wait_for(
+        state="visible", timeout=timeout
+    )
+    if not _on_renewals_page(page) or _is_login_page(page):
+        raise RuntimeError("The portal did not stay on the Renewals page.")
+
+
+def _open_renewed_tab(page) -> None:
+    """Navigate, recover once, and never scrape an unconfirmed tab."""
+    last_error = None
+    for attempt in range(1, 3):
+        if _stop_requested():
+            raise RuntimeError("Stop requested before opening Renewed schedules.")
+        stage = "open Renewals page"
+        try:
+            # The SPA may redirect to Home after a direct navigation. Recover
+            # through the same real sidebar used by the normal renewal scraper.
+            try:
+                page.goto(f"{PORTAL_URL}{PORTAL_RENEWAL_PATH}", wait_until="domcontentloaded", timeout=30_000)
+            except PlaywrightError:
+                # A SPA redirect can abort goto even though the portal opened.
+                if not _on_portal(page) and not _is_login_page(page):
+                    raise
+            _wait_for_portal_ready(page)
+            if not _on_portal(page) or _is_login_page(page):
+                raise RuntimeError("Portal login required. Sign in and retry.")
+            _dismiss_renewal_popups(page)
+            stage = "find Renewed tab"
+            used_sidebar = not _on_renewals_page(page)
+            if used_sidebar:
+                _open_renewals_from_sidebar(page)
+                _dismiss_renewal_popups(page)
+            try:
+                tab = _visible_control(page, _RENEWED_TAB_NAME, 12_000, ("tab", "button", "link"))
+            except PlaywrightTimeout:
+                if used_sidebar:
+                    raise
+                # The URL can already be /renewal while the SPA has not
+                # rendered its tab strip. Re-enter via the sidebar once.
+                _open_renewals_from_sidebar(page)
+                _dismiss_renewal_popups(page)
+                tab = _visible_control(page, _RENEWED_TAB_NAME, 12_000, ("tab", "button", "link"))
+            if _stop_requested():
+                raise RuntimeError("Stop requested before selecting Renewed schedules.")
+            if not _on_renewals_page(page):
+                raise RuntimeError("Renewed tab found outside the expected Renewals page.")
+            stage = "select and confirm Renewed tab"
+            _dismiss_renewal_popups(page)
+            tab.click(timeout=5_000)
+            _wait_for_renewed_view(page)
+            log("✅ Renewed tab opened and confirmed.")
+            return
+        except PortalLoginRequired:
+            chrome.save_snapshot(page, "renewed schedule login required")
+            raise
+        except Exception as exc:
+            if _stop_requested():
+                raise RuntimeError("Stop requested while opening Renewed schedules.") from exc
+            last_error = exc
+            # Do not log URLs with query parameters, page contents or customer data.
+            log(f"⚠️ Renewed navigation attempt {attempt}/2 failed at '{stage}' ({type(exc).__name__}).")
+    # Same local snapshot mechanism used by the health check, before Chrome closes.
+    snapshot = chrome.save_snapshot(page, "renewed schedule navigation failed")
+    hint = f" Local snapshot: {snapshot}." if snapshot else ""
+    raise RuntimeError(
+        "Could not open and confirm the Renewed tab after 2 attempts. "
+        "Check the portal login and Renewals page, then retry." + hint
+    ) from last_error
+
+
 def _apply_renewed_filter(page) -> None:
-    # Click the Renewed tab
-    try:
-        tab = page.get_by_text(TAB_RENEWED, exact=True).first
-        tab.wait_for(state="visible", timeout=15_000)
-        tab.click()
-        time.sleep(2)
-    except Exception as e:
-        raise RuntimeError(f"Could not open Renewed tab: {e}")
+    _open_renewed_tab(page)
 
     label = FILTER_LABELS.get(RENEWED_FILTER, "Last 15 days")
     try:
-        # On wide viewports ATOM Pro already displays the "Renewed In" dropdown directly;
-        # only open "Filters" drawer if "Renewed In" is not already visible.
-        ri = page.get_by_text("Renewed In", exact=False).first
-        if not ri.is_visible(timeout=2000):
-            btn = page.get_by_text("Filters", exact=True).first
-            if btn.is_visible(timeout=2500):
-                btn.click(timeout=5000)
-                time.sleep(0.8)
-            ri = page.get_by_text("Renewed In", exact=False).first
+        # Wide viewports expose the dropdown; compact ones have a Filters drawer.
+        ri = page.get_by_text(_RENEWED_FILTER_NAME).filter(visible=True).first
+        try:
+            ri.wait_for(state="visible", timeout=2_000)
+        except PlaywrightTimeout:
+            _visible_control(page, "Filters", 5_000, ("button",)).click(timeout=5_000)
+            ri.wait_for(state="visible", timeout=5_000)
+        ri.click(timeout=3_000)
 
-        if ri.is_visible(timeout=2500):
-            ri.click(timeout=3000)
-            time.sleep(0.6)
-
-        opt = page.get_by_text(label, exact=True).first
-        if opt.is_visible(timeout=3000):
-            opt.click(timeout=3000)
-            time.sleep(0.6)
+        _visible_control(page, label, 5_000, ("option", "button")).click(timeout=3_000)
 
         if RENEWED_FILTER == "custom" and SCHEDULE_FROM and SCHEDULE_TO:
             inputs = page.locator("input[type='date'], input[placeholder*='DD'], input[placeholder*='dd']")
-            if inputs.count() >= 2:
-                inputs.nth(0).fill(SCHEDULE_FROM)
-                inputs.nth(1).fill(SCHEDULE_TO)
-                time.sleep(0.4)
+            inputs = inputs.filter(visible=True)
+            inputs.nth(0).wait_for(state="visible", timeout=5_000)
+            inputs.nth(0).fill(SCHEDULE_FROM)
+            inputs.nth(1).wait_for(state="visible", timeout=5_000)
+            inputs.nth(1).fill(SCHEDULE_TO)
+            time.sleep(0.4)
 
-        apply_btn = page.get_by_role("button", name="Apply").first
-        if not apply_btn.is_visible(timeout=1500):
-            apply_btn = page.get_by_text("Apply", exact=True).first
-        if apply_btn.is_visible(timeout=1500):
-            apply_btn.click(timeout=5000)
+        apply_btn = page.get_by_role("button", name="Apply", exact=True).filter(visible=True).first
+        if not apply_btn.is_visible():
+            apply_btn = page.get_by_text("Apply", exact=True).filter(visible=True).first
+        if apply_btn.is_visible():
+            apply_btn.click(timeout=5_000)
         time.sleep(2.5)
-        log(f"✅ Applied Renewed filter: {label}")
+        log(f"✅ Selected Renewed filter: {label}")
     except Exception as e:
-        log(f"⚠️  Portal filter click skipped ({e}); Python date window ({label}) will enforce exact dates.")
+        log(f"⚠️  Portal date filter could not be applied ({type(e).__name__}); "
+            f"Python date window ({label}) will exclude out-of-range cards, but the list may be incomplete.")
+    # The filter interaction itself can cause a redirect. Never extract the
+    # upcoming list or an expired login page as a successful renewed scrape.
+    try:
+        _wait_for_renewed_view(page)
+    except Exception as e:
+        chrome.save_snapshot(page, "renewed schedule view lost after filter")
+        raise RuntimeError("Renewed view was lost after filtering; no schedules will be read.") from e
 
 
 def _extract_visible_renewed_cards(page) -> list:
@@ -565,15 +699,16 @@ def fetch_schedules() -> bool:
             except Exception:
                 pass
 
-            page.goto(f"{PORTAL_URL}{PORTAL_RENEWAL_PATH}", wait_until="domcontentloaded", timeout=60_000)
-            _wait_for_portal_ready(page)
-            if PORTAL_RENEWAL_PATH not in (page.url or ""):
-                page.goto(f"{PORTAL_URL}{PORTAL_RENEWAL_PATH}", wait_until="domcontentloaded", timeout=60_000)
-                time.sleep(2)
-
-            detail_page = ctx.new_page()
+            detail_page = None
             try:
                 if SCHEDULE_FALLBACK_LIST:
+                    # Keep the certificate lookup flow independent of Renewed-tab navigation.
+                    page.goto(f"{PORTAL_URL}{PORTAL_RENEWAL_PATH}", wait_until="domcontentloaded", timeout=60_000)
+                    _wait_for_portal_ready(page)
+                    if PORTAL_RENEWAL_PATH not in (page.url or ""):
+                        page.goto(f"{PORTAL_URL}{PORTAL_RENEWAL_PATH}", wait_until="domcontentloaded", timeout=60_000)
+                        time.sleep(2)
+                    detail_page = ctx.new_page()
                     fallback_items = json.loads(SCHEDULE_FALLBACK_LIST)
                     for item in fallback_items:
                         if _stop_requested():
@@ -604,7 +739,9 @@ def fetch_schedules() -> bool:
                             log(f"  ✅ Downloaded via Certificate of Insurance: {target_name}")
                     return True
 
+                # Do not open another foreground tab before the list is ready.
                 _apply_renewed_filter(page)
+                detail_page = ctx.new_page()
                 seen_keys = set()
                 stale_rounds = 0
 
@@ -612,6 +749,10 @@ def fetch_schedules() -> bool:
                     if _stop_requested():
                         log("🛑 Stop requested — ending schedule fetch cleanly.")
                         break
+                    # A redirect during a long run is not an empty result.
+                    if not _on_renewals_page(page) or _is_login_page(page):
+                        chrome.save_snapshot(page, "renewed schedule navigation lost")
+                        raise RuntimeError("Renewals page was lost during schedule fetch; retry after signing in.")
                     cards = _extract_visible_renewed_cards(page)
                     added_this_round = 0
 
@@ -692,7 +833,8 @@ def fetch_schedules() -> bool:
                     time.sleep(1.0)
             finally:
                 try:
-                    detail_page.close()
+                    if detail_page is not None:
+                        detail_page.close()
                 except Exception:
                     pass
                 try:

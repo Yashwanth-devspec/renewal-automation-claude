@@ -1,1 +1,1 @@
-2026-12-21 — Hotfix: add missing customers.title_case helper so Renewed Schedules loads and schedule PDF extraction works.
+2026-12-21 — Hotfix: recover Renewed schedules navigation after portal redirects, wait for the visible tab, respect Stop, and save local failure diagnostics.
