@@ -1236,10 +1236,9 @@ def generate_portfolio_html(
 
 def _attach_schedule_pdfs_and_links(base_pdf: bytes, rows: List[Dict[str, Any]]) -> bytes:
     """
-    Extract ONLY the 1-page Section 80D certificate from each renewed policy's Schedule PDF
-    (instead of appending the entire multi-page bond), embed the full Policy Bond PDF as a
-    PDF file attachment, and wire the card buttons to jump to the 80D page or open the
-    embedded Policy Bond attachment.
+    Keep the portfolio PDF strictly 1 page (no appended 80D or Policy Bond pages).
+    Embed the Policy Bond PDF as a PDF file attachment for desktop viewers without
+    adding visible pages.
     """
     attachments = []
     seen_paths = set()
@@ -1250,59 +1249,26 @@ def _attach_schedule_pdfs_and_links(base_pdf: bytes, rows: List[Dict[str, Any]])
         seen_paths.add(spath)
         pno = str(r.get("current_policy_no") or r.get("policy_no") or "").strip()
         orig_pno = str(r.get("policy_no") or "").strip()
-        sec80d_page = r.get("sec80d_page")
-        attachments.append((pno, orig_pno, spath, sec80d_page))
+        attachments.append((pno, orig_pno, spath))
     if not attachments:
         return base_pdf
 
     try:
         import io
         import pypdf
-        from pypdf.generic import ArrayObject, NameObject
 
         writer = pypdf.PdfWriter()
         base_reader = pypdf.PdfReader(io.BytesIO(base_pdf))
         for page in base_reader.pages:
             writer.add_page(page)
 
-        targets_80d: Dict[str, int] = {}
-        for pno, orig_pno, spath, sec80d_page in attachments:
+        for pno, orig_pno, spath in attachments:
             try:
                 with open(spath, "rb") as f:
                     bond_bytes = f.read()
-                bond_name = f"Policy_Bond_{pno or orig_pno}.pdf"
-                writer.add_attachment(bond_name, bond_bytes)
-
-                sched_reader = pypdf.PdfReader(io.BytesIO(bond_bytes))
-                if not sched_reader.pages:
-                    continue
-                if isinstance(sec80d_page, int) and 1 <= sec80d_page <= len(sched_reader.pages):
-                    page_idx = len(writer.pages)
-                    writer.add_page(sched_reader.pages[sec80d_page - 1])
-                    for key in {pno, orig_pno}:
-                        if key:
-                            targets_80d[f"80d/{urllib.parse.quote(key)}"] = page_idx
+                writer.add_attachment(f"Policy_Bond_{pno or orig_pno}.pdf", bond_bytes)
             except Exception:
                 continue
-
-        if targets_80d and len(writer.pages) > 0:
-            first_page = writer.pages[0]
-            annots = first_page.get("/Annots")
-            if annots:
-                for annot_ref in annots:
-                    annot = annot_ref.get_object()
-                    action = annot.get("/A")
-                    if not action:
-                        continue
-                    uri = str(action.get("/URI") or "")
-                    prefix = "https://starrenewals.internal/"
-                    if uri.startswith(prefix):
-                        key = uri[len(prefix):]
-                        if key in targets_80d:
-                            target_page = writer.pages[targets_80d[key]]
-                            annot[NameObject("/Dest")] = ArrayObject([target_page.indirect_reference, NameObject("/Fit")])
-                            if NameObject("/A") in annot:
-                                del annot[NameObject("/A")]
 
         out = io.BytesIO()
         writer.write(out)
