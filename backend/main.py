@@ -1782,7 +1782,7 @@ def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = D
             media_type="text/html; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
-    pdf_bytes = render_portfolio_pdf(html_content)
+    pdf_bytes = render_portfolio_pdf(html_content, rows=matched_rows if p_mode == "renewed" else None)
     filename = f"{safe_title}_{datetime.now():%Y-%m-%d}.pdf"
     return Response(
         content=pdf_bytes,
@@ -2976,6 +2976,15 @@ def _schedule_rows(ws: Workspace) -> list:
                ORDER BY COALESCE(NULLIF(renewed_date, ''), to_date, updated_at) DESC, proposer_name ASC"""
         ).fetchall()]
         by_pno = {_clean_str(r["policy_no"]): r for r in rows}
+        db_members = {}
+        for m in conn.execute("SELECT policy_no, name, relation, dob FROM members ORDER BY policy_no, n").fetchall():
+            db_members.setdefault(_clean_str(m["policy_no"]), []).append({
+                "name": customers.title_case(m["name"] or ""),
+                "relation": (m["relation"] or "Insured").title(),
+                "dob": m["dob"] or "",
+                "age": "",
+                "id_card": "",
+            })
     finally:
         conn.close()
 
@@ -2999,6 +3008,17 @@ def _schedule_rows(ws: Workspace) -> list:
         bonus_val = r["cumulative_bonus"] or linked.get("cumulative_bonus") or ""
         mob_val = r["mobile"] or linked.get("mobile") or ""
 
+        sched_details = customers.extract_schedule_details(sched_path) if sched_path else {}
+        if sched_details.get("from_date"):
+            from_d = _iso_to_ddmmyyyy(sched_details["from_date"]) or from_d
+        if sched_details.get("to_date"):
+            to_d = _iso_to_ddmmyyyy(sched_details["to_date"]) or to_d
+        if sched_details.get("sum_insured") and not sum_val:
+            sum_val = sched_details["sum_insured"]
+        if sched_details.get("cumulative_bonus") and not bonus_val:
+            bonus_val = sched_details["cumulative_bonus"]
+        members_list = sched_details.get("members") or db_members.get(curr_pno) or db_members.get(pno) or []
+
         item = {
             "policy_no": pno,
             "current_policy_no": curr_pno,
@@ -3015,6 +3035,14 @@ def _schedule_rows(ws: Workspace) -> list:
             "has_schedule_pdf": bool(sched_path),
             "schedule_pdf_path": sched_path,
             "schedule_sent_at": sent_at,
+            "scheme": sched_details.get("scheme") or "",
+            "zone": sched_details.get("zone") or "",
+            "inception_date": sched_details.get("inception_date") or "",
+            "policy_year": sched_details.get("policy_year") or "",
+            "nominee": sched_details.get("nominee") or "",
+            "members": members_list,
+            "sec80d_page": sched_details.get("sec80d_page"),
+            "schedule_total_pages": sched_details.get("total_pages") or 0,
         }
         item["preview_message"] = p4.build_schedule_message(
             item, s.get("ADVISOR_NAME", ""), s.get("ADVISOR_COMPANY", "")

@@ -28,7 +28,7 @@ def _get_plan_meta(pt: str) -> dict:
             "benefits": [
                 "High-sum hospitalization buffer above base limit",
                 "Covers single & cumulative claims in a policy year",
-                "100% cashless in 14,000+ network hospitals",
+                "100% cashless in 16,000+ network hospitals",
                 "Sec 80D tax deduction & lifetime renewability",
             ],
         }
@@ -40,7 +40,7 @@ def _get_plan_meta(pt: str) -> dict:
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Complete cashless hospitalization, pre/post care, and health checkups",
-            "footer": "14,000+ cashless hospital network",
+            "footer": "16,000+ cashless hospital network",
             "benefits": [
                 "Zero room rent capping (any room up to Sum Insured)",
                 "100% automatic Sum Insured restoration",
@@ -56,7 +56,7 @@ def _get_plan_meta(pt: str) -> dict:
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Comprehensive family floater covering medical emergencies",
-            "footer": "14,000+ cashless hospital network",
+            "footer": "16,000+ cashless hospital network",
             "benefits": [
                 "Up to 3× automatic restoration of Sum Insured",
                 "Pre (60d) & Post (90d) hospitalization covered",
@@ -72,7 +72,7 @@ def _get_plan_meta(pt: str) -> dict:
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Advanced healthcare shield with enhanced bonus protection",
-            "footer": "14,000+ cashless hospital network",
+            "footer": "16,000+ cashless hospital network",
             "benefits": [
                 "Unlimited automatic restoration of Sum Insured",
                 "Zero room rent restriction (single / any room)",
@@ -88,7 +88,7 @@ def _get_plan_meta(pt: str) -> dict:
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Dedicated senior citizen protection with outpatient & inpatient cover",
-            "footer": "14,000+ cashless hospital network",
+            "footer": "16,000+ cashless hospital network",
             "benefits": [
                 "Priority senior care (inpatient & daycare procedures)",
                 "Outpatient consultation benefit at network hospitals",
@@ -104,12 +104,12 @@ def _get_plan_meta(pt: str) -> dict:
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Specialized protection for women & family with maternity and screening",
-            "footer": "14,000+ cashless hospital network",
+            "footer": "16,000+ cashless hospital network",
             "benefits": [
                 "Zero room rent capping & automatic restoration",
                 "Maternity, in-utero fetal surgery & newborn cover",
                 "Preventive women wellness & cancer screening",
-                "14,000+ cashless hospitals + Sec 80D tax relief",
+                "16,000+ cashless hospitals + Sec 80D tax relief",
             ],
         }
     elif "SUPERSTAR" in pt_norm or "SSTAR" in pt_norm:
@@ -120,7 +120,7 @@ def _get_plan_meta(pt: str) -> dict:
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Next-generation flexible health cover with Limitless Loyalty Bonus",
-            "footer": "14,000+ cashless hospital network",
+            "footer": "16,000+ cashless hospital network",
             "benefits": [
                 "Freeze-your-age premium advantage until first claim",
                 "No-claim Cumulative Bonus + Limitless Loyalty options",
@@ -152,7 +152,7 @@ def _get_plan_meta(pt: str) -> dict:
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Executive healthcare shield with zero room rent capping",
-            "footer": "14,000+ cashless hospital network",
+            "footer": "16,000+ cashless hospital network",
             "benefits": [
                 "No room rent restrictions across network hospitals",
                 "100% Sum Insured restoration & health check-ups",
@@ -169,9 +169,9 @@ def _get_plan_meta(pt: str) -> dict:
             "badge_class": "badge-base",
             "color": "indigo",
             "desc": "Active cashless hospitalization health insurance policy",
-            "footer": "14,000+ cashless hospital network",
+            "footer": "16,000+ cashless hospital network",
             "benefits": [
-                "Cashless hospitalization across 14,000+ hospitals",
+                "Cashless hospitalization across 16,000+ hospitals",
                 "Pre & post hospitalization medical bills covered",
                 "Daycare procedures & modern treatments included",
                 "Waiting period continuity & Sec 80D tax benefit",
@@ -379,6 +379,9 @@ def generate_portfolio_html(
     has_bonus = total_bonus > 0
     num_members = len(grouped_members)
     num_policies = len(rows)
+    total_insured_persons = sum(len(r.get("members") or []) for r in rows) or num_members
+    schemes = list(dict.fromkeys(str(r.get("scheme") or "").strip() for r in rows if str(r.get("scheme") or "").strip()))
+    scheme_label = " · ".join(schemes)
 
     # Earliest due / valid date (and range label when dates span multiple days)
     due_dates = []
@@ -432,7 +435,7 @@ def generate_portfolio_html(
         mix_parts.append(f"{n_topup} Top-Up")
     if n_pa:
         mix_parts.append(f"{n_pa} Accident Care")
-    mix_summary = " · ".join(mix_parts) or "Active Policies"
+    mix_summary = (f"{scheme_label} · " if scheme_label else "") + (" · ".join(mix_parts) or "Active Policies")
 
     # 1-Click WhatsApp Link
     if is_renewed:
@@ -515,6 +518,73 @@ def generate_portfolio_html(
                   <code class="font-mono text-slate-500">{prev_pno}</code>
                 </div>"""
 
+            sched_meta_rows = ""
+            if is_renewed:
+                row_scheme = html.escape(str(row.get("scheme") or "").strip())
+                row_zone = html.escape(str(row.get("zone") or "").strip())
+                row_inception = html.escape(str(row.get("inception_date") or "").strip())
+                row_year = html.escape(str(row.get("policy_year") or "").strip())
+                row_nominee = html.escape(str(row.get("nominee") or "").strip())
+                if row_scheme or row_zone:
+                    val = " · ".join(x for x in (row_scheme, row_zone) if x)
+                    sched_meta_rows += f"""
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-500">Scheme &amp; Zone:</span>
+                  <span class="font-semibold text-slate-800">{val}</span>
+                </div>"""
+                if row_year or row_inception:
+                    val = " · ".join(x for x in (row_year, f"Since {row_inception}" if row_inception else "") if x)
+                    sched_meta_rows += f"""
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-500">Policy Continuity:</span>
+                  <span class="font-semibold text-emerald-700">{val}</span>
+                </div>"""
+                if row_nominee:
+                    sched_meta_rows += f"""
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-500">Nominee:</span>
+                  <span class="font-medium text-slate-700">{row_nominee}</span>
+                </div>"""
+
+            row_members = row.get("members") or []
+            members_block_html = ""
+            if is_renewed and row_members:
+                m_chips = "".join(
+                    f'<div class="flex items-center justify-between gap-2 text-[11px] py-1 border-b border-slate-100 last:border-0">'
+                    f'<div><span class="font-semibold text-slate-800">{html.escape(str(m.get("name", "")))}</span> '
+                    f'<span class="text-slate-500">({html.escape(str(m.get("relation", "Insured")))}'
+                    f'{", " + html.escape(str(m.get("age", ""))) + "y" if m.get("age") else ""})</span></div>'
+                    f'<code class="font-mono text-[10px] text-slate-600 bg-white px-1.5 py-0.5 rounded border border-slate-200">{html.escape(str(m.get("id_card") or m.get("dob") or "Covered"))}</code>'
+                    f'</div>'
+                    for m in row_members
+                )
+                members_block_html = f"""
+              <div class="mt-3 p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+                <div class="flex items-center justify-between mb-1.5">
+                  <span class="text-[10px] font-bold uppercase tracking-wider text-slate-700">Insured Persons Covered ({len(row_members)})</span>
+                  <span class="text-[10px] font-semibold text-emerald-700">Health Card IDs</span>
+                </div>
+                <div>{m_chips}</div>
+              </div>"""
+
+            doc_links_html = ""
+            if is_renewed and (row.get("has_schedule_pdf") or row.get("schedule_pdf_path")):
+                pno_q = urllib.parse.quote(policy_no)
+                btn_80d = ""
+                if row.get("sec80d_page") or row.get("schedule_pdf_path"):
+                    btn_80d = f"""
+                  <a href="https://starrenewals.internal/80d/{pno_q}" class="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] text-center transition">
+                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 14l6-6m-5.5.5h.01m4.99 5h.01M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16l3.5-2 3.5 2 3.5-2 3.5 2z"/></svg>
+                    Sec 80D Tax Certificate
+                  </a>"""
+                doc_links_html = f"""
+              <div class="mt-3 flex flex-wrap gap-2">
+                <a href="https://starrenewals.internal/bond/{pno_q}" class="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] text-center transition">
+                  <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                  View Policy Bond
+                </a>{btn_80d}
+              </div>"""
+
             benefits_html = ""
             if is_renewed and meta.get("benefits"):
                 b_items = "".join(
@@ -527,6 +597,9 @@ def generate_portfolio_html(
               <div class="mt-3 p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/70">
                 <div class="text-[10px] font-bold uppercase tracking-wider text-emerald-800 mb-1.5">Key Benefits Included In Your Plan</div>
                 <ul class="space-y-1">{b_items}</ul>
+              </div>
+              <div class="mt-2.5 px-2.5 py-2 rounded-lg bg-blue-50/70 border border-blue-200/70 text-[10px] text-blue-900 leading-relaxed">
+                <strong>24/7 Cashless Claim Desk:</strong> Call <strong>1800-425-2255 / 1800-102-4477</strong> or N Shiva within <strong>24 hrs</strong> of admission with your Health Card ID &amp; Govt Photo ID.
               </div>"""
 
             prem_badge_html = (
@@ -565,8 +638,8 @@ def generate_portfolio_html(
                 <div class="flex items-center justify-between">
                   <span class="text-slate-500">{date_label}</span>
                   <span class="{date_cls}">{validity_display}</span>
-                </div>
-              </div>{benefits_html}
+                </div>{sched_meta_rows}
+              </div>{members_block_html}{doc_links_html}{benefits_html}
             </div>
 
             <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
@@ -720,7 +793,7 @@ def generate_portfolio_html(
           <div class="text-2xl sm:text-3xl font-black text-white mt-1">{cover_display}</div>
           <div class="text-[11px] text-cyan-400 mt-1.5 flex items-center gap-1 font-medium">
             <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-            14,000+ Cashless Network Hospitals
+            16,000+ Cashless Network Hospitals
           </div>
         </div>"""
         bonus_banner_html = ""
@@ -733,7 +806,7 @@ def generate_portfolio_html(
             f'<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>'
             f'RENEWED &amp; ACTIVE PROTECTION PORTFOLIO · {current_year}–{current_year + 1} ✓</div>'
         )
-        hero_sub_html = "Thank you for renewing! All active Star Health policies below are confirmed paid with 100% continuity of waiting periods, earned Cumulative Bonuses, and 14,000+ cashless hospital protection."
+        hero_sub_html = "Thank you for renewing! All active Star Health policies below are confirmed paid with 100% continuity of waiting periods, earned Cumulative Bonuses, and 16,000+ cashless hospital protection."
         kpi_prem_card_html = f"""
         <div class="glass-card rounded-2xl p-5 border-emerald-400/30 bg-emerald-500/[0.06]">
           <div class="text-xs font-medium text-emerald-300/90">Annual Premium Paid ✓</div>
@@ -887,7 +960,7 @@ def generate_portfolio_html(
 
         <div class="glass-card rounded-2xl p-5">
           <div class="text-xs font-medium text-slate-400">Insured Members</div>
-          <div class="text-2xl sm:text-3xl font-black text-white mt-1">{num_members} {'Member' if num_members == 1 else 'Members'}</div>
+          <div class="text-2xl sm:text-3xl font-black text-white mt-1">{total_insured_persons} {'Member' if total_insured_persons == 1 else 'Members'}</div>
           <div class="text-[11px] text-slate-400 mt-1.5">{mix_summary}</div>
         </div>
 
@@ -1079,7 +1152,7 @@ def generate_portfolio_html(
               <strong class="text-white text-sm font-bold">Star Health Insurance</strong>
             </div>
             <p class="text-[11px] text-slate-300 leading-relaxed">
-              Family floaters, senior citizen policies, Super Surplus top-ups &amp; Personal Accident cover with 14,000+ cashless hospitals &amp; claim support.
+              Family floaters, senior citizen policies, Super Surplus top-ups &amp; Personal Accident cover with 16,000+ cashless hospitals &amp; claim support.
             </p>
           </div>
 
@@ -1105,7 +1178,7 @@ def generate_portfolio_html(
         <div class="text-[11px] uppercase tracking-wider font-bold text-slate-500">{sticky_prem_label}</div>
         <div class="flex items-baseline gap-2">
           <span class="text-2xl font-black text-slate-900">₹{_fmt_currency(total_premium)}</span>
-          <span class="text-xs text-slate-500">for all {num_policies} {'policy' if num_policies == 1 else 'policies'} ({num_members} insured {'member' if num_members == 1 else 'members'})</span>
+          <span class="text-xs text-slate-500">for all {num_policies} {'policy' if num_policies == 1 else 'policies'} ({total_insured_persons} insured {'member' if total_insured_persons == 1 else 'members'}{f' · {scheme_label}' if scheme_label else ''})</span>
         </div>
       </div>
 
@@ -1153,13 +1226,89 @@ def generate_portfolio_html(
     return html_out
 
 
-def render_portfolio_pdf(html_content: str) -> bytes:
+def _attach_schedule_pdfs_and_links(base_pdf: bytes, rows: List[Dict[str, Any]]) -> bytes:
+    """
+    Append each renewed policy's Schedule PDF (including its Section 80D certificate page)
+    after the portfolio summary page and rewrite internal button URIs into native PDF GoTo
+    page links so tapping 'View Policy Bond' or 'Sec 80D Tax Certificate' works offline in
+    any mobile or desktop PDF viewer.
+    """
+    attachments = []
+    seen_paths = set()
+    for r in rows:
+        spath = str(r.get("schedule_pdf_path") or "").strip()
+        if not spath or not os.path.exists(spath) or spath in seen_paths:
+            continue
+        seen_paths.add(spath)
+        pno = str(r.get("current_policy_no") or r.get("policy_no") or "").strip()
+        orig_pno = str(r.get("policy_no") or "").strip()
+        sec80d_page = r.get("sec80d_page")
+        attachments.append((pno, orig_pno, spath, sec80d_page))
+    if not attachments:
+        return base_pdf
+
+    try:
+        import io
+        import pypdf
+        from pypdf.generic import ArrayObject, DictionaryObject, NameObject
+
+        writer = pypdf.PdfWriter()
+        base_reader = pypdf.PdfReader(io.BytesIO(base_pdf))
+        for page in base_reader.pages:
+            writer.add_page(page)
+
+        targets: Dict[str, int] = {}
+        for pno, orig_pno, spath, sec80d_page in attachments:
+            try:
+                sched_reader = pypdf.PdfReader(spath)
+                if not sched_reader.pages:
+                    continue
+                start_idx = len(writer.pages)
+                for spage in sched_reader.pages:
+                    writer.add_page(spage)
+                for key in {pno, orig_pno}:
+                    if key:
+                        targets[f"bond/{urllib.parse.quote(key)}"] = start_idx
+                        if isinstance(sec80d_page, int) and 1 <= sec80d_page <= len(sched_reader.pages):
+                            targets[f"80d/{urllib.parse.quote(key)}"] = start_idx + (sec80d_page - 1)
+                        else:
+                            targets[f"80d/{urllib.parse.quote(key)}"] = start_idx
+            except Exception:
+                continue
+
+        if targets and len(writer.pages) > 0:
+            first_page = writer.pages[0]
+            annots = first_page.get("/Annots")
+            if annots:
+                for annot_ref in annots:
+                    annot = annot_ref.get_object()
+                    action = annot.get("/A")
+                    if not action:
+                        continue
+                    uri = str(action.get("/URI") or "")
+                    prefix = "https://starrenewals.internal/"
+                    if uri.startswith(prefix):
+                        key = uri[len(prefix):]
+                        if key in targets:
+                            target_page = writer.pages[targets[key]]
+                            annot[NameObject("/Dest")] = ArrayObject([target_page.indirect_reference, NameObject("/Fit")])
+                            if NameObject("/A") in annot:
+                                del annot[NameObject("/A")]
+
+        out = io.BytesIO()
+        writer.write(out)
+        return out.getvalue()
+    except Exception:
+        return base_pdf
+
+
+def render_portfolio_pdf(html_content: str, rows: Optional[List[Dict[str, Any]]] = None) -> bytes:
     """
     Render the VIP portfolio HTML into a seamless, continuous 1-page scrollable PDF
     (no A4 page cuts or white break lines across cards), preserving full dark-navy styling,
     logos, member cards, and clickable WhatsApp / Call links.
-    Scales cleanly for large member lists so everything stays on 1 continuous scroll page
-    until Chrome's 14,400pt PDF spec ceiling.
+    When `rows` with `schedule_pdf_path` are provided (renewed mode), appends the official
+    Policy Bond & Section 80D Certificate pages and wires internal GoTo links.
     """
     import math
     from playwright.sync_api import sync_playwright
@@ -1191,7 +1340,7 @@ def render_portfolio_pdf(html_content: str) -> bytes:
             pdf_w = int(round(vp_width * scale))
             pdf_h = math.ceil(scroll_h * scale) + 4
             if pdf_h <= 14200:
-                return page.pdf(
+                pdf_bytes = page.pdf(
                     width=f"{pdf_w}px",
                     height=f"{pdf_h}px",
                     scale=scale,
@@ -1199,15 +1348,20 @@ def render_portfolio_pdf(html_content: str) -> bytes:
                     margin={"top": "0px", "bottom": "0px", "left": "0px", "right": "0px"},
                     prefer_css_page_size=False,
                 )
-            return page.pdf(
-                format="A4",
-                scale=0.80,
-                print_background=True,
-                margin={"top": "8mm", "bottom": "8mm", "left": "6mm", "right": "6mm"},
-                prefer_css_page_size=False,
-            )
+            else:
+                pdf_bytes = page.pdf(
+                    format="A4",
+                    scale=0.80,
+                    print_background=True,
+                    margin={"top": "8mm", "bottom": "8mm", "left": "6mm", "right": "6mm"},
+                    prefer_css_page_size=False,
+                )
         finally:
             browser.close()
+
+    if rows:
+        return _attach_schedule_pdfs_and_links(pdf_bytes, rows)
+    return pdf_bytes
 
 
 def _inject_xlsx_cached_values(xlsx_bytes: bytes, sheet_cached: Dict[str, Dict[str, int]]) -> bytes:

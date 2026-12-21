@@ -73,5 +73,46 @@ class TestPortfolioGenerator(unittest.TestCase):
         self.assertNotIn("18% GST", html)
         self.assertNotIn("Sum Insured", html)
 
+    def test_renewed_portfolio_shows_new_validity_members_scheme_16k_and_doc_links(self):
+        rows = [
+            {
+                "name": "RAVI KUMAR",
+                "policy_no": "2831000000000001",
+                "prev_policy_no": "1128000000000001",
+                "from_date": "16-12-2026",
+                "to_date": "15-12-2027",
+                "expiry_date": "15-12-2026",
+                "mobile": "9876543210",
+                "premium": "32,262",
+                "sum_insured": "20,00,000",
+                "cumulative_bonus": "5,00,000",
+                "product_type": "STAR HEALTH ASSURE INSURANCE POLICY",
+                "scheme": "2A+2C",
+                "zone": "ZONE D",
+                "inception_date": "15-Dec-2014",
+                "policy_year": "Twelveth Year",
+                "nominee": "Lakshmi (Spouse · 100%)",
+                "members": [
+                    {"name": "Ravi Kumar", "relation": "Self", "age": "44", "id_card": "3946785-1"},
+                    {"name": "Lakshmi", "relation": "Spouse", "age": "39", "id_card": "3946785-2"},
+                    {"name": "Bhaavani", "relation": "Daughter", "age": "16", "id_card": "3946785-3"},
+                    {"name": "Tanush", "relation": "Son", "age": "13", "id_card": "3946785-4"},
+                ],
+                "has_schedule_pdf": True,
+                "sec80d_page": 5,
+            }
+        ]
+        html = generate_portfolio_html(rows, "Ravi Kumar", portfolio_mode="renewed")
+        self.assertIn("15-Dec-2027", html)
+        self.assertIn("16-12-2026 → 15-12-2027", html)
+        self.assertIn("4 Members", html)
+        self.assertIn("2A+2C", html)
+        self.assertIn("16,000+", html)
+        self.assertNotIn("14,000+", html)
+        self.assertIn("View Policy Bond", html)
+        self.assertIn("Sec 80D Tax Certificate", html)
+        self.assertIn("3946785-4", html)
+        self.assertIn("Lakshmi (Spouse · 100%)", html)
+
 if __name__ == "__main__":
     unittest.main()

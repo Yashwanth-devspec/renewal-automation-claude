@@ -901,22 +901,123 @@ def extract_schedule_period(pdf_path: str) -> dict:
         reader = pypdf.PdfReader(pdf_path)
         if not reader.pages:
             return out
-        txt = (reader.pages[0].extract_text() or "").replace("\xa0", " ")
-        m = re.search(
-            r"(?:Period\s+of\s+Insurance|Policy\s+Period)[^\d]*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})\s*(?:to|–|-)\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})",
-            txt,
-            re.IGNORECASE,
-        )
-        if not m:
+        for page in reader.pages[:4]:
+            txt = (page.extract_text() or "").replace("\xa0", " ")
             m = re.search(
-                r"From\s*[:\-]?\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4}).{0,40}?(?:To|Expiry)\s*[:\-]?\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})",
+                r"(?:Period\s+of\s+Insurance|Policy\s+Period)[^\d]*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})\s*(?:to|–|-)\s*(?:Midnight\s+of\s*)?(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})",
                 txt,
-                re.IGNORECASE | re.DOTALL,
+                re.IGNORECASE,
             )
-        if m:
-            out["from_date"] = iso_date(m.group(1))
-            out["to_date"] = iso_date(m.group(2))
+            if not m:
+                m = re.search(
+                    r"From\s*[:\-]?\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4}).{0,60}?(?:To|Expiry)\s*[:\-]?\s*(?:Midnight\s+of\s*)?(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})",
+                    txt,
+                    re.IGNORECASE | re.DOTALL,
+                )
+            if m:
+                out["from_date"] = iso_date(m.group(1))
+                out["to_date"] = iso_date(m.group(2))
+                if out["from_date"] and out["to_date"]:
+                    break
     except Exception:
         pass
     return out
+
+
+def extract_schedule_details(pdf_path: str) -> dict:
+    """Extract period, scheme (e.g. 2A+2C), zone, tenure, nominee, insured members, and 80D page from a Star Health schedule PDF."""
+    details: dict = {
+        "from_date": "",
+        "to_date": "",
+        "scheme": "",
+        "zone": "",
+        "inception_date": "",
+        "policy_year": "",
+        "sum_insured": "",
+        "cumulative_bonus": "",
+        "nominee": "",
+        "members": [],
+        "sec80d_page": None,
+        "total_pages": 0,
+    }
+    if not pdf_path or not os.path.exists(pdf_path):
+        return details
+    try:
+        import pypdf
+        reader = pypdf.PdfReader(pdf_path)
+        details["total_pages"] = len(reader.pages)
+        period = extract_schedule_period(pdf_path)
+        details["from_date"] = period["from_date"]
+        details["to_date"] = period["to_date"]
+
+        all_texts = [(p.extract_text() or "").replace("\xa0", " ") for p in reader.pages]
+        joined = "\n".join(all_texts)
+
+        # Scheme (e.g. 2A+2C), Zone, Inception, Policy Category
+        if m := re.search(r"Scheme\s+Description\s*[:\-]?\s*([0-9]+\s*A(?:\s*\+\s*[0-9]+\s*C)?|[A-Za-z0-9+/]+)", joined, re.IGNORECASE):
+            details["scheme"] = re.sub(r"\s+", "", m.group(1).upper())
+        if m := re.search(r"Zone\s*[:\-]?\s*(ZONE\s*[A-Z0-9]+|[A-Z0-9]+)", joined, re.IGNORECASE):
+            details["zone"] = re.sub(r"\s+", " ", m.group(1).strip().upper())
+        if m := re.search(r"Date\s+of\s+Inception\s+of\s+first\s+policy\s*[:\-]?\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})", joined, re.IGNORECASE):
+            details["inception_date"] = m.group(1).strip()
+        if m := re.search(r"Policy\s+Category\s*[:\-]?\s*([A-Za-z0-9 ]+?Year)", joined, re.IGNORECASE):
+            details["policy_year"] = m.group(1).strip()
+        if m := re.search(r"(?:Basic\s+Floater\s+Sum\s+Insured|Basic\s+Sum\s+Insured)\s*[:\-]?\s*(?:Rs\.?|₹)?\s*([\d,]+)", joined, re.IGNORECASE):
+            details["sum_insured"] = m.group(1).replace(",", "").strip()
+        if m := re.search(r"(?:Cumulative\s+)?Bonus\s*[:\-]?\s*(?:Rs\.?|₹)?\s*([\d,]+)", joined, re.IGNORECASE):
+            details["cumulative_bonus"] = m.group(1).replace(",", "").strip()
+
+        # Nominee (e.g. 1 LAKSHMI Spouse 39 100)
+        if m := re.search(r"Nominee\s+Details.*?1\s+([A-Z][A-Z .]+?)\s+(Spouse|Son|Daughter|Father|Mother|Self|Brother|Sister|Wife|Husband)\s+(\d{1,3})\s+(\d{1,3})", joined, re.IGNORECASE | re.DOTALL):
+            details["nominee"] = f"{title_case(m.group(1).strip())} ({m.group(2).title()} · {m.group(4)}%)"
+
+        # Section 80D page (1-indexed)
+        for idx, txt in enumerate(all_texts, start=1):
+            if re.search(r"Section\s*80\s*D|80\s*D\s+of\s+Income\s+Tax", txt, re.IGNORECASE):
+                details["sec80d_page"] = idx
+                break
+
+        # Insured persons (from Details of Insured Persons or Customer Identity Card)
+        members = []
+        seen_ids = set()
+        # Pattern matches rows like: "1 G RAMA KRISHNA REDDY Male 25-Feb-1982 44 Self 3946785-1 15-Dec-2014"
+        for m in re.finditer(
+            r"\b\d{1,2}\s+([A-Z][A-Z .]{1,50}?)\s+(Male|Female|Other)\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(\d{1,3})\s+(Self|Spouse|Son|Daughter|Father|Mother|Wife|Husband|Brother|Sister|Child)\s+([0-9A-Za-z-]+)",
+            joined,
+            re.IGNORECASE,
+        ):
+            cid = m.group(6).strip()
+            if cid in seen_ids:
+                continue
+            seen_ids.add(cid)
+            members.append({
+                "name": title_case(m.group(1).strip(" .")),
+                "gender": m.group(2).title(),
+                "dob": m.group(3),
+                "age": m.group(4),
+                "relation": m.group(5).title(),
+                "id_card": cid,
+            })
+        if not members:
+            # Fallback to Customer Identity Card rows: "NAME 25-Feb-1982 Male 3946785-1"
+            for m in re.finditer(
+                r"([A-Z][A-Z .]{2,50}?)\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(Male|Female|Other)\s+(\d{4,}-\d+)",
+                joined,
+            ):
+                cid = m.group(4).strip()
+                if cid in seen_ids:
+                    continue
+                seen_ids.add(cid)
+                members.append({
+                    "name": title_case(m.group(1).strip(" .")),
+                    "gender": m.group(3).title(),
+                    "dob": m.group(2),
+                    "age": "",
+                    "relation": "Insured",
+                    "id_card": cid,
+                })
+        details["members"] = members
+    except Exception:
+        pass
+    return details
 
