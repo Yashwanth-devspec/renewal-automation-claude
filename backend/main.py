@@ -3013,9 +3013,9 @@ def _schedule_rows(ws: Workspace) -> list:
             from_d = _iso_to_ddmmyyyy(sched_details["from_date"]) or from_d
         if sched_details.get("to_date"):
             to_d = _iso_to_ddmmyyyy(sched_details["to_date"]) or to_d
-        if sched_details.get("sum_insured") and not sum_val:
+        if sched_details.get("sum_insured") and int(sched_details["sum_insured"] or 0) > 0:
             sum_val = sched_details["sum_insured"]
-        if sched_details.get("cumulative_bonus") and not bonus_val:
+        if sched_details.get("cumulative_bonus") and int(sched_details["cumulative_bonus"] or 0) > 0:
             bonus_val = sched_details["cumulative_bonus"]
         members_list = sched_details.get("members") or db_members.get(curr_pno) or db_members.get(pno) or []
 

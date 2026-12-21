@@ -953,23 +953,24 @@ def extract_schedule_details(pdf_path: str) -> dict:
         all_texts = [(p.extract_text() or "").replace("\xa0", " ") for p in reader.pages]
         joined = "\n".join(all_texts)
 
-        # Scheme (e.g. 2A+2C), Zone, Inception, Policy Category
-        if m := re.search(r"Scheme\s+Description\s*[:\-]?\s*([0-9]+\s*A(?:\s*\+\s*[0-9]+\s*C)?|[A-Za-z0-9+/]+)", joined, re.IGNORECASE):
+        # Scheme (e.g. 2A+2C), Inception, Policy Category (strict single-line matches)
+        if m := re.search(r"Scheme\s+Description\s*[:\-][ \t]*([0-9]+\s*A(?:\s*\+\s*[0-9]+\s*C)?|Individual|Floater)\b", joined, re.IGNORECASE):
             details["scheme"] = re.sub(r"\s+", "", m.group(1).upper())
-        if m := re.search(r"Zone\s*[:\-]?\s*(ZONE\s*[A-Z0-9]+|[A-Z0-9]+)", joined, re.IGNORECASE):
-            details["zone"] = re.sub(r"\s+", " ", m.group(1).strip().upper())
-        if m := re.search(r"Date\s+of\s+Inception\s+of\s+first\s+policy\s*[:\-]?\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})", joined, re.IGNORECASE):
+        if m := re.search(r"Date\s+of\s+Inception\s+of\s+first\s+policy\s*[:\-][ \t]*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{4})", joined, re.IGNORECASE):
             details["inception_date"] = m.group(1).strip()
-        if m := re.search(r"Policy\s+Category\s*[:\-]?\s*([A-Za-z0-9 ]+?Year)", joined, re.IGNORECASE):
-            details["policy_year"] = m.group(1).strip()
-        if m := re.search(r"(?:Basic\s+Floater\s+Sum\s+Insured|Basic\s+Sum\s+Insured)\s*[:\-]?\s*(?:Rs\.?|₹)?\s*([\d,]+)", joined, re.IGNORECASE):
+        if m := re.search(r"Policy\s+Category\s*[:\-][ \t]*([A-Za-z0-9 ]{2,25}?\bYear)\b", joined, re.IGNORECASE):
+            cat = m.group(1).strip()
+            details["policy_year"] = re.sub(r"\bTwelveth\b", "Twelfth", cat, flags=re.IGNORECASE)
+        if m := re.search(r"(?:Basic\s+Floater\s+Sum\s+Insured|Basic\s+Sum\s+Insured)\s*[:\-][ \t]*(?:Rs\.?|₹)\s*([\d,]+)", joined, re.IGNORECASE):
             details["sum_insured"] = m.group(1).replace(",", "").strip()
-        if m := re.search(r"(?:Cumulative\s+)?Bonus\s*[:\-]?\s*(?:Rs\.?|₹)?\s*([\d,]+)", joined, re.IGNORECASE):
+        if m := re.search(r"(?:Cumulative\s+)?Bonus\s*[:\-][ \t]*(?:Rs\.?|₹)\s*([\d,]+)", joined, re.IGNORECASE):
             details["cumulative_bonus"] = m.group(1).replace(",", "").strip()
 
-        # Nominee (e.g. 1 LAKSHMI Spouse 39 100)
-        if m := re.search(r"Nominee\s+Details.*?1\s+([A-Z][A-Z .]+?)\s+(Spouse|Son|Daughter|Father|Mother|Self|Brother|Sister|Wife|Husband)\s+(\d{1,3})\s+(\d{1,3})", joined, re.IGNORECASE | re.DOTALL):
-            details["nominee"] = f"{title_case(m.group(1).strip())} ({m.group(2).title()} · {m.group(4)}%)"
+        # Nominee (bounded window so blank tables never match across sections)
+        if m := re.search(r"Nominee\s+Details.{0,180}?\b1\s+([A-Z][A-Z .]{1,40}?)\s+(Spouse|Son|Daughter|Father|Mother|Self|Brother|Sister|Wife|Husband)\s+(\d{1,3})\s+(\d{1,3})\b", joined, re.IGNORECASE | re.DOTALL):
+            pct = int(m.group(4))
+            if 1 <= pct <= 100:
+                details["nominee"] = f"{title_case(m.group(1).strip())} ({m.group(2).title()} · {pct}%)"
 
         # Section 80D page (1-indexed)
         for idx, txt in enumerate(all_texts, start=1):
