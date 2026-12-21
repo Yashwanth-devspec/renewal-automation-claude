@@ -381,6 +381,7 @@ def generate_portfolio_html(
     num_policies = len(rows)
     # Count unique insured persons across all selected policies (deduplicating same person across Base + Top-Up)
     unique_persons = set()
+    rows_without_members = []
     for r in rows:
         ms = r.get("members") or []
         if ms:
@@ -390,10 +391,9 @@ def generate_portfolio_html(
                 prel = str(m.get("relation", "")).strip().lower()
                 unique_persons.add((pname, pdob or prel))
         else:
-            rname = re.sub(r"[^a-z0-9]", "", str(r.get("name", "")).lower())
-            rmob = _norm_phone(r.get("mobile", ""))
-            unique_persons.add((rname, rmob))
-    total_insured_persons = len(unique_persons) or num_members
+            rows_without_members.append(r)
+    fallback_count = len(_group_member_rows(rows_without_members)) if rows_without_members else 0
+    total_insured_persons = (len(unique_persons) + fallback_count) or num_members
     schemes = list(dict.fromkeys(str(r.get("scheme") or "").strip() for r in rows if str(r.get("scheme") or "").strip()))
     scheme_label = schemes[0] if len(schemes) == 1 else (f"{num_members} Families" if num_members > 1 else "")
 
