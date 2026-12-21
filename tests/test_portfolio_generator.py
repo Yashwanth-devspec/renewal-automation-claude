@@ -109,9 +109,11 @@ class TestPortfolioGenerator(unittest.TestCase):
         self.assertIn("2A+2C", html)
         self.assertIn("16,000+", html)
         self.assertNotIn("14,000+", html)
-        self.assertIn("View Policy Bond", html)
-        self.assertIn("Sec 80D Tax Certificate", html)
-        self.assertIn("3946785-4", html)
+        self.assertIn("Policy Bond (Attached)", html)
+        self.assertIn("Sec 80D Certificate", html)
+        self.assertNotIn("Renewed From:", html)
+        self.assertNotIn("ZONE D", html)
+        self.assertNotIn("3946785-4", html)
         self.assertIn("Lakshmi (Spouse · 100%)", html)
 
 if __name__ == "__main__":

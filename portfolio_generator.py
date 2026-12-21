@@ -524,27 +524,17 @@ def generate_portfolio_html(
                   </span>
                 </div>"""
 
-            prev_ref_html = ""
-            if is_renewed and prev_pno and prev_pno != policy_no:
-                prev_ref_html = f"""
-                <div class="flex items-center justify-between text-[11px]">
-                  <span class="text-slate-400">Renewed From:</span>
-                  <code class="font-mono text-slate-500">{prev_pno}</code>
-                </div>"""
-
             sched_meta_rows = ""
             if is_renewed:
                 row_scheme = html.escape(str(row.get("scheme") or "").strip())
-                row_zone = html.escape(str(row.get("zone") or "").strip())
                 row_inception = html.escape(str(row.get("inception_date") or "").strip())
                 row_year = html.escape(str(row.get("policy_year") or "").strip())
                 row_nominee = html.escape(str(row.get("nominee") or "").strip())
-                if row_scheme or row_zone:
-                    val = " · ".join(x for x in (row_scheme, row_zone) if x)
+                if row_scheme:
                     sched_meta_rows += f"""
                 <div class="flex items-center justify-between">
-                  <span class="text-slate-500">Scheme &amp; Zone:</span>
-                  <span class="font-semibold text-slate-800">{val}</span>
+                  <span class="text-slate-500">Covered Plan:</span>
+                  <span class="font-semibold text-slate-800">{row_scheme}</span>
                 </div>"""
                 if row_year or row_inception:
                     val = " · ".join(x for x in (row_year, f"Since {row_inception}" if row_inception else "") if x)
@@ -559,26 +549,30 @@ def generate_portfolio_html(
                   <span class="text-slate-500">Nominee:</span>
                   <span class="font-medium text-slate-700">{row_nominee}</span>
                 </div>"""
+                if is_topup:
+                    base_limit = max((_parse_sum(x.get("sum_insured", 0)) for x in member_rows if _get_plan_meta(str(x.get("product_type", "")))["color"] != "purple"), default=0)
+                    limit_txt = f"₹{_fmt_currency(base_limit)} base limit" if base_limit else "Base Sum Assured limit"
+                    sched_meta_rows += f"""
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-500">Top-Up Trigger:</span>
+                  <span class="font-semibold text-purple-700">Starts above {limit_txt}</span>
+                </div>"""
 
             row_members = row.get("members") or []
             members_block_html = ""
             if is_renewed and row_members:
                 m_chips = "".join(
-                    f'<div class="flex items-center justify-between gap-2 text-[11px] py-1 border-b border-slate-100 last:border-0">'
-                    f'<div><span class="font-semibold text-slate-800">{html.escape(str(m.get("name", "")))}</span> '
+                    f'<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] text-slate-700">'
+                    f'<strong class="text-slate-900">{html.escape(str(m.get("name", "")))}</strong>'
                     f'<span class="text-slate-500">({html.escape(str(m.get("relation", "Insured")))}'
-                    f'{", " + html.escape(str(m.get("age", ""))) + "y" if m.get("age") else ""})</span></div>'
-                    f'<code class="font-mono text-[10px] text-slate-600 bg-white px-1.5 py-0.5 rounded border border-slate-200">{html.escape(str(m.get("id_card") or m.get("dob") or "Covered"))}</code>'
-                    f'</div>'
+                    f'{", " + html.escape(str(m.get("age", ""))) + "y" if m.get("age") else ""})</span>'
+                    f'</span>'
                     for m in row_members
                 )
                 members_block_html = f"""
               <div class="mt-3 p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
-                <div class="flex items-center justify-between mb-1.5">
-                  <span class="text-[10px] font-bold uppercase tracking-wider text-slate-700">Insured Persons Covered ({len(row_members)})</span>
-                  <span class="text-[10px] font-semibold text-emerald-700">Health Card IDs</span>
-                </div>
-                <div>{m_chips}</div>
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-700 mb-1.5">Insured Persons Covered ({len(row_members)})</div>
+                <div class="flex flex-wrap gap-1.5">{m_chips}</div>
               </div>"""
 
             doc_links_html = ""
@@ -589,13 +583,13 @@ def generate_portfolio_html(
                     btn_80d = f"""
                   <a href="https://starrenewals.internal/80d/{pno_q}" class="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] text-center transition">
                     <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 14l6-6m-5.5.5h.01m4.99 5h.01M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16l3.5-2 3.5 2 3.5-2 3.5 2z"/></svg>
-                    Sec 80D Tax Certificate
+                    Sec 80D Certificate
                   </a>"""
                 doc_links_html = f"""
               <div class="mt-3 flex flex-wrap gap-2">
                 <a href="https://starrenewals.internal/bond/{pno_q}" class="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] text-center transition">
                   <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-                  View Policy Bond
+                  Policy Bond (Attached)
                 </a>{btn_80d}
               </div>"""
 
@@ -644,7 +638,7 @@ def generate_portfolio_html(
                       <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
                     </button>
                   </div>
-                </div>{prev_ref_html}
+                </div>
                 <div class="flex items-center justify-between">
                   <span class="text-slate-500">Sum Assured:</span>
                   <span class="{sum_color}">₹{_fmt_currency(sum_ins)}</span>
@@ -1242,10 +1236,10 @@ def generate_portfolio_html(
 
 def _attach_schedule_pdfs_and_links(base_pdf: bytes, rows: List[Dict[str, Any]]) -> bytes:
     """
-    Append each renewed policy's Schedule PDF (including its Section 80D certificate page)
-    after the portfolio summary page and rewrite internal button URIs into native PDF GoTo
-    page links so tapping 'View Policy Bond' or 'Sec 80D Tax Certificate' works offline in
-    any mobile or desktop PDF viewer.
+    Extract ONLY the 1-page Section 80D certificate from each renewed policy's Schedule PDF
+    (instead of appending the entire multi-page bond), embed the full Policy Bond PDF as a
+    PDF file attachment, and wire the card buttons to jump to the 80D page or open the
+    embedded Policy Bond attachment.
     """
     attachments = []
     seen_paths = set()
@@ -1264,33 +1258,34 @@ def _attach_schedule_pdfs_and_links(base_pdf: bytes, rows: List[Dict[str, Any]])
     try:
         import io
         import pypdf
-        from pypdf.generic import ArrayObject, DictionaryObject, NameObject
+        from pypdf.generic import ArrayObject, NameObject
 
         writer = pypdf.PdfWriter()
         base_reader = pypdf.PdfReader(io.BytesIO(base_pdf))
         for page in base_reader.pages:
             writer.add_page(page)
 
-        targets: Dict[str, int] = {}
+        targets_80d: Dict[str, int] = {}
         for pno, orig_pno, spath, sec80d_page in attachments:
             try:
-                sched_reader = pypdf.PdfReader(spath)
+                with open(spath, "rb") as f:
+                    bond_bytes = f.read()
+                bond_name = f"Policy_Bond_{pno or orig_pno}.pdf"
+                writer.add_attachment(bond_name, bond_bytes)
+
+                sched_reader = pypdf.PdfReader(io.BytesIO(bond_bytes))
                 if not sched_reader.pages:
                     continue
-                start_idx = len(writer.pages)
-                for spage in sched_reader.pages:
-                    writer.add_page(spage)
-                for key in {pno, orig_pno}:
-                    if key:
-                        targets[f"bond/{urllib.parse.quote(key)}"] = start_idx
-                        if isinstance(sec80d_page, int) and 1 <= sec80d_page <= len(sched_reader.pages):
-                            targets[f"80d/{urllib.parse.quote(key)}"] = start_idx + (sec80d_page - 1)
-                        else:
-                            targets[f"80d/{urllib.parse.quote(key)}"] = start_idx
+                if isinstance(sec80d_page, int) and 1 <= sec80d_page <= len(sched_reader.pages):
+                    page_idx = len(writer.pages)
+                    writer.add_page(sched_reader.pages[sec80d_page - 1])
+                    for key in {pno, orig_pno}:
+                        if key:
+                            targets_80d[f"80d/{urllib.parse.quote(key)}"] = page_idx
             except Exception:
                 continue
 
-        if targets and len(writer.pages) > 0:
+        if targets_80d and len(writer.pages) > 0:
             first_page = writer.pages[0]
             annots = first_page.get("/Annots")
             if annots:
@@ -1303,8 +1298,8 @@ def _attach_schedule_pdfs_and_links(base_pdf: bytes, rows: List[Dict[str, Any]])
                     prefix = "https://starrenewals.internal/"
                     if uri.startswith(prefix):
                         key = uri[len(prefix):]
-                        if key in targets:
-                            target_page = writer.pages[targets[key]]
+                        if key in targets_80d:
+                            target_page = writer.pages[targets_80d[key]]
                             annot[NameObject("/Dest")] = ArrayObject([target_page.indirect_reference, NameObject("/Fit")])
                             if NameObject("/A") in annot:
                                 del annot[NameObject("/A")]
