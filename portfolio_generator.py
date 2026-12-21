@@ -379,9 +379,23 @@ def generate_portfolio_html(
     has_bonus = total_bonus > 0
     num_members = len(grouped_members)
     num_policies = len(rows)
-    total_insured_persons = sum(len(r.get("members") or []) for r in rows) or num_members
+    # Count unique insured persons across all selected policies (deduplicating same person across Base + Top-Up)
+    unique_persons = set()
+    for r in rows:
+        ms = r.get("members") or []
+        if ms:
+            for m in ms:
+                pname = re.sub(r"[^a-z0-9]", "", str(m.get("name", "")).lower())
+                pdob = str(m.get("dob", "")).strip()
+                prel = str(m.get("relation", "")).strip().lower()
+                unique_persons.add((pname, pdob or prel))
+        else:
+            rname = re.sub(r"[^a-z0-9]", "", str(r.get("name", "")).lower())
+            rmob = _norm_phone(r.get("mobile", ""))
+            unique_persons.add((rname, rmob))
+    total_insured_persons = len(unique_persons) or num_members
     schemes = list(dict.fromkeys(str(r.get("scheme") or "").strip() for r in rows if str(r.get("scheme") or "").strip()))
-    scheme_label = " · ".join(schemes)
+    scheme_label = schemes[0] if len(schemes) == 1 else (f"{num_members} Families" if num_members > 1 else "")
 
     # Earliest due / valid date (and range label when dates span multiple days)
     due_dates = []
