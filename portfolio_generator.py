@@ -576,22 +576,6 @@ def generate_portfolio_html(
               </div>"""
 
             doc_links_html = ""
-            if is_renewed and (row.get("has_schedule_pdf") or row.get("schedule_pdf_path")):
-                pno_q = urllib.parse.quote(policy_no)
-                btn_80d = ""
-                if row.get("sec80d_page") or row.get("schedule_pdf_path"):
-                    btn_80d = f"""
-                  <a href="https://starrenewals.internal/80d/{pno_q}" class="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] text-center transition">
-                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 14l6-6m-5.5.5h.01m4.99 5h.01M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16l3.5-2 3.5 2 3.5-2 3.5 2z"/></svg>
-                    Sec 80D Certificate
-                  </a>"""
-                doc_links_html = f"""
-              <div class="mt-3 flex flex-wrap gap-2">
-                <a href="https://starrenewals.internal/bond/{pno_q}" class="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] text-center transition">
-                  <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-                  Policy Bond (Attached)
-                </a>{btn_80d}
-              </div>"""
 
             benefits_html = ""
             if is_renewed and meta.get("benefits"):
@@ -1234,56 +1218,11 @@ def generate_portfolio_html(
     return html_out
 
 
-def _attach_schedule_pdfs_and_links(base_pdf: bytes, rows: List[Dict[str, Any]]) -> bytes:
-    """
-    Keep the portfolio PDF strictly 1 page (no appended 80D or Policy Bond pages).
-    Embed the Policy Bond PDF as a PDF file attachment for desktop viewers without
-    adding visible pages.
-    """
-    attachments = []
-    seen_paths = set()
-    for r in rows:
-        spath = str(r.get("schedule_pdf_path") or "").strip()
-        if not spath or not os.path.exists(spath) or spath in seen_paths:
-            continue
-        seen_paths.add(spath)
-        pno = str(r.get("current_policy_no") or r.get("policy_no") or "").strip()
-        orig_pno = str(r.get("policy_no") or "").strip()
-        attachments.append((pno, orig_pno, spath))
-    if not attachments:
-        return base_pdf
-
-    try:
-        import io
-        import pypdf
-
-        writer = pypdf.PdfWriter()
-        base_reader = pypdf.PdfReader(io.BytesIO(base_pdf))
-        for page in base_reader.pages:
-            writer.add_page(page)
-
-        for pno, orig_pno, spath in attachments:
-            try:
-                with open(spath, "rb") as f:
-                    bond_bytes = f.read()
-                writer.add_attachment(f"Policy_Bond_{pno or orig_pno}.pdf", bond_bytes)
-            except Exception:
-                continue
-
-        out = io.BytesIO()
-        writer.write(out)
-        return out.getvalue()
-    except Exception:
-        return base_pdf
-
-
 def render_portfolio_pdf(html_content: str, rows: Optional[List[Dict[str, Any]]] = None) -> bytes:
     """
     Render the VIP portfolio HTML into a seamless, continuous 1-page scrollable PDF
     (no A4 page cuts or white break lines across cards), preserving full dark-navy styling,
     logos, member cards, and clickable WhatsApp / Call links.
-    When `rows` with `schedule_pdf_path` are provided (renewed mode), appends the official
-    Policy Bond & Section 80D Certificate pages and wires internal GoTo links.
     """
     import math
     from playwright.sync_api import sync_playwright
@@ -1334,8 +1273,6 @@ def render_portfolio_pdf(html_content: str, rows: Optional[List[Dict[str, Any]]]
         finally:
             browser.close()
 
-    if rows:
-        return _attach_schedule_pdfs_and_links(pdf_bytes, rows)
     return pdf_bytes
 
 

@@ -1,1 +1,1 @@
-2026-12-21 — Renewed VIP Portfolio: fix validity from schedule PDF, show 2A+2C insured members & health IDs, 16,000+ hospitals, and embed Policy Bond + Sec 80D certificate links.
+2026-12-21 — Clean 1-page Renewed VIP Portfolio: accurate schedule validity, deduplicated insured members (2A+2C), Top-Up trigger limit, 16,000+ hospitals, and cashless desk checklist.
