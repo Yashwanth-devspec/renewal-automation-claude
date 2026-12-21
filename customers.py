@@ -130,6 +130,11 @@ def clean(value) -> str:
     return "" if s.lower() in EMPTY else s
 
 
+def title_case(value) -> str:
+    s = clean(value)
+    return " ".join(part.capitalize() for part in s.split()) if s else ""
+
+
 def ten_digits(value) -> str:
     digits = re.sub(r"\D", "", clean(value))
     if len(digits) == 12 and digits.startswith("91"):

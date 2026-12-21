@@ -190,6 +190,10 @@ class CustomerBook(unittest.TestCase):
         found = book.policies_for_mobile(self.conn, "919000000001")
         self.assertEqual([p["policy_no"] for p in found], ["8888000000000001"])
 
+    def test_title_case(self):
+        self.assertEqual(book.title_case("G RAMA KRISHNA REDDY"), "G Rama Krishna Reddy")
+        self.assertEqual(book.title_case(""), "")
+
 
 if __name__ == "__main__":
     unittest.main()

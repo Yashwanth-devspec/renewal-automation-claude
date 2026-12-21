@@ -1,1 +1,1 @@
-2026-12-21 — Final release: Renewed VIP Portfolio (schedule validity, 2A+2C members, Top-Up trigger, 16,000+ hospitals, PDF extraction warnings) + Voice calling reliability & billing UI.
+2026-12-21 — Hotfix: add missing customers.title_case helper so Renewed Schedules loads and schedule PDF extraction works.
