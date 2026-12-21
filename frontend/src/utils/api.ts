@@ -212,6 +212,7 @@ export interface RenewedScheduleRow {
   has_schedule_pdf: boolean
   schedule_sent_at: string
   preview_message: string
+  schedule_warnings?: string[]
 }
 
 export async function fetchScheduleRows(): Promise<RenewedScheduleRow[]> {

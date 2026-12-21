@@ -3018,6 +3018,14 @@ def _schedule_rows(ws: Workspace) -> list:
         if sched_details.get("cumulative_bonus") and int(sched_details["cumulative_bonus"] or 0) > 0:
             bonus_val = sched_details["cumulative_bonus"]
         members_list = sched_details.get("members") or db_members.get(curr_pno) or db_members.get(pno) or []
+        sched_warnings = []
+        if sched_path:
+            if not (sched_details.get("from_date") and sched_details.get("to_date")):
+                sched_warnings.append("Could not read new policy period from schedule PDF")
+            if not sched_details.get("members"):
+                sched_warnings.append("Could not read insured members from schedule PDF")
+            if not sched_details.get("sum_insured"):
+                sched_warnings.append("Could not read Basic Sum Insured from schedule PDF")
 
         item = {
             "policy_no": pno,
@@ -3043,6 +3051,7 @@ def _schedule_rows(ws: Workspace) -> list:
             "members": members_list,
             "sec80d_page": sched_details.get("sec80d_page"),
             "schedule_total_pages": sched_details.get("total_pages") or 0,
+            "schedule_warnings": sched_warnings,
         }
         item["preview_message"] = p4.build_schedule_message(
             item, s.get("ADVISOR_NAME", ""), s.get("ADVISOR_COMPANY", "")

@@ -687,6 +687,15 @@ export default function RenewedSchedules() {
                       ) : (
                         <span className="badge badge-amber">No Schedule PDF</span>
                       )}
+                      {r.schedule_warnings && r.schedule_warnings.length > 0 && (
+                        <div
+                          className="badge badge-amber"
+                          title={r.schedule_warnings.join(' · ')}
+                          style={{ marginTop: 4, display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.72rem' }}
+                        >
+                          <FileWarning size={12} /> Check PDF: {r.schedule_warnings[0].replace('Could not read ', '').replace(' from schedule PDF', '')}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 )
