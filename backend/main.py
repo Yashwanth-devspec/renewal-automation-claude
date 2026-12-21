@@ -48,6 +48,7 @@ import birthday_card               # noqa: E402  birthday wishes: card designs a
 import sync                        # noqa: E402  one customer register on every computer (Google Drive)
 import voice                       # noqa: E402  voice calling: the cloud helper's laptop side
 import updater                     # noqa: E402  automatic updates of the desktop install
+import run_diagnostics as diagnostics  # local, privacy-safe automation issue reports
 from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
 from bundle_utils import generate_print_bundle, get_bundle_filename
 from portfolio_generator import generate_portfolio_html, render_portfolio_pdf, generate_portfolio_excel
@@ -123,6 +124,12 @@ class Workspace:
         self.event_seq = 0
         self.logs = []               # [{"id", "tag", "text"}], newest last
         self.last_error = ""         # the running script's latest "❌ …" line — the real reason a run failed
+        self.issue_path = os.path.join(self.dir, "run_issues.json")
+        self.issues = diagnostics.read_issues(self.issue_path)
+        self.issue_lock = threading.Lock()
+        self.run_diagnostic = diagnostics.RunDiagnostic()
+        self.retry_info = None
+        self.run_id = ""
         self.log_seq = 0
         self.lock = threading.Lock()
         self.start_lock = threading.Lock()   # "is it running?" + "start" as one step (two people, one workspace)
@@ -226,14 +233,17 @@ def try_begin(ws: Workspace, phase: str, mode: str) -> bool:
 
 
 def begin(ws: Workspace, phase: str, mode: str):
+    if os.path.exists(ws.stop_flag):
+        os.remove(ws.stop_flag)
     ws.running, ws.stop_requested = True, False
     ws.phase, ws.mode = phase, mode
     ws.started_at = datetime.now().isoformat(timespec="seconds")
     ws.progress = {"done": 0, "total": 0}
     ws.attention = None
     ws.last_error = ""
-    if os.path.exists(ws.stop_flag):
-        os.remove(ws.stop_flag)
+    ws.run_diagnostic = diagnostics.RunDiagnostic()
+    ws.retry_info = None
+    ws.run_id = secrets.token_hex(8)
 
 
 def finish(ws: Workspace, kind: str, message: str, **extra):
@@ -244,9 +254,42 @@ def finish(ws: Workspace, kind: str, message: str, **extra):
     ws.event_seq += 1
     ws.last_event = {"id": ws.event_seq, "type": kind, "mode": ws.mode, "phase": ws.phase,
                      "message": message, "at": datetime.now().isoformat(timespec="seconds"), **extra}
+    operation = (ws.phase, ws.mode)
+    if operation in diagnostics.OPERATIONS and kind != "stopped":
+        with ws.issue_lock:
+            previous = ws.issues
+            ws.issues = [i for i in previous if (i["phase"], i["mode"]) != operation]
+            if kind in ("failed", "partial"):
+                ws.issues.insert(0, ws.run_diagnostic.issue(*operation, kind, updater.current_version(),
+                                                         extra, ws.retry_info))
+            if ws.issues != previous:
+                try:
+                    diagnostics.save_issues(ws.issue_path, ws.issues)
+                except OSError:
+                    log_append(ws, "⚠ Could not save the local diagnostic report.", "warn")
     ws.running, ws.phase, ws.current_proc, ws.attention = False, None, None, None
     if LAPTOP_MODE:                     # share what this run scraped/sent with the other computers
         threading.Thread(target=run_sync, args=(ws, "after the run"), daemon=True).start()
+
+
+def launch_worker(ws: Workspace, worker):
+    """An unexpected Python exception must not leave the dashboard stuck on Running."""
+    run_id = ws.run_id
+
+    def guarded():
+        try:
+            worker()
+        except Exception as exc:
+            if ws.running and ws.run_id == run_id:
+                import traceback
+                for line in traceback.format_exc().splitlines():
+                    ws.run_diagnostic.observe(line)
+                    log_append(ws, line, "err")
+                ws.run_diagnostic.set_exception(type(exc).__name__)
+                finish(ws, "stopped" if ws.stop_requested else "failed",
+                       "Run stopped." if ws.stop_requested else "Unexpected error — saved work is kept. Copy diagnostics.")
+
+    threading.Thread(target=guarded, daemon=True).start()
 
 
 _RE_CARD = re.compile(r"Processing card #(\d+)")
@@ -297,16 +340,34 @@ def run_script(ws: Workspace, path: str, env: dict) -> bool:
             for line in ws.current_proc.stdout:
                 line = line.rstrip()
                 if line:
+                    if ws.run_diagnostic.observe(line):
+                        if ws.run_diagnostic.result.get("kind") == "schedule_fetch":
+                            ws.progress = {"done": ws.run_diagnostic.result["inspected"], "total": 0}
+                        continue
                     if "❌" in line:
                         ws.last_error = re.sub(r"^\[\d\d:\d\d:\d\d\]\s*", "", line).replace("❌", "").strip()
                     track_progress(ws, line)
                     log_append(ws, line, _tag_for(line))
             ws.current_proc.wait()
         ws.current_proc.stdout.close()
+        ws.run_diagnostic.exit_code = ws.current_proc.returncode
         ok = ws.current_proc.returncode == 0
         ws.current_proc = None
         return ok
     except Exception as ex:
+        ws.run_diagnostic.set_exception(type(ex).__name__)
+        proc = ws.current_proc
+        if proc is not None:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            if proc.stdout:
+                proc.stdout.close()
+            ws.run_diagnostic.exit_code = proc.returncode
         ws.current_proc = None
         if not ws.stop_requested:
             log_append(ws, f"Error: {ex}", "err")
@@ -647,6 +708,7 @@ def status(ws: Workspace) -> dict:
         "started_at": ws.started_at, "progress": ws.progress,
         "stopping": ws.stop_requested and ws.running,
         "last_event": ws.last_event,
+        "run_issues": list(ws.issues),
         "csv": csv_summary(ws),
         "safe_test_mode": bool(s["SAFE_TEST_MODE"]),
         "test_number": _show_phone(s["TEST_NUMBER"]),
@@ -1970,7 +2032,10 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
             if ws.stop_requested:
                 log_append(ws, "🛑 Stopped — customers read so far are saved in the book.", "err")
                 finish(ws, "stopped", f"Stopped — {book['read']} customer(s) read so far are saved in the book.")
-            elif book["read"] or p1_ok:
+            elif book["read"] and not p1_ok:
+                finish(ws, "partial", f"Customer book fetch incomplete — {book['read']} records read so far are kept.",
+                       count=book["read"])
+            elif p1_ok:
                 msg = (f"Customer book updated — {book['read']} customer(s) read: "
                        f"{book['added']} new, {book['updated']} updated.")
                 log_append(ws, "✅ " + msg, "ok")
@@ -2002,7 +2067,7 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
         if not p1_ok:
             msg = f"Scraping stopped mid-way — {count} customer(s) saved so far. Check the log before sending."
             log_append(ws, "⚠  " + msg, "warn")
-            finish(ws, "scrape_done", msg, count=count)
+            finish(ws, "partial", msg, count=count)
         elif req.mode == "grace":
             msg = f"Grace period scrape complete — {count} customer(s). Download the CSV."
             log_append(ws, "✅ " + msg, "ok")
@@ -2012,7 +2077,7 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
             log_append(ws, "✅ " + msg, "ok")
             finish(ws, "scrape_done", msg, count=count)
 
-    threading.Thread(target=worker, daemon=True).start()
+    launch_worker(ws, worker)
     return {"status": "started"}
 
 
@@ -2236,7 +2301,7 @@ def voice_send_dad_link(ws: Workspace = Depends(workspace_for)):
             log_append(ws, msg, "err")
             finish(ws, "failed", msg, batch_id=batch_id)
 
-    threading.Thread(target=worker, daemon=True).start()
+    launch_worker(ws, worker)
     return {"status": "started", "text": text}
 
 
@@ -2459,6 +2524,8 @@ def start_phase2(req: Phase2Request, ws: Workspace = Depends(workspace_for)):
         if ws.stop_requested:
             log_append(ws, "🛑 Sending stopped by user.", "err")
             finish(ws, "stopped", "Sending stopped — customers not reached yet are still pending.", **counts)
+        elif p2_ok and ws.run_diagnostic.result.get("kind") == "renewal_send" and ws.run_diagnostic.result.get("not_sent"):
+            finish(ws, "partial", "Some selected WhatsApp messages were not confirmed. Review the results before sending again.", **counts)
         elif p2_ok:
             msg = f"WhatsApp sending complete — {counts['sent']} sent, {counts['not_sent']} not sent."
             log_append(ws, "✅ " + msg, "ok")
@@ -2469,7 +2536,7 @@ def start_phase2(req: Phase2Request, ws: Workspace = Depends(workspace_for)):
             log_append(ws, "❌ " + msg, "err")
             finish(ws, "failed", msg, **counts)
 
-    threading.Thread(target=worker, daemon=True).start()
+    launch_worker(ws, worker)
     return {"status": "started"}
 
 
@@ -2932,7 +2999,7 @@ def start_birthday_run(ws: Workspace, jobs: list, s: dict):
             log_append(ws, "❌ " + msg, "err")
             finish(ws, "failed", msg)
 
-    threading.Thread(target=worker, daemon=True).start()
+    launch_worker(ws, worker)
     return {"status": "started", "count": len(jobs)}
 
 
@@ -3090,13 +3157,18 @@ class ScheduleFetchRequest(BaseModel):
     from_date: str = ""
     to_date: str = ""
     force: bool = False
-    fallback_policies: list = []
+    fallback_policies: list = Field(default_factory=list)
 
 
 @app.post("/api/schedules/fetch")
 def fetch_schedules_endpoint(req: ScheduleFetchRequest, ws: Workspace = Depends(workspace_for)):
+    try:
+        retry = None if req.fallback_policies else diagnostics.schedule_retry(req.filter_range, req.from_date, req.to_date)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Choose a valid schedule date range.")
     if not try_begin(ws, "scrape", "schedules"):
         return {"status": "error", "message": "The daily check is running — try again in a minute." if ws.checking else "Already running"}
+    ws.retry_info = retry
     extra_env = {
         "SCHEDULE_ACTION": "fetch",
         "BOOK_DB": ws.book_db,
@@ -3116,12 +3188,23 @@ def fetch_schedules_endpoint(req: ScheduleFetchRequest, ws: Workspace = Depends(
     def worker():
         run_sync(ws, "before schedule fetch")
         ok = run_script(ws, SCHEDULES_SCRIPT, env)
-        if ok:
+        # Individual records are committed as they arrive, even on a partial run.
+        result = ws.run_diagnostic.result
+        if ok or result.get("inspected"):
             run_sync(ws, "after schedule fetch")
             voice_sync_quietly(ws, "after the Renewed fetch")
         ws._caches.clear()
         if ws.stop_requested:
             finish(ws, "stopped", "Policy Schedule fetch stopped — schedules downloaded so far are kept.")
+        elif result.get("kind") == "schedule_fetch" and (result.get("missing") or not result.get("scan_complete")):
+            ready, inspected = result["ready"], result["inspected"]
+            msg = f"{ready} of {inspected} inspected schedules ready."
+            if not result["scan_complete"]:
+                msg += " The portal list may be incomplete."
+            if inspected or ready:
+                finish(ws, "partial", msg + " Saved PDFs are kept.")
+            else:
+                finish(ws, "failed", "Could not complete the schedule fetch.")
         elif ok:
             msg = "Renewed policies & Policy Schedules updated."
             log_append(ws, "✅ " + msg, "ok")
@@ -3131,8 +3214,30 @@ def fetch_schedules_endpoint(req: ScheduleFetchRequest, ws: Workspace = Depends(
             log_append(ws, "❌ " + msg, "err")
             finish(ws, "failed", msg)
 
-    threading.Thread(target=worker, daemon=True).start()
+    launch_worker(ws, worker)
     return {"status": "started"}
+
+
+@app.post("/api/run-issues/{issue_id}/retry")
+def retry_run_issue(issue_id: str, ws: Workspace = Depends(workspace_for)):
+    with ws.issue_lock:
+        issue = next((i for i in ws.issues if i["id"] == issue_id), None)
+    if not issue or (issue["phase"], issue["mode"]) != ("scrape", "schedules") or not issue.get("retry"):
+        raise HTTPException(status_code=409, detail="This issue cannot be retried automatically. Review the operation.")
+    try:
+        req = ScheduleFetchRequest(**diagnostics.retry_request(issue["retry"]))
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Choose a fresh date range and fetch again.")
+    return fetch_schedules_endpoint(req, ws)
+
+
+@app.post("/api/run-issues/{issue_id}/dismiss")
+def dismiss_run_issue(issue_id: str, ws: Workspace = Depends(workspace_for)):
+    with ws.issue_lock:
+        remaining = [i for i in ws.issues if i["id"] != issue_id]
+        diagnostics.save_issues(ws.issue_path, remaining)
+        ws.issues = remaining
+    return {"status": "ok"}
 
 
 class ScheduleSendRequest(BaseModel):
@@ -3230,6 +3335,11 @@ def send_schedules_endpoint(req: ScheduleSendRequest, ws: Workspace = Depends(wo
         ws._caches.clear()
         if ws.stop_requested:
             finish(ws, "stopped", "Policy Schedule sending stopped.")
+        elif ws.run_diagnostic.result.get("kind") == "schedule_send" and ws.run_diagnostic.result.get("not_sent"):
+            result = ws.run_diagnostic.result
+            finish(ws, "partial" if result.get("sent") or result.get("already_sent") else "failed",
+                   "Some selected schedules were not confirmed as sent. Check WhatsApp before retrying.",
+                   sent=result["sent"], not_sent=result["not_sent"])
         elif ok:
             msg = f"Policy Schedule sending finished for {len(jobs)} selected customer(s)."
             log_append(ws, "✅ " + msg, "ok")
@@ -3239,7 +3349,7 @@ def send_schedules_endpoint(req: ScheduleSendRequest, ws: Workspace = Depends(wo
             log_append(ws, "❌ " + msg, "err")
             finish(ws, "failed", msg)
 
-    threading.Thread(target=worker, daemon=True).start()
+    launch_worker(ws, worker)
     return {"status": "started", "count": len(jobs)}
 
 

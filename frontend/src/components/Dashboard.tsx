@@ -1,3 +1,4 @@
+import RunIssues from './RunIssues'
 import { useLiveRead } from '../utils/useLiveRead'
 import { useState, useEffect, useRef } from 'react'
 import BirthdaysCard from './BirthdaysCard'
@@ -330,7 +331,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
           <div className="spinner" />
           <div className="grow">
             <div className="title">
-              {sending ? 'Sending on WhatsApp' : 'Scraping the Star Health portal'} · {dadLink ? 'Call list' : MODE_NAMES[status.mode || 'notice']}
+              {sending ? 'Sending on WhatsApp' : 'Scraping the Star Health portal'} · {dadLink ? 'Call list' : (status.mode as string) === 'schedules' ? 'Renewed schedules' : MODE_NAMES[status.mode || 'notice']}
             </div>
             <div className="detail">
               {sending
@@ -379,12 +380,12 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
     }
 
     const ev = status.last_event
-    if (ev && (ev.type === 'failed' || ev.type === 'stopped')) {
+    if (ev && (ev.type === 'stopped' || ((ev.type === 'failed' || ev.type === 'partial') && status.run_issues === undefined))) {
       out.push(
         <div key="bad" className={`banner ${ev.type === 'failed' ? 'banner-err' : 'banner-warn'}`}>
           {ev.type === 'failed' ? <XCircle size={20} color="#ad3340" /> : <StopCircle size={20} color="#925006" />}
           <div className="grow">
-            <div className="title">{ev.type === 'failed' ? 'Last run failed' : 'Last run was stopped'}</div>
+            <div className="title">{ev.type === 'failed' ? 'Last run failed' : ev.type === 'partial' ? 'Last run incomplete' : 'Last run was stopped'}</div>
             <div className="detail">{ev.message}</div>
           </div>
           <button className="outline-btn btn-sm" onClick={() => showActivity('log')}>See log</button>
@@ -548,6 +549,7 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
           <button className="outline-btn btn-sm" onClick={refresh}>Retry</button>
         </div>}
         {renderNow()}
+        <RunIssues />
         <nav className="task-links" aria-label="Renewal workflow">
           <button onClick={() => document.getElementById('prepare')?.scrollIntoView()}>Fetch from portal</button>
           <button onClick={() => document.getElementById('current-list')?.scrollIntoView()}>Current list &amp; PDFs</button>

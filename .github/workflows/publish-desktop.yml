@@ -29,13 +29,15 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Run updater tests
+      - name: Run updater and recovery tests
         env:
           DATA_DIR: ${{ runner.temp }}/star-renewals-test-data
         run: |
           python -m pip install -r requirements.txt
           python -m unittest discover -s tests -p test_updater.py
           python -m unittest discover -s tests -p test_mac_installer.py
+          python -m unittest discover -s tests -p test_run_diagnostics.py
+          PYTHONPATH=tests:. python -m unittest test_renewed_navigation.TestRenewedNavigation test_renewed_navigation.TestRenewedSelectors
       - name: Build and publish the verified desktop archive
         env:
           GH_TOKEN: ${{ github.token }}

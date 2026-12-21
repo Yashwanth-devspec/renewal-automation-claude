@@ -137,7 +137,10 @@ def _is_valid_pdf(path: str) -> bool:
         return False
     try:
         with open(path, "rb") as f:
-            return f.read(4) == b"%PDF"
+            if f.read(4) != b"%PDF":
+                return False
+            f.seek(max(0, os.path.getsize(path) - 2048))
+            return b"%%EOF" in f.read()
     except OSError:
         return False
 
@@ -145,34 +148,38 @@ def _is_valid_pdf(path: str) -> bool:
 def _save_download_to_pdf(download, final_path: str) -> str:
     os.makedirs(os.path.dirname(final_path), exist_ok=True)
     tmp_path = final_path + ".download"
-    if download.url.startswith("data:"):
-        import base64
-        idx = download.url.find("base64,")
-        if idx != -1:
-            with open(tmp_path, "wb") as f:
-                f.write(base64.b64decode(download.url[idx + 7:]))
+    try:
+        if download.url.startswith("data:"):
+            import base64
+            idx = download.url.find("base64,")
+            if idx != -1:
+                with open(tmp_path, "wb") as f:
+                    f.write(base64.b64decode(download.url[idx + 7:]))
+            else:
+                download.save_as(tmp_path)
         else:
             download.save_as(tmp_path)
-    else:
-        download.save_as(tmp_path)
 
-    if not _is_valid_pdf(tmp_path):
-        with open(tmp_path, "rb") as f:
-            content = f.read()
-        pdf_start = content.find(b"%PDF-")
-        if pdf_start == -1:
+        if not _is_valid_pdf(tmp_path):
+            with open(tmp_path, "rb") as f:
+                content = f.read()
+            pdf_start = content.find(b"%PDF-")
+            if pdf_start == -1:
+                raise RuntimeError("Downloaded file is not a valid PDF")
+            pdf_end = content.rfind(b"%%EOF")
+            pdf_bytes = content[pdf_start:pdf_end + 5] if pdf_end != -1 else content[pdf_start:]
+            with open(tmp_path, "wb") as f:
+                f.write(pdf_bytes)
+        if not _is_valid_pdf(tmp_path):
+            raise RuntimeError("Downloaded PDF is empty or incomplete")
+        os.replace(tmp_path, final_path)
+        return final_path
+    finally:
+        if os.path.exists(tmp_path):
             try:
                 os.remove(tmp_path)
             except OSError:
                 pass
-            raise RuntimeError("Downloaded file is not a valid PDF")
-        pdf_end = content.rfind(b"%%EOF")
-        pdf_bytes = content[pdf_start:pdf_end + 5] if pdf_end != -1 else content[pdf_start:]
-        with open(tmp_path, "wb") as f:
-            f.write(pdf_bytes)
-
-    os.replace(tmp_path, final_path)
-    return final_path
 
 
 def _is_login_page(page) -> bool:
@@ -372,10 +379,11 @@ def _open_renewed_tab(page) -> None:
     ) from last_error
 
 
-def _apply_renewed_filter(page) -> None:
+def _apply_renewed_filter(page) -> bool:
     _open_renewed_tab(page)
 
     label = FILTER_LABELS.get(RENEWED_FILTER, "Last 15 days")
+    applied = False
     try:
         # Wide viewports expose the dropdown; compact ones have a Filters drawer.
         ri = page.get_by_text(_RENEWED_FILTER_NAME).filter(visible=True).first
@@ -403,6 +411,7 @@ def _apply_renewed_filter(page) -> None:
         if apply_btn.is_visible():
             apply_btn.click(timeout=5_000)
         time.sleep(2.5)
+        applied = True
         log(f"✅ Selected Renewed filter: {label}")
     except Exception as e:
         log(f"⚠️  Portal date filter could not be applied ({type(e).__name__}); "
@@ -414,6 +423,7 @@ def _apply_renewed_filter(page) -> None:
     except Exception as e:
         chrome.save_snapshot(page, "renewed schedule view lost after filter")
         raise RuntimeError("Renewed view was lost after filtering; no schedules will be read.") from e
+    return applied
 
 
 def _extract_visible_renewed_cards(page) -> list:
@@ -550,12 +560,12 @@ def _download_from_details_page(detail_page, prev_policy_no: str, final_path: st
         pass
 
     try:
-        sched_label = detail_page.get_by_text(BTN_POLICY_SCHEDULE, exact=True).first
+        sched_label = detail_page.get_by_text(BTN_POLICY_SCHEDULE, exact=True).filter(visible=True).first
         sched_label.wait_for(state="visible", timeout=12_000)
         sched_btn = detail_page.locator(
             f"xpath=//*[normalize-space()='{BTN_POLICY_SCHEDULE}']/ancestor::*[self::button or self::a or @role='button' or contains(@class,'cursor')][1]"
-        ).first
-        if not sched_btn.is_visible(timeout=1000):
+        ).filter(visible=True).first
+        if not sched_btn.is_visible():
             sched_btn = sched_label
         sched_btn.scroll_into_view_if_needed(timeout=3_000)
         with detail_page.expect_download(timeout=30_000) as dl_info:
@@ -669,17 +679,45 @@ def _download_from_certificates_fallback(
         return False, ""
 
 
+def _retry_pdf_download(page, download):
+    """At most two read-only attempts; stop or an expired login overrides retry."""
+    info = ""
+    for attempt in range(2):
+        if _stop_requested():
+            return False, info
+        try:
+            ok, found = download()
+            if found:
+                info = found
+            if ok:
+                return True, info
+        except PlaywrightError:
+            pass
+        if _is_login_page(page):
+            raise PortalLoginRequired("Portal login required while downloading a schedule.")
+        if attempt == 0 and not _stop_requested():
+            log("  ⚠️ Schedule PDF download did not complete — retrying once.")
+            time.sleep(1)
+    return False, info
+
+
+def _emit_fetch_result(inspected, ready, downloaded, scan_complete):
+    print("SR_RESULT " + json.dumps({"kind": "schedule_fetch", "inspected": inspected,
+          "ready": ready, "downloaded": downloaded, "missing": inspected - ready,
+          "scan_complete": scan_complete}), flush=True)
+
+
 def fetch_schedules() -> bool:
     from playwright.sync_api import sync_playwright
 
     os.makedirs(SCHEDULES_DIR, exist_ok=True)
     log("Starting Chrome for Star Health portal (Renewed Schedules)…")
-    chrome.launch("portal")
-    processed = 0
-    downloaded = 0
-    skipped_out_of_window = 0
+    processed = ready = downloaded = skipped_out_of_window = 0
+    scan_complete = False
+    saved_failure_snapshot = False
 
     try:
+        chrome.launch("portal")
         with sync_playwright() as p:
             browser = None
             cdp_url = chrome.cdp_url("portal")
@@ -713,6 +751,7 @@ def fetch_schedules() -> bool:
                     for item in fallback_items:
                         if _stop_requested():
                             break
+                        processed += 1
                         prev_pno = _clean_str(item.get("policy_no", ""))
                         mob = book.ten_digits(item.get("mobile", ""))
                         if not mob:
@@ -720,9 +759,9 @@ def fetch_schedules() -> bool:
                             continue
                         target_name = _schedule_filename(item.get("name", "Customer"), item.get("product_type", ""), prev_pno)
                         final_path = os.path.join(SCHEDULES_DIR, target_name)
-                        ok, new_pno = _download_from_certificates_fallback(
+                        ok, new_pno = _retry_pdf_download(detail_page, lambda: _download_from_certificates_fallback(
                             detail_page, mob, item.get("name", ""), item.get("expiry_date", ""), item.get("renewed_by", ""), final_path
-                        )
+                        ))
                         if ok:
                             period = book.extract_schedule_period(final_path)
                             c_db = book.connect(BOOK_DB)
@@ -736,11 +775,17 @@ def fetch_schedules() -> bool:
                             finally:
                                 c_db.close()
                             downloaded += 1
+                            ready += 1
                             log(f"  ✅ Downloaded via Certificate of Insurance: {target_name}")
-                    return True
+                        elif not saved_failure_snapshot and not _stop_requested():
+                            chrome.save_snapshot(detail_page, "certificate schedule download failed")
+                            saved_failure_snapshot = True
+                        _emit_fetch_result(processed, ready, downloaded, False)
+                    scan_complete = not _stop_requested() and processed == len(fallback_items)
+                    return scan_complete and ready == processed
 
                 # Do not open another foreground tab before the list is ready.
-                _apply_renewed_filter(page)
+                filter_applied = _apply_renewed_filter(page)
                 detail_page = ctx.new_page()
                 seen_keys = set()
                 stale_rounds = 0
@@ -797,12 +842,17 @@ def fetch_schedules() -> bool:
                             log(f"  ⏭  [{processed}] {c['name']} ({prev_pno} → {curr_pno}) — Reusing saved PDF")
                         else:
                             log(f"  ▶ [{processed}] {c['name']} ({prev_pno} → {curr_pno}, renewed {c.get('renewed_date', '')})")
-                            ok, mob_found = _download_from_details_page(detail_page, prev_pno, final_path)
+                            ok, mob_found = _retry_pdf_download(
+                                detail_page, lambda: _download_from_details_page(detail_page, prev_pno, final_path)
+                            )
                             if mob_found and not known_mobile:
                                 known_mobile = mob_found
                             if ok:
                                 downloaded += 1
                                 log(f"  ✅ Saved Schedule PDF: {fname}")
+                            elif not saved_failure_snapshot and not _stop_requested():
+                                chrome.save_snapshot(detail_page, "policy schedule download failed")
+                                saved_failure_snapshot = True
 
                         period = book.extract_schedule_period(final_path) if ok else {"from_date": "", "to_date": ""}
                         c_db = book.connect(BOOK_DB)
@@ -823,6 +873,9 @@ def fetch_schedules() -> bool:
                             )
                         finally:
                             c_db.close()
+                        if ok:
+                            ready += 1
+                        _emit_fetch_result(processed, ready, downloaded, False)
 
                     if added_this_round > 0:
                         stale_rounds = 0
@@ -831,6 +884,7 @@ def fetch_schedules() -> bool:
                     if not _scroll_cards_down(page):
                         stale_rounds += 1
                     time.sleep(1.0)
+                scan_complete = bool(filter_applied) and not _stop_requested() and stale_rounds >= 4
             finally:
                 try:
                     if detail_page is not None:
@@ -842,6 +896,7 @@ def fetch_schedules() -> bool:
                 except Exception:
                     pass
     finally:
+        _emit_fetch_result(processed, ready, downloaded, scan_complete)
         try:
             chrome.stop("portal")
         except Exception:
@@ -849,8 +904,10 @@ def fetch_schedules() -> bool:
 
     if skipped_out_of_window:
         log(f"ℹ️  Skipped {skipped_out_of_window} card(s) outside {FILTER_LABELS.get(RENEWED_FILTER, RENEWED_FILTER)} window.")
-    log(f"\n✅ Renewed Schedules complete: {processed} renewed policy card(s) synced, {downloaded} new schedule PDF(s) downloaded.")
-    return True
+    complete = scan_complete and ready == processed
+    log(f"\n{'✅' if complete else '⚠️'} Renewed Schedules: {ready}/{processed} inspected PDF(s) ready, {downloaded} newly downloaded."
+        + ("" if scan_complete else " Portal list may be incomplete."))
+    return complete
 
 
 def _fmt_plan_name(product: str) -> str:
@@ -1056,12 +1113,21 @@ def send_schedules() -> bool:
         chk_conn.close()
 
     ready_jobs = []
+    already_sent = 0
+    sent = 0
+
+    def report():
+        print("SR_RESULT " + json.dumps({"kind": "schedule_send", "selected": len(jobs),
+              "sent": sent, "already_sent": already_sent, "not_sent": len(jobs) - sent - already_sent,
+              "test_mode": bool(wa.SAFE_TEST_MODE or wa.DRY_RUN_WHATSAPP)}), flush=True)
+
     for job in jobs:
         pno_key = _clean_str(job.get("policy_no", ""))
         curr_key = _clean_str(job.get("current_policy_no", ""))
         sent_when = already_map.get(pno_key) or already_map.get(curr_key) or ""
         if sent_when and not FORCE_RESEND and not wa.SAFE_TEST_MODE:
             log(f"  ⏭  {job.get('name', '?')} — already sent on {sent_when}, skipping duplicate send")
+            already_sent += 1
             continue
         pdf_path = _clean_str(job.get("schedule_pdf_path", ""))
         if not _is_valid_pdf(pdf_path):
@@ -1074,9 +1140,10 @@ def send_schedules() -> bool:
                 continue
         ready_jobs.append(job)
 
+    report()
     if not ready_jobs:
-        log("✅ No valid Policy Schedules ready to send.")
-        return True
+        log("No valid Policy Schedules ready to send.")
+        return already_sent == len(jobs)
 
     max_per_msg = getattr(wa, "MAX_PER_MESSAGE", 5)
     groups = group_schedule_jobs(ready_jobs, max_per_message=max_per_msg)
@@ -1084,9 +1151,9 @@ def send_schedules() -> bool:
         log(f"📦 {len(ready_jobs)} Policy Schedule(s) grouped into {len(groups)} WhatsApp conversation(s) — policies sharing a number are sent together.")
 
     log("Starting Chrome for WhatsApp Web (Policy Schedules)…")
-    chrome.launch("whatsapp")
-    sent = fails = 0
+    fails = 0
     try:
+        chrome.launch("whatsapp")
         with sync_playwright() as p:
             browser, page = wa._connect_with_retry(p, chrome.cdp_url("whatsapp"), max_attempts=3)
             page.goto(wa.WHATSAPP_URL, wait_until="domcontentloaded", timeout=120_000)
@@ -1172,6 +1239,7 @@ def send_schedules() -> bool:
                                     log(f"  ⚠️  Policy Schedule {n}/{len(part_jobs)} ({nxt.get('name')}) failed: {r2 or s2}")
                                     break
 
+                    report()
                     if gi < len(groups) - 1:
                         time.sleep(random.uniform(*wa.SEND_DELAY_SECONDS))
             finally:
@@ -1181,13 +1249,14 @@ def send_schedules() -> bool:
                 except Exception:
                     pass
     finally:
+        report()
         try:
             chrome.stop("whatsapp")
         except Exception:
             pass
 
     log(f"\n📄 Policy Schedules sent: {sent} / {len(ready_jobs)} across {len(groups)} WhatsApp group(s).")
-    return fails < MAX_FAILS_IN_A_ROW
+    return sent + already_sent == len(jobs)
 
 
 if __name__ == "__main__":

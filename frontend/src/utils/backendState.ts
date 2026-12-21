@@ -12,7 +12,7 @@ export type Mode = 'notice' | 'reminder' | 'grace' | 'book'
 
 export interface LastEvent {
   id: number
-  type: 'scrape_done' | 'grace_done' | 'book_done' | 'send_done' | 'birthday_done' | 'schedules_done' | 'schedules_send_done' | 'dadlink_done' | 'failed' | 'stopped'
+  type: 'scrape_done' | 'grace_done' | 'book_done' | 'send_done' | 'birthday_done' | 'schedules_done' | 'schedules_send_done' | 'dadlink_done' | 'failed' | 'partial' | 'stopped'
   mode: Mode
   phase: 'scrape' | 'send' | 'dadlink'
   message: string
@@ -37,6 +37,32 @@ export interface CsvSummary {
   version: number
 }
 
+export interface RunIssue {
+  id: string
+  at: string
+  phase: string
+  mode: string
+  operation: string
+  outcome: 'failed' | 'partial'
+  title: string
+  action: string
+  version: string
+  result: {
+    kind?: string
+    inspected?: number
+    ready?: number
+    missing?: number
+    selected?: number
+    sent?: number
+    not_sent?: number
+    already_sent?: number
+    unconfirmed?: number
+    scan_complete?: boolean
+    test_mode?: boolean
+  }
+  retry?: { filter_range: string, from_date: string, to_date: string, day: string } | null
+}
+
 export interface Status {
   running: boolean
   phase: 'scrape' | 'send' | 'dadlink' | null
@@ -45,6 +71,7 @@ export interface Status {
   progress: { done: number, total: number }
   stopping: boolean
   last_event: LastEvent | null
+  run_issues?: RunIssue[]
   csv: CsvSummary
   safe_test_mode: boolean
   test_number: string

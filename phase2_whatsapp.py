@@ -41,6 +41,7 @@ Set DRY_RUN_WHATSAPP=True in config.py to test without actually sending.
 import os
 import re
 import csv
+import json
 import sys
 import time
 import random
@@ -479,8 +480,12 @@ def _run_sender_session(df: pd.DataFrame, pending: pd.DataFrame):
 
     # ── End of run summary ────────────────────────────────────
     statuses = df.loc[pending.index, "send_status"].fillna("")
+    print("SR_RESULT " + json.dumps({"kind": "renewal_send", "selected": len(pending),
+          "sent": int((statuses == "Sent").sum()), "not_sent": int((statuses != "Sent").sum()),
+          "unconfirmed": int(statuses.str.startswith("Unconfirmed").sum()),
+          "test_mode": bool(SAFE_TEST_MODE or DRY_RUN_WHATSAPP)}), flush=True)
     log(f"\n{'='*50}")
-    log(f"✅ Phase 2 complete! ({RENEWAL_MODE} mode)")
+    log(f"{'✅ Phase 2 complete' if (statuses == 'Sent').all() else '⚠️ Phase 2 incomplete — review delivery results'} ({RENEWAL_MODE} mode)")
     log(f"   ✅ Sent            : {(statuses == 'Sent').sum()} / {len(pending)}")
     for label in ("Not on WhatsApp", "No mobile", "Invalid number", "PDF missing", "Failed"):
         rows = df.loc[pending.index][statuses.str.startswith(label)]

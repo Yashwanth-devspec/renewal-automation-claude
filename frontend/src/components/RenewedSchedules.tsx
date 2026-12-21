@@ -1,3 +1,4 @@
+import RunIssues from './RunIssues'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Calendar,
@@ -133,6 +134,15 @@ export default function RenewedSchedules() {
   }, [reload, refreshKey, reviewOpen])
 
   const isRunningSchedules = !!status?.running && (status?.mode as string) === 'schedules'
+
+  const lastEventMode = status?.last_event?.mode
+  const lastEventAt = status?.last_event?.at
+  useEffect(() => {
+    if (!status?.running && (lastEventMode as string) === 'schedules' && lastEventAt) {
+      setNotice('')
+      reload(true)
+    }
+  }, [status?.running, lastEventMode, lastEventAt, reload])
 
   // Live poll every 4s while fetching schedules, plus final refresh on completion
   useEffect(() => {
@@ -317,6 +327,14 @@ export default function RenewedSchedules() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      <RunIssues mode="schedules" onRetry={issue => {
+        if (issue.retry) {
+          setFilterRange('custom')
+          setFromDate(issue.retry.from_date)
+          setToDate(issue.retry.to_date)
+          setShowAllSaved(false)
+        }
+      }} />
       {/* Hero / Fetch Control Panel */}
       <div
         className="glass-card"
@@ -391,7 +409,7 @@ export default function RenewedSchedules() {
             ) : (
               <button
                 className="premium-btn success"
-                disabled={!!status?.running}
+                disabled={!connected || !status || status.running || status.checking || !!status.update?.installing || (filterRange === 'custom' && (!fromDate || !toDate || fromDate > toDate))}
                 onClick={handleFetch}
                 style={{ padding: '0.55rem 1.15rem', display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: '0.88rem' }}
               >

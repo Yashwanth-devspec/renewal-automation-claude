@@ -1,3 +1,4 @@
+import RunIssues from './RunIssues'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
@@ -484,6 +485,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   )
   return (
     <motion.div className="stack calls-page" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ gap: '1.25rem' }}>
+      <RunIssues mode="dadlink" />
       {/* 1. Status strip */}
       {ov?.test_mode && (status?.test_number ? (
         <div className="banner banner-warn"><FlaskConical size={16} /> Test calls ring only {status.test_number}. Turning off call test mode stops test batches.</div>
