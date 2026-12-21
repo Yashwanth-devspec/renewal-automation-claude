@@ -1,1 +1,1 @@
-2026-12-21 — Automation recovery: bounded PDF retry, partial run results, privacy-safe persistent diagnostics, regression release checks.
+2026-12-21 — Renewed schedules: authenticated Home-first navigation, screenshot-confirmed Renewed In filter drawer, radio selection and Apply URL verification, recovery and browser regression checks.

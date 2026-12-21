@@ -115,8 +115,11 @@ class RunDiagnostic:
             self.reason = "whatsapp_link"
         elif "renewed navigation attempt" in low or "could not open and confirm the renewed tab" in low or "renewed view was lost" in low or "renewals page was lost" in low:
             self.reason = "portal_navigation"
-        elif "portal date filter could not be applied" in low:
+        elif "portal date filter could not be applied" in low or "portal date filter attempt" in low:
             self.reason = "portal_filter"
+        elif "renewed list could not be read" in low:
+            self.reason = "portal_navigation"
+            self.stage = "read_renewed_cards"
         elif "view details download failed" in low or "certificate of issuance download failed" in low:
             self.reason = "pdf_missing"
         elif "net::err_" in low or "connection refused" in low:
@@ -129,7 +132,7 @@ class RunDiagnostic:
             self.reason = ""
         if self.reason == "whatsapp_link" and "whatsapp web ready" in low:
             self.reason = ""
-        if self.reason == "portal_navigation" and "selected renewed filter" in low:
+        if self.reason in {"portal_navigation", "portal_filter"} and "selected renewed filter" in low:
             self.reason = ""
         if "starting chrome for star health" in low:
             self.stage = "open_portal"
@@ -137,9 +140,23 @@ class RunDiagnostic:
             self.stage = "renewals_sidebar"
         elif "renewed tab opened and confirmed" in low:
             self.stage = "renewed_tab"
+        elif "renewed filter stage:" in low:
+            stages = {"open right-side date control": "filter_open", "select date option": "filter_select",
+                      "fill custom dates": "filter_custom", "apply selected dates": "filter_apply",
+                      "verify selected period": "filter_verify"}
+            stage = low.split("renewed filter stage:", 1)[1].strip()
+            if stage in stages:
+                self.stage = stages[stage]
         elif "selected renewed filter" in low:
             self.stage = "date_filter"
-        elif "view details download failed" in low or "saved schedule pdf" in low:
+        m = re.search(r"portal date filter attempt [12]/2 failed at '[^']+' \((\w+)\)", low, re.I)
+        if m:
+            matching = next((name for name in EXCEPTIONS if name.lower() == m[1].lower()), "")
+            if matching:
+                self.exception = matching
+        if "selected renewed filter" in low:
+            self.exception = ""
+        if "view details download failed" in low or "saved schedule pdf" in low:
             self.stage = "download_pdf"
         elif "whatsapp web ready" in low:
             self.stage = "whatsapp_ready"

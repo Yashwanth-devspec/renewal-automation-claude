@@ -37,7 +37,8 @@ jobs:
           python -m unittest discover -s tests -p test_updater.py
           python -m unittest discover -s tests -p test_mac_installer.py
           python -m unittest discover -s tests -p test_run_diagnostics.py
-          PYTHONPATH=tests:. python -m unittest test_renewed_navigation.TestRenewedNavigation test_renewed_navigation.TestRenewedSelectors
+          python -m playwright install --with-deps chromium
+          REQUIRE_BROWSER_FIXTURES=1 python -m unittest discover -s tests -p test_renewed_navigation.py
       - name: Build and publish the verified desktop archive
         env:
           GH_TOKEN: ${{ github.token }}

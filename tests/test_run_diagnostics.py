@@ -43,6 +43,17 @@ class DiagnosticTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.schedule_retry("custom", "2026-12-21", "2026-12-20")
 
+    def test_filter_failure_records_precise_safe_stage(self):
+        diag = d.RunDiagnostic()
+        diag.observe("Renewed filter stage: select date option")
+        diag.observe("Portal date filter attempt 1/2 failed at 'select date option' (TimeoutError)")
+        self.assertEqual(diag.reason, "portal_filter")
+        self.assertEqual(diag.stage, "filter_select")
+        self.assertEqual(diag.exception, "TimeoutError")
+        diag.observe("Selected Renewed filter: Last 15 days")
+        self.assertEqual(diag.reason, "")
+        self.assertEqual(diag.exception, "")
+
     def test_recovered_login_not_reported_as_expired(self):
         diag = d.RunDiagnostic()
         diag.observe("ACTION REQUIRED — Please log in to Star Health portal")
@@ -91,6 +102,17 @@ class LifecycleTests(unittest.TestCase):
         with patch.object(main, "run_script", side_effect=self.result(0, 0, False)):
             main.fetch_schedules_endpoint(main.ScheduleFetchRequest(), self.ws)
         self.assertEqual(self.ws.last_event["type"], "failed")
+
+    def test_filter_assistance_does_not_mark_portal_logged_out(self):
+        main.begin(self.ws, "scrape", "schedules")
+        self.ws.retry_info = {"from_date": "2026-12-06", "to_date": "2026-12-21"}
+        with patch.object(self.ws, "set_connection") as conn:
+            main.track_progress(self.ws, "ACTION REQUIRED — Please select the Renewed date filter.")
+            self.assertEqual(self.ws.attention["screen"], "portal")
+            self.assertIn("2026-12-06", self.ws.attention["reason"])
+            conn.assert_not_called()
+            main.track_progress(self.ws, "Selected Renewed filter: Last 15 days")
+            self.assertIsNone(self.ws.attention)
 
     def test_send_failure_never_retryable(self):
         main.begin(self.ws, "send", "reminder")

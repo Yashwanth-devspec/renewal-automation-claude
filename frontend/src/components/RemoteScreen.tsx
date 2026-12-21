@@ -34,7 +34,9 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
   const [typed, setTyped] = useState<{ ok: boolean, msg: string } | null>(null)   // feedback after "Type it"
   const imgRef = useRef<HTMLImageElement>(null)
   // Server notices when the chats appear / the portal home page loads
-  const state = useBackend().status?.connections?.[name]?.state
+  const { status } = useBackend()
+  const state = status?.connections?.[name]?.state
+  const filterHelp = name === 'portal' && status?.attention?.screen === 'portal' && status.attention.reason.startsWith('Select the requested Renewed date range')
   const done = state === 'linked' || state === 'logged_in'
 
   // Open the browser (no-op if a run already has it), then refresh the picture ~1×/s
@@ -116,14 +118,14 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 700, color: '#152d3b' }}>{TITLES[name]} — remote screen</div>
             <div style={{ color: interactive ? '#54697b' : '#005e56', fontSize: '0.85rem', marginTop: 4, lineHeight: 1.5 }}>
-              {interactive ? HINTS[name]
+              {interactive ? (filterHelp ? status?.attention?.reason : HINTS[name])
                 : 'Watching live — the automation is using this screen, so clicking and typing are turned off. Closing this window does not stop the run.'}
             </div>
           </div>
           <button aria-label="Close remote screen" onClick={close} style={{ background: 'none', border: 'none', color: '#54697b', cursor: 'pointer' }}><X size={22} /></button>
         </div>
 
-        {done && (
+        {done && !filterHelp && (
           <div className="banner banner-ok" style={{ borderRadius: 0, borderLeft: 0, borderRight: 0 }}>
             <div className="grow"><div className="title">
               {name === 'whatsapp' ? '✅ WhatsApp is linked — this is remembered. You can press Done.'
@@ -147,7 +149,7 @@ export default function RemoteScreen({ name, onClose, closeBrowserOnExit, intera
           {interactive ? (
             <>
               <input className="input-field" style={{ flex: '1 1 220px' }} value={text} autoFocus
-                placeholder={name === 'portal' ? 'Type your User ID / OTP / answer here, then Type it' : 'Type here, then Type it'}
+                placeholder={name === 'portal' && !filterHelp ? 'Type your User ID / OTP / answer here, then Type it' : 'Type here, then Type it'}
                 onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') sendText() }} />
               <button className="premium-btn btn-sm" onClick={sendText} disabled={!text} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Send size={15} /> Type it

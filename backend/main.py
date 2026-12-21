@@ -302,6 +302,13 @@ def track_progress(ws: Workspace, line: str):
         ws.attention = {"screen": "portal",
                         "reason": "The Star Health portal needs you to log in (user ID, OTP, security question)."}
         ws.set_connection("portal", "logged_out")
+    elif "ACTION REQUIRED — Please select the Renewed date filter" in line:
+        retry = ws.retry_info or {}
+        period = f" ({retry['from_date']} to {retry['to_date']})" if retry.get("from_date") and retry.get("to_date") else ""
+        ws.attention = {"screen": "portal",
+                        "reason": f"Select the requested Renewed date range{period} in the portal's right-side filter, then Apply."}
+    elif "Renewed filter assistance ended" in line or "Selected Renewed filter:" in line:
+        ws.attention = None
     elif "WhatsApp needs linking" in line:
         ws.attention = {"screen": "whatsapp", "reason": "WhatsApp needs linking — scan the QR code with your phone."}
         ws.set_connection("whatsapp", "unlinked")

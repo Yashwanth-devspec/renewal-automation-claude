@@ -1,10 +1,12 @@
-"""Regression tests for Renewed-tab navigation. No real portal or messages."""
+"""Regression tests for signed-in Renewed navigation and date selection."""
+import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit, quote
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="sr_renewed_nav_"))
@@ -17,58 +19,78 @@ from playwright.sync_api import Error, TimeoutError, sync_playwright
 class TestRenewedNavigation(unittest.TestCase):
     def setUp(self):
         self.page = MagicMock()
-        self.page.url = p4.PORTAL_URL + p4.PORTAL_RENEWAL_PATH
+        self.page.url = "about:blank"
         for name in ("_wait_for_portal_ready", "_dismiss_renewal_popups",
                      "_visible_control", "_wait_for_renewed_view", "_is_login_page",
-                     "_stop_requested", "_open_renewals_from_sidebar"):
+                     "_stop_requested", "_open_renewals_from_sidebar",
+                     "_authenticated_navigation_visible"):
             patcher = patch.object(p4, name)
             setattr(self, name, patcher.start())
             self.addCleanup(patcher.stop)
         self._is_login_page.return_value = False
         self._stop_requested.return_value = False
+        self._authenticated_navigation_visible.return_value = False
         self.tab = self._visible_control.return_value
 
-    def test_direct_navigation_uses_visible_tab_and_confirms_view(self):
+    def test_home_navigation_then_wait_then_sidebar(self):
+        events = []
+        def home(url, **kw):
+            events.append("home")
+            self.assertEqual(url, p4.PORTAL_URL)
+            self.page.url = url + "/home"
+        def ready(page):
+            events.append("login completed")
+        def sidebar(page):
+            events.append("sidebar")
+            self.page.url = p4.PORTAL_URL + p4.PORTAL_RENEWAL_PATH
+        self.page.goto.side_effect = home
+        self._wait_for_portal_ready.side_effect = ready
+        self._open_renewals_from_sidebar.side_effect = sidebar
+        self.tab.click.side_effect = lambda **kw: events.append("renewed")
         p4._open_renewed_tab(self.page)
-        self.page.goto.assert_called_once()
-        self._open_renewals_from_sidebar.assert_not_called()
-        self.tab.click.assert_called_once()
+        self.assertEqual(events, ["home", "login completed", "sidebar", "renewed"])
         self._wait_for_renewed_view.assert_called_once_with(self.page)
 
-    def test_spa_redirect_even_when_goto_raises(self):
+    def test_pending_otp_is_not_reloaded(self):
+        self.page.url = p4.PORTAL_URL + "/login"
+        self._is_login_page.return_value = True
+        def ready(page):
+            self.page.url = p4.PORTAL_URL + "/home"
+            self._is_login_page.return_value = False
+        self._wait_for_portal_ready.side_effect = ready
+        self._open_renewals_from_sidebar.side_effect = lambda page: setattr(page, "url", p4.PORTAL_URL + "/renewal")
+        p4._open_renewed_tab(self.page)
+        self.page.goto.assert_not_called()
+        self.tab.click.assert_called_once()
+
+    def test_spa_home_redirect_even_when_goto_raises(self):
         def redirect(*args, **kwargs):
             self.page.url = p4.PORTAL_URL + "/home"
             raise Error("net::ERR_ABORTED")
-        def sidebar(page):
-            page.url = p4.PORTAL_URL + p4.PORTAL_RENEWAL_PATH
         self.page.goto.side_effect = redirect
-        self._open_renewals_from_sidebar.side_effect = sidebar
+        self._open_renewals_from_sidebar.side_effect = lambda page: setattr(page, "url", p4.PORTAL_URL + "/renewal")
         p4._open_renewed_tab(self.page)
-        self.page.goto.assert_called_once()
-        self._open_renewals_from_sidebar.assert_called_once_with(self.page)
-        self.tab.click.assert_called_once()
-
-    def test_tab_missing_on_direct_page_uses_sidebar(self):
-        self._visible_control.side_effect = [TimeoutError("not rendered"), self.tab]
-        p4._open_renewed_tab(self.page)
-        self._open_renewals_from_sidebar.assert_called_once_with(self.page)
+        self.page.goto.assert_called_once_with(p4.PORTAL_URL, wait_until="domcontentloaded", timeout=60_000)
         self.tab.click.assert_called_once()
 
     def test_failed_selection_retries_then_saves_local_snapshot(self):
+        self.page.url = p4.PORTAL_URL + p4.PORTAL_RENEWAL_PATH
+        self._authenticated_navigation_visible.return_value = True
         self._wait_for_renewed_view.side_effect = TimeoutError("not selected")
         with patch.object(p4.chrome, "save_snapshot", return_value="test-snapshot") as snap:
             with self.assertRaisesRegex(RuntimeError, "after 2 attempts.*test-snapshot"):
                 p4._open_renewed_tab(self.page)
-        self.assertEqual(self.page.goto.call_count, 2)
+        self.page.goto.assert_not_called()
         self.assertEqual(self.tab.click.call_count, 2)
         snap.assert_called_once_with(self.page, "renewed schedule navigation failed")
 
-    def test_login_timeout_is_not_retried(self):
+    def test_login_timeout_never_navigates_to_renewals(self):
         self._wait_for_portal_ready.side_effect = p4.PortalLoginRequired("sign in")
         with patch.object(p4.chrome, "save_snapshot"):
             with self.assertRaises(p4.PortalLoginRequired):
                 p4._open_renewed_tab(self.page)
-        self.page.goto.assert_called_once()
+        self.page.goto.assert_called_once_with(p4.PORTAL_URL, wait_until="domcontentloaded", timeout=60_000)
+        self._open_renewals_from_sidebar.assert_not_called()
         self.tab.click.assert_not_called()
 
     def test_stop_prevents_navigation(self):
@@ -110,11 +132,96 @@ class TestRenewedSelectors(unittest.TestCase):
                 flag.touch()
                 self.assertTrue(p4._stop_requested())
 
-    def test_filter_redirect_prevents_extraction(self):
+    def test_login_wait_requires_authenticated_navigation_not_blank_page(self):
+        page = MagicMock()
+        with patch.object(p4, "_is_login_page", side_effect=[True, True, False, False, False]), \
+             patch.object(p4, "_authenticated_navigation_visible", side_effect=[False, False, False, True, True]) as auth, \
+             patch.object(p4, "_stop_requested", return_value=False), patch.object(p4.time, "sleep"), \
+             patch.object(p4, "log") as log:
+            p4._wait_for_portal_ready(page)
+        self.assertEqual(auth.call_count, 5)
+        page.goto.assert_not_called()
+        self.assertTrue(any("ACTION REQUIRED" in c.args[0] for c in log.call_args_list))
+        self.assertTrue(any("Login detected" in c.args[0] for c in log.call_args_list))
+
+    def test_stop_during_login_wait(self):
+        with patch.object(p4, "_stop_requested", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "Stop requested"):
+                p4._wait_for_portal_ready(MagicMock())
+
+    def test_selector_aliases_do_not_match_wrong_dates(self):
+        name = p4._date_option_name("last15Days")
+        for label in ("Last 15 Days", "Last15days", "Past 15 days", "Previous 15 DAYS"):
+            self.assertTrue(name.fullmatch(label), label)
+        for label in ("Last 7 days", "Next 15 days", "Last 150 days"):
+            self.assertFalse(name.fullmatch(label), label)
+
+    def test_url_readback_rejects_wrong_tab_or_wrong_date(self):
+        page = MagicMock()
+        with patch.object(p4, "RENEWED_FILTER", "last15Days"):
+            for tab, period, ok in (("renewed", "last15Days", True), ("upcoming", "last15Days", False), ("renewed", "last7Days", False)):
+                page.url = p4.PORTAL_URL + "/renewal?appliedFilter=" + quote(json.dumps({"date": period, "renewalType": tab}))
+                self.assertEqual(p4._filter_url_matches(page), ok)
+
+    def test_readback_rejects_open_drawer_even_when_url_matches(self):
+        page = MagicMock()
+        with patch.object(p4, "_filter_url_matches", return_value=True), \
+             patch.object(p4, "_renewed_filter_drawer") as drawer:
+            drawer.return_value.is_visible.return_value = True
+            self.assertFalse(p4._filter_readback(page))
+            drawer.return_value.is_visible.return_value = False
+            self.assertTrue(p4._filter_readback(page))
+
+    def test_custom_range_checks_both_applied_dates(self):
+        page = MagicMock()
+        with patch.object(p4, "RENEWED_FILTER", "custom"), \
+             patch.object(p4, "SCHEDULE_FROM", "2026-12-06"), patch.object(p4, "SCHEDULE_TO", "2026-12-21"):
+            for start, end, expected in (
+                ("06-12-2026", "21-12-2026", True),
+                ("2026-12-06", "2026-12-21", True),
+                ("2026-12-05", "2026-12-21", False),
+                ("2026-12-06", "2026-12-20", False),
+            ):
+                page.url = p4.PORTAL_URL + "/renewal?appliedFilter=" + quote(json.dumps(
+                    {"date":"custom","renewalType":"renewed","startDate":start,"endDate":end}))
+                self.assertEqual(p4._filter_url_matches(page), expected)
+
+    def test_successful_filter_readback_no_retry(self):
         page = MagicMock()
         with patch.object(p4, "_open_renewed_tab"), \
+             patch.object(p4, "_filter_url_matches", return_value=False), \
+             patch.object(p4, "_open_renewed_date_options") as options, \
              patch.object(p4, "_visible_control"), \
-             patch.object(p4.time, "sleep"), \
+             patch.object(p4, "_stop_requested", return_value=False), \
+             patch.object(p4, "_wait_for_renewed_view"), \
+             patch.object(p4, "_filter_readback", side_effect=[False, True]):
+            self.assertTrue(p4._apply_renewed_filter(page))
+            options.assert_called_once()
+
+    def test_filter_retry_waits_for_user_if_automatic_selection_fails(self):
+        page = MagicMock()
+        page.url = p4.PORTAL_URL + "/renewal"
+        with patch.object(p4, "_open_renewed_tab"), \
+             patch.object(p4, "_filter_url_matches", return_value=False), \
+             patch.object(p4, "_open_renewed_date_options", side_effect=TimeoutError("not rendered")) as options, \
+             patch.object(p4, "_stop_requested", return_value=False), \
+             patch.object(p4, "_is_login_page", return_value=False), \
+             patch.object(p4, "_wait_for_renewed_view"), \
+             patch.object(p4, "_filter_readback", side_effect=[False, False, True]), \
+             patch.object(p4.chrome, "save_snapshot"), patch.object(p4, "log") as log:
+            self.assertTrue(p4._apply_renewed_filter(page))
+        self.assertEqual(options.call_count, 2)
+        self.assertTrue(any("ACTION REQUIRED — Please select" in c.args[0] for c in log.call_args_list))
+
+    def test_filter_redirect_prevents_extraction(self):
+        page = MagicMock()
+        page.url = p4.PORTAL_URL + "/renewal"
+        with patch.object(p4, "_open_renewed_tab"), \
+             patch.object(p4, "_filter_url_matches", return_value=False), \
+             patch.object(p4, "_open_renewed_date_options"), \
+             patch.object(p4, "_visible_control"), \
+             patch.object(p4, "_is_login_page", return_value=False), \
+             patch.object(p4, "_stop_requested", return_value=False), \
              patch.object(p4, "_wait_for_renewed_view", side_effect=TimeoutError("gone")), \
              patch.object(p4.chrome, "save_snapshot") as snap:
             with self.assertRaisesRegex(RuntimeError, "no schedules will be read"):
@@ -123,13 +230,16 @@ class TestRenewedSelectors(unittest.TestCase):
 
 
 class TestRenewedPortalFixture(unittest.TestCase):
-    """Exercise actual Playwright matching against synthetic HTML, if installed."""
+    """Real Playwright against synthetic HTML. Never connects to Star Health."""
     def setUp(self):
         pw = sync_playwright().start()
         self.addCleanup(pw.stop)
-        if not Path(pw.chromium.executable_path).exists():
+        if Path(pw.chromium.executable_path).exists():
+            browser = pw.chromium.launch()
+        else:
+            if os.environ.get("REQUIRE_BROWSER_FIXTURES"):
+                self.fail("Playwright Chromium was required but not installed")
             self.skipTest("Playwright Chromium not installed")
-        browser = pw.chromium.launch()
         self.addCleanup(browser.close)
         self.page = browser.new_page()
         self.page.route("**/*", lambda route: route.abort())
@@ -144,25 +254,126 @@ class TestRenewedPortalFixture(unittest.TestCase):
         p4._visible_control(self.page, p4._RENEWED_TAB_NAME, 1000, ("tab",)).click()
         self.assertEqual(self.page.get_by_role("tab", selected=True).inner_text(), "Renewed (23)")
 
-    def test_home_redirect_sidebar_and_empty_renewed_list(self):
-        def handle(route):
-            url = route.request.url
-            if url == p4.PORTAL_URL + p4.PORTAL_RENEWAL_PATH:
-                route.fulfill(status=302, headers={"Location": p4.PORTAL_URL + "/home"})
-            elif url == p4.PORTAL_URL + "/home":
-                route.fulfill(content_type="text/html", body='<a href="/renewal?from=sidebar">Renewals</a>')
+    def _portal_fixture(self, compact=False, semantic=True):
+        requests = []
+        # A real modal drawer: both the background chip and the drawer category
+        # have the SAME text. Only the drawer's radio and Apply should be clicked.
+        # Compact mode opens the drawer on Sort, requiring a second category click.
+        drawer_attrs = 'role="dialog" aria-modal="true" class="MuiDrawer-paper"' if semantic else ""
+        controls = '<button onclick="shown(false)">Filters</button>' if compact else """
+          <button onclick="shown(false)">Sort</button>
+          <button onclick="shown(true)">Renewed In</button>
+          <button onclick="shown(false)">Filters</button>
+        """
+        html = """
+            <style>
+              [hidden]{display:none!important}
+              #shade{position:fixed;inset:0;background:#0007;z-index:5}
+              #drawer{position:fixed;right:0;top:0;bottom:0;width:480px;background:white;z-index:6}
+            </style>
+            <nav><span>Home</span><span>New Business</span><span>Existing Customers</span><a>Renewals</a></nav>
+            <h1>Renewals</h1>
+            <button role="tab" aria-selected="true">Upcoming</button>
+            <button role="tab" aria-selected="false" onclick="renewed()">Renewed</button>
+            <aside hidden id="filters">Filters""" + controls + """</aside>
+            <main id="cards">Upcoming policy list</main>
+            <div id="shade" hidden></div>
+            <section id="drawer" hidden """ + drawer_attrs + """>
+              <h2>Filters</h2><p>Select the desired filter</p>
+              <button onclick="dates.hidden=true">Sort</button>
+              <button onclick="dates.hidden=false">Renewed In</button>
+              <div id="dates" hidden>
+                <label><input type="radio" name="period" value="today">Today</label>
+                <label><input type="radio" name="period" value="last3Days">Last 3 days</label>
+                <label><input type="radio" name="period" value="last7Days" checked>Last 7 days</label>
+                <label><input type="radio" name="period" value="last15Days">Last 15 days</label>
+                <label><input type="radio" name="period" value="last30Days">Last 30 days</label>
+                <label><input type="radio" name="period" value="custom" onclick="custom.hidden=false">Custom Date</label>
+                <div id="custom" hidden>
+                   <input type="text" placeholder="DD-MM-YYYY">
+                   <input type="text" placeholder="DD-MM-YYYY">
+                </div>
+              </div>
+              <button onclick="throw Error('Must not clear other filters')">Clear All</button>
+              <button onclick="apply()">Apply</button>
+            </section>
+            <script>
+              function setFilter(date,extra={}) {
+                history.replaceState({},'', '/renewal?appliedFilter='+encodeURIComponent(JSON.stringify(
+                  {sort:'renewalDate;asc',date,renewalType:'renewed',...extra})));
+              }
+              function renewed() {
+                document.querySelector('[aria-selected=true]').setAttribute('aria-selected','false');
+                document.querySelectorAll('[role=tab]')[1].setAttribute('aria-selected','true');
+                filters.hidden=false;
+                cards.innerHTML='<p>Current Policy Number</p>';
+                setFilter('last7Days');
+              }
+              function shown(openDates) {
+                drawer.hidden=false; shade.hidden=false; dates.hidden=!openDates;
+              }
+              function apply() {
+                const date=document.querySelector('input[name=period]:checked').value;
+                const values=custom.querySelectorAll('input');
+                let extra=date==='custom'?{startDate:values[0].value,endDate:values[1].value}:{};
+                setFilter(date,extra); drawer.hidden=true;shade.hidden=true;
+              }
+            </script>
+        """
+        def route(r):
+            path = urlsplit(r.request.url).path
+            requests.append(path)
+            if path in ("", "/"):
+                r.fulfill(content_type="text/html", body="""
+                    <title>Login</title><main id="login">User ID</main>
+                    <nav id="nav" hidden>
+                      <span>Home</span><span>New Business</span>
+                      <button onclick="document.getElementById('renewals').hidden=false">Existing Customers</button>
+                      <a hidden id="renewals" href="/renewal">Renewals</a>
+                    </nav>
+                    <section id="quick" hidden><button onclick="location.href='/wrong'">Renewals</button></section>
+                    <script>
+                    setTimeout(()=>document.getElementById('login').textContent='OTP Verification',150);
+                    setTimeout(()=>document.getElementById('login').textContent='Security Question',350);
+                    setTimeout(()=>{document.title='ATOM Pro';
+                        document.getElementById('login').hidden=true;
+                        document.getElementById('nav').hidden=false;
+                        document.getElementById('quick').hidden=false;
+                        history.replaceState({}, '', '/v1/home/');
+                    },650);
+                    </script>""")
+            elif path == "/renewal":
+                r.fulfill(content_type="text/html", body=html)
             else:
-                route.fulfill(content_type="text/html", body="""
-                    <div style="display:none">Renewed</div>
-                    <button role="tab" aria-selected="true">Upcoming</button>
-                    <button role="tab" aria-selected="false" onclick="
-                        document.querySelector('[aria-selected=true]').setAttribute('aria-selected','false');
-                        this.setAttribute('aria-selected','true')">Renewed 0</button>
-                """)
-        self.page.route(p4.PORTAL_URL + "/**", handle)
-        with patch.object(p4.time, "sleep"), patch.object(p4, "_stop_requested", return_value=False):
+                r.abort()
+        self.page.route(p4.PORTAL_URL + "/**", route)
+        return requests
+
+    def test_full_login_sidebar_renewed_and_right_panel(self):
+        requests = self._portal_fixture()
+        with patch.object(p4, "RENEWED_FILTER", "last15Days"), patch.object(p4, "_stop_requested", return_value=False):
+            self.assertTrue(p4._apply_renewed_filter(self.page))
+            self.assertTrue(p4._filter_url_matches(self.page))
+            self.assertFalse(p4._renewed_filter_drawer(self.page).is_visible())
+        self.assertEqual([path for path in requests if path != "/favicon.ico"], ["/", "/renewal"])
+        self.assertEqual(self.page.get_by_role("tab", selected=True).inner_text(), "Renewed")
+
+    def test_compact_drawer_and_custom_dates(self):
+        self._portal_fixture(compact=True, semantic=False)
+        with patch.object(p4, "RENEWED_FILTER", "custom"), patch.object(p4,"SCHEDULE_FROM","2026-12-06"), \
+             patch.object(p4,"SCHEDULE_TO","2026-12-21"), patch.object(p4, "_stop_requested", return_value=False):
+            self.assertTrue(p4._apply_renewed_filter(self.page))
+            self.assertTrue(p4._filter_url_matches(self.page))
+
+    def test_draft_radio_is_not_applied_date(self):
+        self._portal_fixture()
+        with patch.object(p4, "RENEWED_FILTER", "last15Days"), patch.object(p4, "_stop_requested", return_value=False):
             p4._open_renewed_tab(self.page)
-        self.assertEqual(self.page.get_by_role("tab", selected=True).inner_text(), "Renewed 0")
+            p4._open_renewed_date_options(self.page, p4._date_option_name("last15Days")).click()
+            self.assertFalse(p4._filter_readback(self.page))
+            drawer = p4._renewed_filter_drawer(self.page)
+            drawer.get_by_role("button", name="Apply", exact=True).click()
+            self.assertTrue(p4._filter_readback(self.page))
 
 
 if __name__ == "__main__":

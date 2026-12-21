@@ -1,4 +1,5 @@
 import RunIssues from './RunIssues'
+import RemoteScreen from './RemoteScreen'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Calendar,
@@ -29,7 +30,7 @@ import {
   type SchedulePreviewResponse,
 } from '../utils/api'
 import PortfolioModal from './PortfolioModal'
-import { useBackend } from '../utils/backendState'
+import { useBackend, type ScreenName } from '../utils/backendState'
 
 type StatusFilter = 'all' | 'ready' | 'sent' | 'missing'
 
@@ -107,6 +108,7 @@ export default function RenewedSchedules() {
   const [portfolioOpen, setPortfolioOpen] = useState(false)
   const [showLogs, setShowLogs] = useState(false)
   const [busyFallback, setBusyFallback] = useState('')
+  const [screenOpen, setScreenOpen] = useState<ScreenName | null>(null)
 
   const request = useRef(0)
   const reload = useCallback(async (silent = false) => {
@@ -327,6 +329,19 @@ export default function RenewedSchedules() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      {isRunningSchedules && status?.attention && (
+        <div className="banner banner-warn" role="status">
+          <ShieldCheck size={20} />
+          <div className="grow">
+            <div className="title">{status.attention.reason}</div>
+            <div className="detail">The run is paused for you and will continue automatically.</div>
+          </div>
+          <button className="btn-warn btn-sm" onClick={() => setScreenOpen(status.attention!.screen)}>Open {status.attention.screen === 'portal' ? 'portal' : 'WhatsApp'} screen</button>
+        </div>
+      )}
+      {screenOpen && <RemoteScreen name={screenOpen} closeBrowserOnExit={false}
+        interactive={status?.attention?.screen === screenOpen}
+        onClose={() => setScreenOpen(null)} />}
       <RunIssues mode="schedules" onRetry={issue => {
         if (issue.retry) {
           setFilterRange('custom')
