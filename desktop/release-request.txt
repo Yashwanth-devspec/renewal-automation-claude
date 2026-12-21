@@ -1,1 +1,1 @@
-2026-12-21 — Renewed schedules: authenticated Home-first navigation, screenshot-confirmed Renewed In filter drawer, radio selection and Apply URL verification, recovery and browser regression checks.
+2026-12-21 — Renewed schedules: Home-first navigation and verified Renewed In drawer, with browser fixture tests on a supported Ubuntu runner.
