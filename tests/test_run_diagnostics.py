@@ -19,6 +19,30 @@ from fastapi import HTTPException
 
 
 class DiagnosticTests(unittest.TestCase):
+    def test_portal_evidence_is_allowlisted_and_bounded(self):
+        diag = d.RunDiagnostic()
+        for _ in range(5):
+            self.assertTrue(diag.observe("SR_PORTAL_EVIDENCE " + json.dumps({
+                "stage": "locate date option", "requested": "last15Days",
+                "applied_period": "last7Days", "option_count": 0, "radio_count": 0,
+                "apply_count": 1, "selected": None, "drawer_visible": False,
+                "url": "https://example.invalid/private", "applied_tab": "SECRET",
+                "category_count": -1, "phone": "9999999999",
+            })))
+        issue = diag.issue("scrape", "schedules", "failed", "v1", {})
+        self.assertEqual(len(issue["portal_evidence"]), 3)
+        self.assertEqual(issue["portal_evidence"][-1]["apply_count"], 1)
+        for banned in ("SECRET", "private", "9999999999", "category_count"):
+            self.assertNotIn(banned, json.dumps(issue))
+
+    def test_filter_option_stage_is_distinct_from_open(self):
+        diag = d.RunDiagnostic()
+        diag.observe("Renewed filter stage: open right-side date control")
+        diag.observe("Renewed filter stage: locate date option")
+        diag.observe("Portal date filter attempt 1/2 failed at 'open right-side date control' (TimeoutError).")
+        self.assertEqual(diag.stage, "filter_option")
+        self.assertEqual(diag.reason, "portal_filter")
+
     def test_only_safe_structured_fields_are_retained(self):
         diag = d.RunDiagnostic()
         diag.observe('File "/Users/private-name/customers.py", line 42, in customer')

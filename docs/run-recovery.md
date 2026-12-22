@@ -40,3 +40,32 @@ The release workflow exercises this sequence in Playwright against a synthetic
 portal with staged login, a sidebar plus duplicate Home shortcut, and desktop/compact
 Filters drawers; no customer records
 or real portal credentials are used.
+
+
+## Candidate-first release policy
+
+1. Develop the smallest fix on a `fix/*` branch. Do not change the desktop
+   release request or the deployed Worker just to run tests.
+2. GitHub Actions must pass the browser, backend, sending guard, recovery,
+   sync, updater and frontend checks on the candidate. The release workflow
+   calls the same validation before allowing publication.
+3. For a portal navigation/filter change, run the read-only live probe from
+   the candidate working tree using the app's installed Python dependencies:
+   `python tools/check_renewed_filter.py --range last15Days`.
+   It opens a temporary Chrome profile and needs a manual sign-in; it does
+   not download any documents or touch customer records or send messages.
+   Only an automatic `LIVE_FILTER_CHECK: PASS` qualifies as filter evidence.
+   Verify Today/Last 7 days and the custom-range path when practical.
+4. If the live probe fails, inspect the `SR_PORTAL_EVIDENCE` lines. Reports
+   include bounded visible control counts, selected state when accessible,
+   and allowlisted filter periods/sort categories; never full URLs, DOM or
+   customer information. Reproduce the observed failure in a fixture.
+5. Review the candidate and record live acceptance before merging.
+   Then intentionally change `desktop/release-request.txt` on the release
+   branch to publish. Perform one real fetch (send nothing) after update.
+   Keep the previous package available in case of regression.
+
+A browser fixture is a regression test, not evidence that the live portal
+works. Until a real fetch completes, the end-to-end schedule flow remains
+unverified. There is no automatic repair that can safely guess changed portal
+controls, nor automatic resend of uncertain WhatsApp messages or calls.

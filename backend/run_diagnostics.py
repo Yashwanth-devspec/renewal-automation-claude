@@ -29,7 +29,7 @@ HINTS = {
     "portal_login": ("Portal login expired or required", "Log in to Star Health before retrying."),
     "whatsapp_link": ("WhatsApp needs linking", "Check the WhatsApp connection and link it again if needed."),
     "portal_navigation": ("Could not confirm the portal page", "Retry the fetch; if it repeats, copy diagnostics."),
-    "portal_filter": ("The portal date filter could not be verified", "Retry the same date range before relying on a complete list."),
+    "portal_filter": ("The portal date filter could not be verified", "Retry fetch and apply the requested period if asked. If it repeats, copy diagnostics; saved records are kept."),
     "network": ("Connection or page load timed out", "Check the internet connection and retry a fetch."),
     "pdf_missing": ("Some policy PDFs could not be downloaded", "Retry the fetch to fill missing PDFs; completed files are reused."),
     "send_incomplete": ("Some messages were not confirmed as sent", "Check WhatsApp and review the unsent items. Never blindly resend an uncertain message."),
@@ -53,6 +53,38 @@ RESULT_FIELDS = {
     "renewal_send": ("selected", "sent", "not_sent", "unconfirmed"),
 }
 RANGES = {"today": 0, "last3Days": 3, "last7Days": 7, "last15Days": 15, "last30Days": 30}
+PORTAL_PERIODS = {*RANGES, "custom", "next3Days", "next7Days", "next15Days", "next30Days", "unknown"}
+FILTER_STAGES = {
+    "open right-side date control": "filter_open",
+    "locate date option": "filter_option",
+    "open date category": "filter_category",
+    "select date option": "filter_select",
+    "fill custom dates": "filter_custom",
+    "apply selected dates": "filter_apply",
+    "verify selected period": "filter_verify",
+    "manual timeout": "filter_manual",
+}
+
+
+def safe_portal_evidence(data):
+    """Discard every field not explicitly allowed, including exception text and URLs."""
+    if not isinstance(data, dict):
+        return {}
+    allowed = {
+        "stage": set(FILTER_STAGES),
+        "requested": {*RANGES, "custom"},
+        "applied_period": PORTAL_PERIODS,
+        "applied_tab": {"renewed", "upcoming", "grace", "expired", "unknown"},
+        "sort_kind": {"renewal", "expiry", "other"},
+    }
+    out = {k: data[k] for k, options in allowed.items() if isinstance(data.get(k), str) and data[k] in options}
+    for k in ("drawer_visible", "on_renewals", "selected"):
+        if type(data.get(k)) is bool or ("selected" == k and k in data and data[k] is None):
+            out[k] = data[k]
+    for k in ("apply_count", "option_count", "category_count", "radio_count"):
+        if type(data.get(k)) is int and 0 <= data[k] <= 10:
+            out[k] = data[k]
+    return out
 
 
 def _count(value):
@@ -92,8 +124,17 @@ class RunDiagnostic:
         self.exception = ""
         self.exit_code = None
         self.result = {}
+        self.portal_evidence = []
 
     def observe(self, line):
+        if line.startswith("SR_PORTAL_EVIDENCE "):
+            try:
+                evidence = safe_portal_evidence(json.loads(line[len("SR_PORTAL_EVIDENCE "):]))
+                if evidence:
+                    self.portal_evidence = (self.portal_evidence + [evidence])[-3:]
+            except (ValueError, TypeError):
+                pass
+            return True
         if line.startswith("SR_RESULT "):
             try:
                 data = json.loads(line[10:])
@@ -141,12 +182,9 @@ class RunDiagnostic:
         elif "renewed tab opened and confirmed" in low:
             self.stage = "renewed_tab"
         elif "renewed filter stage:" in low:
-            stages = {"open right-side date control": "filter_open", "select date option": "filter_select",
-                      "fill custom dates": "filter_custom", "apply selected dates": "filter_apply",
-                      "verify selected period": "filter_verify"}
             stage = low.split("renewed filter stage:", 1)[1].strip()
-            if stage in stages:
-                self.stage = stages[stage]
+            if stage in FILTER_STAGES:
+                self.stage = FILTER_STAGES[stage]
         elif "selected renewed filter" in low:
             self.stage = "date_filter"
         m = re.search(r"portal date filter attempt [12]/2 failed at '[^']+' \((\w+)\)", low, re.I)
@@ -200,7 +238,7 @@ class RunDiagnostic:
                 "version": version or "development copy", "python": platform.python_version(),
                 "platform": sys.platform, "stage": self.stage, "exception": self.exception,
                 "locations": list(self.frames), "exit_code": self.exit_code, "counts": counts,
-                "result": result, "retry": retry}
+                "result": result, "retry": retry, "portal_evidence": list(self.portal_evidence)}
 
 
 def read_issues(path):

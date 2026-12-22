@@ -166,10 +166,10 @@ class TestRenewedSelectors(unittest.TestCase):
     def test_readback_rejects_open_drawer_even_when_url_matches(self):
         page = MagicMock()
         with patch.object(p4, "_filter_url_matches", return_value=True), \
-             patch.object(p4, "_renewed_filter_drawer") as drawer:
-            drawer.return_value.is_visible.return_value = True
+             patch.object(p4, "_date_panel_open") as drawer:
+            drawer.return_value = True
             self.assertFalse(p4._filter_readback(page))
-            drawer.return_value.is_visible.return_value = False
+            drawer.return_value = False
             self.assertTrue(p4._filter_readback(page))
 
     def test_custom_range_checks_both_applied_dates(self):
@@ -191,7 +191,8 @@ class TestRenewedSelectors(unittest.TestCase):
         with patch.object(p4, "_open_renewed_tab"), \
              patch.object(p4, "_filter_url_matches", return_value=False), \
              patch.object(p4, "_open_renewed_date_options") as options, \
-             patch.object(p4, "_visible_control"), \
+             patch.object(p4, "_unique_filter_control"), \
+             patch.object(p4, "_select_renewed_date"), \
              patch.object(p4, "_stop_requested", return_value=False), \
              patch.object(p4, "_wait_for_renewed_view"), \
              patch.object(p4, "_filter_readback", side_effect=[False, True]):
@@ -213,13 +214,27 @@ class TestRenewedSelectors(unittest.TestCase):
         self.assertEqual(options.call_count, 2)
         self.assertTrue(any("ACTION REQUIRED — Please select" in c.args[0] for c in log.call_args_list))
 
+    def test_live_probe_does_not_accept_manual_fallback(self):
+        page = MagicMock()
+        page.url = p4.PORTAL_URL + "/renewal"
+        with patch.object(p4, "_open_renewed_tab"), \
+             patch.object(p4, "_filter_readback", return_value=False), \
+             patch.object(p4, "_open_renewed_date_options", side_effect=TimeoutError("not rendered")), \
+             patch.object(p4, "_is_login_page", return_value=False), \
+             patch.object(p4, "_stop_requested", return_value=False), \
+             patch.object(p4.chrome, "save_snapshot"), patch.object(p4, "log") as log:
+            with self.assertRaisesRegex(RuntimeError, "Automatic renewed date selection"):
+                p4._apply_renewed_filter(page, allow_manual=False)
+        self.assertFalse(any("ACTION REQUIRED" in str(c) for c in log.call_args_list))
+
     def test_filter_redirect_prevents_extraction(self):
         page = MagicMock()
         page.url = p4.PORTAL_URL + "/renewal"
         with patch.object(p4, "_open_renewed_tab"), \
              patch.object(p4, "_filter_url_matches", return_value=False), \
              patch.object(p4, "_open_renewed_date_options"), \
-             patch.object(p4, "_visible_control"), \
+             patch.object(p4, "_unique_filter_control"), \
+             patch.object(p4, "_select_renewed_date"), \
              patch.object(p4, "_is_login_page", return_value=False), \
              patch.object(p4, "_stop_requested", return_value=False), \
              patch.object(p4, "_wait_for_renewed_view", side_effect=TimeoutError("gone")), \
@@ -254,7 +269,7 @@ class TestRenewedPortalFixture(unittest.TestCase):
         p4._visible_control(self.page, p4._RENEWED_TAB_NAME, 1000, ("tab",)).click()
         self.assertEqual(self.page.get_by_role("tab", selected=True).inner_text(), "Renewed (23)")
 
-    def _portal_fixture(self, compact=False, semantic=True):
+    def _portal_fixture(self, compact=False, semantic=True, plain_panel=False):
         requests = []
         # A real modal drawer: both the background chip and the drawer category
         # have the SAME text. Only the drawer's radio and Apply should be clicked.
@@ -320,6 +335,11 @@ class TestRenewedPortalFixture(unittest.TestCase):
               }
             </script>
         """
+        if plain_panel:
+            # Regression: the visible drawer uses no expected class/role, its
+            # subtitle differs, and the radio is visually hidden behind a label.
+            html = html.replace("Select the desired filter", "Choose filters")
+            html = html.replace('<input type="radio" name="period"', '<input style="position:absolute;opacity:0;pointer-events:none" type="radio" name="period"')
         def route(r):
             path = urlsplit(r.request.url).path
             requests.append(path)
@@ -364,6 +384,32 @@ class TestRenewedPortalFixture(unittest.TestCase):
              patch.object(p4,"SCHEDULE_TO","2026-12-21"), patch.object(p4, "_stop_requested", return_value=False):
             self.assertTrue(p4._apply_renewed_filter(self.page))
             self.assertTrue(p4._filter_url_matches(self.page))
+
+    def test_nonsemantic_drawer_with_hidden_native_radio_and_visible_label(self):
+        self._portal_fixture(semantic=False, plain_panel=True)
+        with patch.object(p4, "RENEWED_FILTER", "last15Days"), patch.object(p4, "_stop_requested", return_value=False):
+            self.assertTrue(p4._apply_renewed_filter(self.page))
+            self.assertTrue(p4._filter_url_matches(self.page))
+            self.assertFalse(p4._date_panel_open(self.page))
+
+    def test_nonsemantic_compact_drawer_switches_category(self):
+        self._portal_fixture(compact=True, semantic=False, plain_panel=True)
+        with patch.object(p4, "RENEWED_FILTER", "last15Days"), patch.object(p4, "_stop_requested", return_value=False):
+            self.assertTrue(p4._apply_renewed_filter(self.page))
+            self.assertTrue(p4._filter_url_matches(self.page))
+
+    def test_ambiguous_control_not_clicked(self):
+        self.page.set_content("<button>Apply</button><button>Apply</button>")
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            p4._unique_filter_control(self.page, p4._APPLY_FILTER_NAME, 1000, ("button",))
+
+    def test_readback_does_not_accept_open_nonsemantic_drawer(self):
+        self._portal_fixture(semantic=False, plain_panel=True)
+        with patch.object(p4, "RENEWED_FILTER", "last7Days"), patch.object(p4, "_stop_requested", return_value=False):
+            p4._open_renewed_tab(self.page)
+            p4._open_renewed_date_options(self.page, p4._date_option_name("last7Days"))
+            self.assertTrue(p4._filter_url_matches(self.page))
+            self.assertFalse(p4._filter_readback(self.page))
 
     def test_draft_radio_is_not_applied_date(self):
         self._portal_fixture()

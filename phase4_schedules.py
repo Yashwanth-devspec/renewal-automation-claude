@@ -443,44 +443,173 @@ def _date_option_name(filter_range):
 _APPLY_FILTER_NAME = re.compile(r"^\s*Apply(?: Filters?)?\s*$", re.I)
 
 
-def _renewed_filter_drawer(page):
-    """The Renewed In chip opens a modal Filters drawer, not a dropdown.
+_DATE_OPTION_ANY = re.compile(
+    r"^\s*(?:Today|(?:Last|Past|Previous)\s*(?:3|7|15|30)\s*Days?|Custom(?: Dates?| Date Range)?)\s*$",
+    re.I)
+_DATE_CATEGORY = re.compile(r"^\s*Renewed In\s*$", re.I)
 
-    Prefer a visible dialog/drawer; the actual portal also displays the
-    subtitle "Select the desired filter". The nearest ancestor containing the
-    Apply button is a fallback for builds without semantic modal markup.
-    Every option and Apply click is scoped to that drawer, not the page behind it.
-    """
-    apply = page.get_by_text(_APPLY_FILTER_NAME, exact=True)
-    category = page.get_by_text(re.compile(r"^\s*Renewed In\s*$", re.I), exact=True)
+
+def _visible_matches(scope, name, role=None):
+    locator = scope.get_by_role(role, name=name, exact=True) if role else scope.get_by_text(name, exact=True)
+    return locator.filter(visible=True)
+
+
+def _renewed_filter_drawer(page):
+    """Use a semantic drawer when available; do not require one for interaction."""
+    apply = page.get_by_text(_APPLY_FILTER_NAME, exact=True).or_(
+        page.get_by_role("button", name=_APPLY_FILTER_NAME, exact=True))
+    marker = page.get_by_text(_DATE_CATEGORY, exact=True).or_(
+        page.get_by_text(_DATE_OPTION_ANY, exact=True)).or_(
+        page.get_by_text("Select the desired filter", exact=True))
     semantic = page.locator(".MuiDrawer-paper,[role=dialog],[aria-modal=true]").filter(
-        has=apply).filter(has=category)
+        has=apply).filter(has=marker)
     subtitle = page.get_by_text("Select the desired filter", exact=True).filter(visible=True)
     fallback = subtitle.locator(
-        "xpath=ancestor::*[.//*[normalize-space(.)='Apply']][1]"
-    ).filter(has=category)
+        "xpath=ancestor::*[not(self::body or self::html) and .//*[normalize-space(.)='Apply']][1]"
+    ).filter(has=marker)
     return semantic.or_(fallback).filter(visible=True).first
 
 
-def _open_renewed_date_options(page, name):
+def _date_panel_open(page):
+    # Some portal builds use ordinary divs or render the Apply footer outside
+    # the drawer wrapper. An exact visible Apply control is also evidence that
+    # a filter is still open. Never accept draft selections as applied.
+    return (_renewed_filter_drawer(page).is_visible()
+            or _visible_matches(page, _APPLY_FILTER_NAME).count() > 0
+            or _visible_matches(page, _APPLY_FILTER_NAME, "button").count() > 0)
+
+
+def _unique_filter_control(scope, name, timeout, roles=(), text_first=False):
+    """Select exactly one visible control, not a hidden or arbitrary first match."""
+    semantic = [_visible_matches(scope, name, role) for role in roles]
+    text = _visible_matches(scope, name)
+    candidates = [text, *semantic] if text_first else [*semantic, text]
+    combined = candidates[0]
+    for candidate in candidates[1:]:
+        combined = combined.or_(candidate)
+    combined.first.wait_for(state="visible", timeout=timeout)
+    for candidate in candidates:
+        if candidate.count() == 1:
+            return candidate.first
+    raise RuntimeError("The visible filter control is ambiguous.")
+
+
+def _click_date_category(page):
     drawer = _renewed_filter_drawer(page)
-    if not drawer.is_visible():
-        # Desktop: click Renewed In; compact layout: click Filters.
+    if drawer.is_visible():
+        _unique_filter_control(drawer, _DATE_CATEGORY, 5000, ("button", "tab", "menuitem"),
+                               text_first=True).click(timeout=5000)
+        return
+    # Both the background chip and the drawer category can say Renewed In.
+    # Try only normal actionable clicks; an obscured background chip is rejected
+    # by Playwright. Do not force-click or use JavaScript to bypass the overlay.
+    matches = _visible_matches(page, _DATE_CATEGORY)
+    matches.first.wait_for(state="visible", timeout=5000)
+    for i in range(min(matches.count(), 4)):
+        try:
+            matches.nth(i).click(timeout=1500)
+            return
+        except PlaywrightTimeout:
+            continue
+    raise RuntimeError("Could not select the Renewed In filter category.")
+
+
+def _open_renewed_date_options(page, name):
+    if not _date_panel_open(page):
+        log("  Renewed filter stage: open right-side date control")
         try:
             trigger = _visible_control(page, _RENEWED_FILTER_NAME, 4000, ("button", "combobox"))
         except PlaywrightTimeout:
             trigger = _visible_control(page, re.compile(r"^\s*Filters\s*$", re.I), 5000, ("button",))
         trigger.click(timeout=5000)
-        drawer.wait_for(state="visible", timeout=10_000)
+        # Wait for the footer, not for a specific modal wrapper or subtitle.
+        _unique_filter_control(page, _APPLY_FILTER_NAME, 10_000, ("button",))
 
-    # The narrow Filters entry can open on Sort; explicitly select Renewed In
-    # within the drawer if its date radios are not already shown.
+    log("  Renewed filter stage: locate date option")
     try:
-        return _visible_control(drawer, name, 1500, ("radio",))
+        return _unique_filter_control(page, name, 2000, ("radio",), text_first=True)
     except PlaywrightTimeout:
-        _visible_control(drawer, re.compile(r"^\s*Renewed In\s*$", re.I), 5000,
-                         ("button", "tab", "menuitem")).click(timeout=5000)
-        return _visible_control(drawer, name, 10_000, ("radio",))
+        log("  Renewed filter stage: open date category")
+        _click_date_category(page)
+        log("  Renewed filter stage: locate date option")
+        return _unique_filter_control(page, name, 10_000, ("radio",), text_first=True)
+
+
+def _date_option_selected(page, name):
+    """Read semantic selection when present. None = portal exposes no linked radio."""
+    radios = page.get_by_role("radio", name=name, exact=True)
+    if radios.count() == 1:
+        return bool(radios.first.is_checked())
+    labels = _visible_matches(page, name)
+    if labels.count() != 1:
+        return None
+    # Account for MUI or custom cards with an unnamed radio in a label or row.
+    return labels.first.evaluate("""el => {
+        for (let node = el, depth = 0; node && depth < 5; node = node.parentElement, depth++) {
+            const inputs = [...node.querySelectorAll('input[type=radio], [role=radio]')];
+            if (node.matches('input[type=radio], [role=radio]')) inputs.unshift(node);
+            if (inputs.length > 1) return null;
+            if (inputs.length === 1) {
+                const radio = inputs[0];
+                return radio.matches('input[type=radio]') ? radio.checked :
+                    radio.getAttribute('aria-checked') === 'true' ? true :
+                    radio.getAttribute('aria-checked') === 'false' ? false : null;
+            }
+        }
+        return null;
+    }""")
+
+
+def _select_renewed_date(page, option, name):
+    # Prefer the visible label, which works even when the native radio is
+    # transparent, zero-sized or nested beneath a separate clickable row.
+    option.click(timeout=5000)
+    for _ in range(8):
+        if _stop_requested():
+            raise RuntimeError("Stop requested while selecting the renewed date.")
+        checked = _date_option_selected(page, name)
+        if checked is True or checked is None:
+            return
+        time.sleep(0.25)
+    radios = page.get_by_role("radio", name=name, exact=True).filter(visible=True)
+    if radios.count() == 1 and not _stop_requested():
+        radios.first.check(timeout=3000)
+        if _date_option_selected(page, name) is True:
+            return
+    raise RuntimeError("The requested date radio did not become selected.")
+
+
+def _filter_evidence(page, stage):
+    """Only bounded counts, booleans and known filter enums, never portal data."""
+    try:
+        name = _date_option_name(RENEWED_FILTER)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(page.url).query)
+        try:
+            state = json.loads(query.get("appliedFilter", ["{}"])[0])
+        except (ValueError, TypeError):
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        period = str(state.get("date", ""))
+        tab = str(state.get("renewalType") or query.get("renewalType", [""])[0]).lower()
+        sort = str(state.get("sort", "")).lower()
+        evidence = {
+            "stage": stage, "requested": RENEWED_FILTER,
+            "on_renewals": _on_renewals_page(page),
+            "drawer_visible": _renewed_filter_drawer(page).is_visible(),
+            "apply_count": min(10, max(_visible_matches(page, _APPLY_FILTER_NAME).count(), _visible_matches(page, _APPLY_FILTER_NAME, "button").count())),
+            "option_count": min(10, _visible_matches(page, name).count()),
+            "category_count": min(10, _visible_matches(page, _DATE_CATEGORY).count()),
+            "radio_count": min(10, page.get_by_role("radio", name=name, exact=True).count()),
+            "selected": _date_option_selected(page, name),
+            "applied_period": period if period in {*FILTER_LABELS, "next3Days", "next7Days", "next15Days", "next30Days"} else "unknown",
+            "applied_tab": tab if tab in {"renewed", "upcoming", "grace", "expired"} else "unknown",
+            "sort_kind": "renewal" if sort.startswith("renewaldate") else "expiry" if sort.startswith("expirydate") else "other",
+        }
+        print("SR_PORTAL_EVIDENCE " + json.dumps(evidence), flush=True)
+    except Exception:
+        # Evidence must never mask the original error or delay recovery.
+        pass
 
 
 def _fill_renewed_custom_dates(drawer):
@@ -528,10 +657,10 @@ def _filter_readback(page):
     The radio selection is only a draft until Apply updates appliedFilter.
     Never accept visible option text as proof of the applied date range.
     """
-    return _filter_url_matches(page) and not _renewed_filter_drawer(page).is_visible()
+    return _filter_url_matches(page) and not _date_panel_open(page)
 
 
-def _apply_renewed_filter(page) -> bool:
+def _apply_renewed_filter(page, *, allow_manual=True) -> bool:
     _open_renewed_tab(page)
     label = FILTER_LABELS.get(RENEWED_FILTER, "Last 15 days")
     name = _date_option_name(RENEWED_FILTER)
@@ -547,16 +676,15 @@ def _apply_renewed_filter(page) -> bool:
             option = _open_renewed_date_options(page, name)
             stage = "select date option"
             log("  Renewed filter stage: select date option")
-            option.click(timeout=5000)
+            _select_renewed_date(page, option, name)
             drawer = _renewed_filter_drawer(page)
             if RENEWED_FILTER == "custom":
                 stage = "fill custom dates"
                 log("  Renewed filter stage: fill custom dates")
-                _fill_renewed_custom_dates(drawer)
+                _fill_renewed_custom_dates(drawer if drawer.is_visible() else page)
             stage = "apply selected dates"
             log("  Renewed filter stage: apply selected dates")
-            _visible_control(drawer, _APPLY_FILTER_NAME, 5000, ("button",)).click(timeout=5000)
-            drawer.wait_for(state="hidden", timeout=10_000)
+            _unique_filter_control(page, _APPLY_FILTER_NAME, 5000, ("button",)).click(timeout=5000)
             stage = "verify selected period"
             log("  Renewed filter stage: verify selected period")
             _wait_for_renewed_view(page)
@@ -574,6 +702,7 @@ def _apply_renewed_filter(page) -> bool:
             if _is_login_page(page):
                 raise PortalLoginRequired("Portal login required while setting the renewed date filter.") from exc
             log(f"⚠️ Portal date filter attempt {attempt}/2 failed at '{stage}' ({type(exc).__name__}).")
+            _filter_evidence(page, stage)
             if attempt == 1:
                 # Close an abandoned options menu, then recover only if the tab was lost.
                 page.keyboard.press("Escape")
@@ -583,6 +712,8 @@ def _apply_renewed_filter(page) -> bool:
     # One local snapshot shows exactly which controls failed. It is not copied
     # into diagnostics (the page may contain customer records).
     chrome.save_snapshot(page, "renewed schedule date filter failed")
+    if not allow_manual:
+        raise RuntimeError("Automatic renewed date selection could not be verified.")
     try:
         _wait_for_renewed_view(page)
     except Exception as e:
@@ -605,6 +736,7 @@ def _apply_renewed_filter(page) -> bool:
     finally:
         log("  Renewed filter assistance ended.")
     # Do not read an unknown range. The user can retry with the original dates.
+    _filter_evidence(page, "manual timeout")
     log("⚠️ Portal date filter could not be applied or verified; no schedules will be read.")
     raise RuntimeError("The renewed date range was not confirmed.")
 

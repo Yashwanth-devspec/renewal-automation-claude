@@ -47,6 +47,8 @@ export interface RunIssue {
   title: string
   action: string
   version: string
+  stage?: string
+  portal_evidence?: { stage?: string, requested?: string, applied_period?: string, option_count?: number, radio_count?: number, apply_count?: number, selected?: boolean | null }[]
   result: {
     kind?: string
     inspected?: number

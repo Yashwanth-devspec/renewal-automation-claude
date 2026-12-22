@@ -40,6 +40,7 @@ export default function RunIssues({ mode, onRetry }: { mode?: string, onRetry?: 
   return <div style={{ display: 'grid', gap: '0.75rem' }}>
     {issues.map(issue => {
       const result = issue.result
+      const evidence = issue.portal_evidence?.at(-1)
       const blocked = !connected || !status || status.checking || !!status.update?.installing || !!busy
       return <section key={issue.id} className={`banner ${issue.outcome === 'partial' ? 'banner-warn' : 'banner-err'}`} style={{ alignItems: 'flex-start', flexWrap: 'wrap' }} aria-label={issue.operation + ' issue'}>
         <AlertTriangle size={20} style={{ flexShrink: 0, marginTop: 3 }} />
@@ -57,6 +58,12 @@ export default function RunIssues({ mode, onRetry }: { mode?: string, onRetry?: 
             {' Review the results before any resend.'}
           </div>}
           <div className="detail" style={{ marginTop: 6 }}>{new Date(issue.at).toLocaleString('en-IN')} · {issue.version}{issue.retry && ` · ${issue.retry.from_date} to ${issue.retry.to_date}`}</div>
+          {evidence && <div className="detail" style={{ marginTop: 6 }}>
+            {evidence.requested && `Requested: ${evidence.requested} · `}
+            {evidence.applied_period && `Portal applied: ${evidence.applied_period} · `}
+            {evidence.option_count !== undefined && `Date controls: ${evidence.option_count} · `}
+            {evidence.apply_count !== undefined && `Apply controls: ${evidence.apply_count}`}
+          </div>}
           {feedback?.id === issue.id && <div className="detail" role="status">{feedback.text}</div>}
           {copyFallback === issue.id && <div style={{ marginTop: 8 }}>
             <label className="detail">Select and copy this privacy-safe report:</label>

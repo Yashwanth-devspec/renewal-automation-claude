@@ -1,0 +1,41 @@
+name: Validate desktop candidate
+
+# A candidate must pass automated checks and a real read-only portal check
+# before release-request.txt is changed on the production branch.
+on:
+  workflow_call:
+  push:
+    branches: ['fix/**']
+  pull_request:
+    branches: [redesign/renewal-dashboard]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install -r requirements.txt httpx==0.28.1
+          python -m playwright install --with-deps chromium
+      - name: Run automation and recovery regressions
+        run: |
+          for suite in test_renewed_navigation.py test_run_diagnostics.py test_review_guard.py test_backend.py test_resend_reminders.py test_sender.py test_scraper_cards.py test_schedules.py test_updater.py test_mac_installer.py test_voice.py test_sync.py; do
+            DATA_DIR="$(mktemp -d)" REQUIRE_BROWSER_FIXTURES=1 python -m unittest discover -s tests -p "$suite" || exit 1
+          done
+      - name: Check desktop UI
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run lint
+          npm --prefix frontend run build
