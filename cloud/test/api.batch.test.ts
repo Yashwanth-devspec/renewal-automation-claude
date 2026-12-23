@@ -108,3 +108,26 @@ describe('what a test call said is not taken as the customer speaking', () => {
     expect(b.policies[0]).toMatchObject({ last_outcome: null, test_outcome: 'will_pay' });
   });
 });
+
+describe('contact-centred batch operations', () => {
+  it('removes all policies for a selected phone, leaving other contacts untouched', async () => {
+    await seed('approved', ['A','B','C']);
+    await DB().prepare("UPDATE policies SET mobile=? WHERE policy_no='B'").bind(fakeMobile(1)).run();
+    const r = await post('/api/batches/b1/remove', { policy_no: 'A' });
+    expect(await r.json()).toMatchObject({policy_nos:['C']});
+    expect(await DB().prepare("SELECT COUNT(*) AS n FROM policies WHERE batch_id='b1'").first('n')).toBe(1);
+  });
+  it('counts one contact and displays an actual advisor outcome for a malformed grouped result', async () => {
+    await call('/api/settings', { method:'PUT', body:JSON.stringify({callTestMode:false}) });
+    await seed('calling', ['A','B']);
+    await DB().batch([
+      DB().prepare("UPDATE policies SET mobile=?, cycle_attempts=1").bind(fakeMobile(1)),
+      DB().prepare(`INSERT INTO calls (id,batch_id,kind,mobile,policy_nos,dialled_number,placed_at,result_at,disposition,needs_review)
+        VALUES ('call','b1','customer',?,'["A","B"]',?,?,?,'question_for_advisor',1)`)
+        .bind(fakeMobile(1), fakeMobile(1), new Date().toISOString(), new Date().toISOString())
+    ]);
+    const r = await (await call('/api/batches/current')).json<{batch:{progress:unknown},policies:{last_outcome:unknown}[]}>();
+    expect(r.batch.progress).toMatchObject({total:1,completed:1,pending:0,calling:0});
+    expect(r.policies.every(p => (p.last_outcome as {disposition:string}).disposition === 'question_for_advisor')).toBe(true);
+  });
+});
