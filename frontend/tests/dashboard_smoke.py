@@ -4,7 +4,7 @@ All HTTP requests are intercepted. No service, personal data or credentials need
 import calendar
 import os
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -121,7 +121,7 @@ with sync_playwright() as pw:
     summary["policies"] = 63
     data["/api/customers/due"]["count"] = 5
     months[-1]["total"] = 29
-    status["sync"]["last"] = FIXTURE_NOW.isoformat()
+    status["sync"]["last"] = (FIXTURE_NOW + timedelta(seconds=1)).isoformat()
     emit()
     expect(p.locator(".metric.all strong")).to_have_text("63")
     expect(p.locator(".plot b").last).to_have_text("29")
