@@ -22,7 +22,7 @@ status = dict(
 )
 months = [dict(month=f"2026-{i:02}", label=calendar.month_name[i]+" 2026", total=i, notices_sent=0)
           for i in range(6, 13)]
-rows = [dict(portal_seen_at="2026-12-19T03:00:00Z", name=name, policy_no=str(i), mobile="test", premium="1200", preselected=True,
+rows = [dict(portal_seen_at="2026-12-19T03:00:00Z", name=name, policy_no=str(i), mobile=f"900000000{i}", premium="1200", preselected=True,
              expiry_date="20-12-2026", to_date="2026-12-20", product_type="Example", send_status="")
         for i, name in enumerate(["Asha", "Kiran"], 1)]
 summary = dict(policies=50, due_7_days=2, due_30_days=10, renewed_30_days=5, lapsed_30_days=1)
@@ -205,10 +205,10 @@ with sync_playwright() as pw:
     boxes.first.uncheck()
     data["/api/voice/candidates"]["candidates"].append(dict(rows[0], policy_no="3"))
     p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-    expect(boxes).to_have_count(3)
+    expect(boxes).to_have_count(2)
     expect(boxes.first).not_to_be_checked()
-    expect(boxes.last).not_to_be_checked()
-    expect(boxes.nth(1)).to_be_checked()
+    expect(boxes.last).to_be_checked()
+    expect(p.locator("#plan").get_by_text("2 policies · one contact")).to_be_visible()
     data["/api/voice/candidates"]["candidates"].pop()
     p.clock.fast_forward(31000)
     expect(boxes).to_have_count(2)

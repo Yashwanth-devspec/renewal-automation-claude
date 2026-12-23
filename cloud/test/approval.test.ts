@@ -192,3 +192,16 @@ describe("Dad's page", () => {
     expect((await page('nope')).status).toBe(404);
   });
 });
+
+describe('contact-level repeat protection', () => {
+  it('a call today on one policy blocks a new batch for all policies on that mobile', async () => {
+    await seed([pol(1,'RAMESH K'),pol(2,'RAMESH K',{mobile:fakeMobile(1)}),pol(3,'LAKSHMI P')]);
+    await DB().prepare(`INSERT INTO calls (id,kind,mobile,policy_nos,dialled_number,placed_at,result_at,disposition)
+      VALUES ('ran','customer',?,'["P/1"]',?,?,?,'no_answer')`)
+      .bind(fakeMobile(1),fakeMobile(1),new Date().toISOString(),new Date().toISOString()).run();
+    const c = await (await call('/api/candidates')).json<{candidates:{policy_no:string}[],excluded:{policy_no:string,reason:string}[]}>();
+    expect(c.candidates.map(p => p.policy_no)).toEqual(['P/3']);
+    expect(c.excluded.filter(p => p.reason==='contact_today').map(p=>p.policy_no).sort()).toEqual(['P/1','P/2']);
+    expect((await create(['P/1','P/2'])).status).toBe(400);
+  });
+});

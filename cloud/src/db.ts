@@ -80,17 +80,22 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
                           '$.policyDispositions') = 'object'
         THEN (SELECT o.value FROM json_each(c.extracted, '$.policyDispositions') o
               WHERE o.key = replace(j.value, ' ', '') AND json_extract(c.extracted, '$.confident') = 1)
-        ELSE c.disposition END AS disposition, c.placed_at, c.result_at
+        ELSE c.disposition END AS disposition, c.disposition AS raw_disposition, c.placed_at, c.result_at
       FROM calls c, json_each(c.policy_nos) j WHERE c.kind = 'customer'
       AND c.dialled_number = c.mobile -- test-mode calls rang the test number: not the customer's answer
       AND j.value IN (SELECT value FROM json_each(?)) ORDER BY c.placed_at DESC`)
-    .bind(nos).all<{ policy_no: string; disposition: Disposition | null; placed_at: string; result_at: string | null }>()).results;
+    .bind(nos).all<{ policy_no: string; disposition: Disposition | null; raw_disposition: Disposition | null; placed_at: string; result_at: string | null }>()).results;
   const promises = (await db.prepare(`SELECT policy_no, promised_date FROM promises WHERE state = 'open'
       AND promised_date IS NOT NULL AND policy_no IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC`)
     .bind(nos).all<{ policy_no: string; promised_date: string }>()).results;
   const mobiles = JSON.stringify([...new Set(policies.map((p) => p.mobile))]);
   const contacts = new Map((await db.prepare('SELECT * FROM contacts WHERE mobile IN (SELECT value FROM json_each(?))')
     .bind(mobiles).all<ContactRow>()).results.map((c) => [c.mobile, c]));
+  // Existing review tasks from low-confidence webhooks also hold the contact.
+  const holds = (await db.prepare(`SELECT t.mobile, t.kind, c.disposition FROM todos t
+    LEFT JOIN calls c ON c.id=t.call_id WHERE t.done_at IS NULL
+    AND t.mobile IN (SELECT value FROM json_each(?))`).bind(mobiles)
+    .all<{ mobile: string; kind: string; disposition: Disposition | null }>()).results;
   const namesOn = new Map<string, string[]>();
   for (const r of (await db.prepare('SELECT mobile, name FROM policies WHERE mobile IN (SELECT value FROM json_each(?))')
     .bind(mobiles).all<{ mobile: string; name: string }>()).results) {
@@ -108,8 +113,11 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
         claimsPaidAt: paid ? paid.result_at ?? paid.placed_at : null,
         lastSyncAt: p.synced_at,
         sharedMobile: differentPeople(namesOn.get(p.mobile) ?? [p.name]),
+        advisorPending: holds.some(h => h.mobile === p.mobile && (h.kind === 'call_back_dad' ||
+          (h.kind === 'review_result' && ['question_for_advisor', 'wants_human', 'needs_human'].includes(h.disposition ?? '')))),
+        wrongNumberPending: holds.some(h => h.mobile === p.mobile && h.kind === 'review_result' && h.disposition === 'wrong_number'),
       },
-      last: last ? { disposition: last.disposition, at: last.result_at ?? last.placed_at } : null,
+      last: last ? { disposition: last.disposition ?? (last.result_at ? (['question_for_advisor', 'wants_human', 'needs_human', 'wrong_number'].includes(last.raw_disposition ?? '') ? last.raw_disposition : 'result_unknown') : null), at: last.result_at ?? last.placed_at } : null,
     };
   });
 }

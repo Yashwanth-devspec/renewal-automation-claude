@@ -247,10 +247,23 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
       continue;
     }
     if (!group.length) continue;
+    // Recheck consent, wrong-number and advisor holds just before submission, including
+    // mutations made while another contact was being dialled. Do not dial a partial group.
+    const refreshed = await loadPolicyFacts(db, current.filter(p => group.some(d => d.f.policy.policy_no === p.policy_no)));
+    if (refreshed.length !== group.length || refreshed.some(f => callable(f.policy, f.contact, f.ctx, today, s,
+      { allowPastDue: f.policy.cycle_attempts === 0 && f.policy.to_date < istDate(new Date(group.find(d => d.f.policy.policy_no === f.policy.policy_no)!.batch.created_at)) }))) {
+      skip('changed_before_call');
+      continue;
+    }
     const mobile = group[0].f.policy.mobile;
     if (inFlightMobiles.has(mobile)) {
       skip('in_flight');
       continue;
+    }
+    if (!test && group.some(d => d.tryNo === 1)) {
+      const sameDay = await db.prepare("SELECT id FROM calls WHERE kind='customer' AND mobile=? AND dialled_number=mobile AND placed_at>=? LIMIT 1")
+        .bind(mobile, new Date(Date.parse(today+'T00:00:00+05:30')).toISOString()).first();
+      if (sameDay) { skip('contact_today'); continue; }
     }
     const nos = group.map((d) => d.f.policy.policy_no);
     const tryNo = Math.max(...group.map((d) => d.tryNo));

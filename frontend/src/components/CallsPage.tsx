@@ -13,12 +13,13 @@ import RemoteScreen from './RemoteScreen'
 type Outcome = { disposition: string | null, at: string } | null
 type Candidate = {
   portal_seen_at: string
+  product?: string
   whatsapp_reminder?: string
   policy_no: string, mobile: string, name: string, display_name: string, premium: string, to_date: string,
   preferred_language: string | null, call_consent: string, last_outcome: Outcome, claimed_paid_but_pending: boolean,
 }
 type Excluded = { portal_seen_at?: string | null, portal_age_days?: number | null, policy_no: string, name: string, mobile: string, reason: string, to_date?: string, premium?: string }
-type BatchPolicy = { portal_skipped?: boolean, policy_no: string, name: string, premium: string, to_date: string, renewed: number,
+type BatchPolicy = { mobile?: string, product?: string, batch_status?: string, needs_review?: number, portal_skipped?: boolean, policy_no: string, name: string, premium: string, to_date: string, renewed: number,
   earliest_call_at?: string, call_hold?: string, cycle_attempts: number, next_try_at: string | null, dad_excluded: string | null, last_outcome: Outcome,
   test_outcome?: string | null }
 type Batch = {
@@ -46,8 +47,24 @@ type Overview = {
   missing_voice_config?: string[],
   test_mode: boolean, last_scrape_at: string | null,
 }
-type Upcoming = { policy_no: string, name: string, try_no: number, next_try_at: string, slot: string }
+type Upcoming = { mobile?: string, product?: string, policy_no: string, name: string, try_no: number, next_try_at: string, slot: string }
 
+function contactGroups<T extends { mobile?: string, policy_no: string }>(rows: T[]): T[][] {
+  const groups = new Map<string, T[]>()
+  for (const row of rows) {
+    const digits = row.mobile?.replace(/\D/g, '') ?? ''
+    const key = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits.length === 10 ? digits : row.policy_no
+    groups.set(key, [...(groups.get(key) ?? []), row])
+  }
+  return [...groups.values()]
+}
+function groupName(rows: { name: string }[]) { return [...new Set(rows.map(r => r.name))].join(' / ') }
+function earliest<T extends { to_date: string }>(rows: T[]): T { return [...rows].sort((a,b) => a.to_date.localeCompare(b.to_date))[0] }
+function totalPremium(rows: { premium: string }[]) { return rows.reduce((sum,r) => sum + (Number(r.premium.replace(/[,₹\s]/g,'')) || 0), 0) }
+function PolicyDetails({ rows }: { rows: { policy_no: string, product?: string, name: string, to_date: string, premium: string }[] }) {
+  if (rows.length === 1) return <div className="row-sub">{rows[0].product || rows[0].policy_no}</div>
+  return <details className="policy-detail"><summary>{rows.length} policies · one contact</summary>{rows.map(p => <div key={p.policy_no}>{p.name} · {p.product || p.policy_no} · {day(p.to_date)} · {rupees(p.premium)}</div>)}</details>
+}
 const LANGS: Record<string, string> = { kn: 'Kannada', te: 'Telugu', hi: 'Hindi', en: 'English' }
 const OUTCOME: Record<string, string> = {
   will_pay: 'Will pay', already_paid: 'Says paid', send_notice: 'Wants the notice', callback_requested: 'Call back later',
@@ -62,6 +79,7 @@ const REASON: Record<string, string> = {
   renewed: 'Already renewed', do_not_call: 'Do not call', wrong_number: 'Wrong number', own_number: 'Our own number',
   invalid_mobile: 'No valid mobile', no_consent: 'Not agreed to calls yet', attempts: '3 tries used', dad_says_paid: 'Dad says paid',
   claims_paid: 'Said they paid', open_promise: 'Promised to pay', past_due: 'Due date passed', too_early: 'Not due yet',
+  contact_today: 'Already attempted today or awaiting result', advisor_pending: 'Advisor follow-up pending',
   retry_scheduled: 'Retry already booked (see Upcoming tries)', shared_mobile: 'One number, different names',
 }
 // Left out, grouped: what each reason means and what (if anything) to do — the ones you can act on first
@@ -93,7 +111,7 @@ const rupees = (v: string | number) => {
 }
 const day = (ymd: string | null) => ymd ? new Date(`${ymd}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—'
 const when = (iso: string | null) => iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '—'
-const todayYmd = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+const todayYmd = () => new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Kolkata', year:'numeric', month:'2-digit',day:'2-digit'}).format(new Date()) // IST
 const daysLeft = (ymd: string) => Math.round((new Date(`${ymd}T00:00:00`).getTime() - new Date(`${todayYmd()}T00:00:00`).getTime()) / 86400000)
 const ago = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 10 ? 'just now' : s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago` }
 const testOutcome = (d: string) => d === 'test_waiting' ? 'ringing / waiting for result' : d === 'test_done' ? 'done' : OUTCOME[d] ?? d
@@ -153,10 +171,14 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const [editingBalance, setEditingBalance] = useState(false)
   const [balanceInput, setBalanceInput] = useState('')
   const [savingBalance, setSavingBalance] = useState(false)
+  const [planSearch, setPlanSearch] = useState('')
+  const [historyFilter, setHistoryFilter] = useState('all')
+  const offline = !connected || readFailed || listFailed
 
   const say = (ok: boolean, text: string) => setMessage({ ok, text })
 
   const saveManualBalance = async () => {
+    if (offline || !balanceInput.trim()) return
     const val = Number(balanceInput)
     if (!Number.isFinite(val) || val < 0) { say(false, 'Enter a valid non-negative rupee amount.'); return }
     setSavingBalance(true)
@@ -181,7 +203,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     if (b.ok) setBatch(b.data)
     if (o.ok) setOv(o.data)
     if (u.ok) setUpcoming(u.data.upcoming || [])
-    if (b.ok || o.ok) setUpdatedAt(Date.now())
+    if (b.ok && o.ok && u.ok) setUpdatedAt(Date.now())
     return o
   }, [])
 
@@ -197,8 +219,8 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     // Keep opt-outs. A newly eligible policy must be selected deliberately.
     const initial = firstList.current
     firstList.current = false
-    const ids = (c.data.candidates || []).map(x => x.policy_no)
-    setTicked(prev => new Set(ids.filter(id => initial || prev.has(id))))
+    const groups = contactGroups(c.data.candidates || [])
+    setTicked(prev => new Set(groups.filter(g => initial || g.every(x => prev.has(x.policy_no))).flatMap(g => g.map(x => x.policy_no))))
     return c
   }, [])
 
@@ -261,7 +283,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const linked = status?.connections?.operator_whatsapp?.state === 'linked'
 
   const patchContact = async (mobile: string, body: Record<string, unknown>, who = '') => {
-    if (savingContact) return
+    if (savingContact || offline) return
     setSavingContact(true)
     setShowExcluded(v => v ?? true)   // you are working in the list: keep it open
     const r = await voice(`/contacts/${encodeURIComponent(mobile)}`, 'PATCH', body)
@@ -280,7 +302,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const agreeAll = async (rows: Excluded[]) => {
     const mobiles = [...new Set(rows.map(x => x.mobile))]
     if (!window.confirm(`Mark all ${mobiles.length} as agreed to calls?\n\nConfirm only if every customer agreed to receive calls. Review eligible policies in Plan calls.`)) return
-    if (savingContact) return
+    if (savingContact || offline) return
     setSavingContact(true)
     setShowExcluded(v => v ?? true)
     setBusy(true)
@@ -300,7 +322,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     : 'Approval and FYI messages go to Dad’s WhatsApp.'
   const [requestingLink, setRequestingLink] = useState(false)
   const sendDad = async () => {
-    if (requestingLink) return
+    if (requestingLink || offline) return
     setRequestingLink(true)
     setMessage(null)
     const r = await voice<{ status: string }>('/send-dad-link', 'POST')
@@ -312,9 +334,9 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     const policy_nos = cands.filter(c => ticked.has(c.policy_no)).map(c => c.policy_no)
     if (!policy_nos.length) { say(false, 'Tick at least one customer.'); return }
     const n = policy_nos.length
-    const phones = new Set(cands.filter(c => ticked.has(c.policy_no)).map(c => c.mobile)).size
+    const phones = contactGroups(cands.filter(c => ticked.has(c.policy_no))).length
     const who = `${n} ${n === 1 ? 'policy' : 'policies'} across ${phones} phone number${phones === 1 ? '' : 's'}`
-    if (active || !ov || !status) return
+    if (active || !ov || !status || offline) return
     if (ov.test_mode) {
       if (!status?.test_number) { say(false, 'Test mode is on but no test number is set — add it in Settings → Test number first.'); return }
       if (!window.confirm(`TEST MODE: the calls for these ${who} will ring YOUR test number (${status.test_number}), one at a time, in calling hours (10 am – 7 pm).\n\nNo customer is called. Test calls do not count toward retries.\n\n${dadRoute}`)) return
@@ -334,9 +356,10 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   }
 
   const act = async (path: string, method = 'POST', body?: unknown) => {
+    if (offline) { say(false, 'Connection unavailable. Refresh before taking action. Cloud calls may continue.'); return { ok: false } }
     const r = await voice(path, method, body)
     if (!r.ok) say(false, r.error)
-    await refresh()
+    await reloadAll()
     return r
   }
 
@@ -368,6 +391,13 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
 
   const payments = useMemo(() => ov?.payments_due ?? [], [ov])
   const today = todayYmd()
+  const grouped = contactGroups(cands)
+  const visibleGroups = grouped.filter(g => g.some(c => [c.name,c.display_name,c.policy_no,c.product,c.mobile].join(' ').toLowerCase().includes(planSearch.toLowerCase())))
+  const selectedGroups = grouped.filter(g => g.every(c => ticked.has(c.policy_no)))
+  const groupedBatch = contactGroups(batch.policies)
+  const groupedRetries = contactGroups(upcoming)
+  const history = (ov?.recent_calls ?? []).filter(c => historyFilter === 'all' || (historyFilter === 'review' && c.needs_review) || (historyFilter === 'missed' && ['no_answer','busy','switched_off','dropped'].includes(c.disposition ?? '')) || (historyFilter === 'answered' && c.connected === 1) || (historyFilter === 'test' && c.test))
+
 
   if (loading) return <div className="glass-card" style={{ padding: '1.5rem' }}><span className="spinner" /> Loading calls…</div>
 
@@ -397,10 +427,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const currentBatch = (
       <Section id="current-batch" icon={<ListChecks size={18} color="#096a49" />} title="Current batch"
         right={<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {bState && <span className={`badge ${bState[1]}`}>{bState[0]}</span>}
-          {b && ['approved', 'calling'].includes(b.state) && (
-            <button className="outline-btn btn-sm btn-stop" onClick={() => stopBatch(b, batch.policies.length)}>Stop batch</button>
-          )}
+          {bState && <span className={`badge ${bState[1]}`}>{b?.state === 'calling' && prog?.calling === 0 && prog.pending > 0 ? 'Waiting for next call' : bState[0]}</span>}
         </div>}>
         {b ? (
           <>
@@ -417,7 +444,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                   <b style={{ fontSize: '0.85rem' }}>{pct}%</b>
                 </div>
                 <div style={{ fontSize: '0.85rem', display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem' }}>
-                  <span><b>{prog.total}</b> total</span>
+                  <span><b>{prog.total}</b> contacts</span>
                   <span><b>{prog.completed}</b> completed</span>
                   <span><b>{prog.calling}</b> calling</span>
                   <span><b>{prog.pending}</b> pending</span>
@@ -428,7 +455,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                   <div className="desc" style={{ marginTop: 6, fontSize: '0.82rem' }}>
                     {b.estimated_next_call_at && <>Next call: <b>~{when(b.estimated_next_call_at)}</b></>}
                     {b.estimated_completion_start && b.estimated_completion_end && (
-                      <> · Est. completion: <b>{timeOnly(b.estimated_completion_start)} – {timeOnly(b.estimated_completion_end)} IST</b></>
+                      <> · Est. next round: <b>{timeOnly(b.estimated_completion_start)} – {timeOnly(b.estimated_completion_end)} IST</b></>
                     )}
                     {!b.estimated_next_call_at && b.eta_reason && <>{b.eta_reason}</>}
                   </div>
@@ -446,37 +473,38 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                 <button className="outline-btn btn-sm" onClick={sendDad} disabled={requestingLink || busy || !connected || !!status?.running}><Send size={14} /> Send again on WhatsApp</button>
                 <button className="outline-btn btn-sm" disabled={!ov || !status || busy || syncing || syncFailed || !connected || readFailed || listFailed} onClick={async () => { if (!window.confirm(`Approve ${ov?.test_mode ? 'test' : 'LIVE customer'} calls without Dad’s review? ${dadRoute}`)) return; const r = await act('/batch/skip-dad', 'POST', { id: b.id }); if (r.ok) await sendDad() }}>
                   Approve without Dad</button>
-                <button className="outline-btn btn-sm btn-stop" onClick={() => stopBatch(b, batch.policies.length)}>Cancel this list</button>
+                <button className="outline-btn btn-sm btn-stop" disabled={offline} onClick={() => stopBatch(b, groupedBatch.length)}>Cancel this list</button>
               </div>
             )}
             {['approved', 'calling'].includes(b.state) && (
-              <button className="outline-btn btn-sm btn-stop" style={{ marginBottom: 10 }} onClick={() => stopBatch(b, batch.policies.length)}>Stop all calls in this batch</button>
+              <button className="outline-btn btn-sm btn-stop" disabled={offline} style={{ marginBottom: 10 }} onClick={() => stopBatch(b, groupedBatch.length)}>Stop all calls in this batch</button>
             )}
             {batch.policies.some(p => p.earliest_call_at) && (
               <p className="desc">Earliest call times are in IST. The queue is checked every 5 minutes. Calls may start later.</p>
             )}
             <div className="call-table"><table>
-              <thead><tr><th>Customer</th><th>Due</th><th>Tries</th><th>Result</th>{OPEN_BATCH.includes(b.state) && <th className="col-act" />}</tr></thead>
+              <thead><tr><th>Contact / policies</th><th>Next due</th><th>Attempts</th><th>Result / next step</th>{OPEN_BATCH.includes(b.state) && <th className="col-act" />}</tr></thead>
               <tbody>
-                {batch.policies.map(p => (
+                {groupedBatch.map(g => { const p = g.find(x => x.batch_status === "calling") ?? g.find(x => x.batch_status === "pending") ?? g.find(x => x.last_outcome) ?? earliest(g); return (
                   <tr key={p.policy_no}>
-                    <td>{p.name}</td>
-                    <td>{day(p.to_date)}</td>
-                    <td>{p.cycle_attempts}/3{!p.earliest_call_at && !p.call_hold && p.next_try_at && OPEN_BATCH.includes(b.state) && !p.renewed && p.dad_excluded === null && !p.portal_skipped && !p.test_outcome && <span className="desc"> · next {when(p.next_try_at)}</span>}</td>
+                    <td><b>{groupName(g)}</b><PolicyDetails rows={g} /></td>
+                    <td>{day(earliest(g).to_date)}</td>
+                    <td>{Math.max(...g.map(x => x.cycle_attempts))}/3{!p.earliest_call_at && !p.call_hold && p.next_try_at && OPEN_BATCH.includes(b.state) && !p.renewed && p.dad_excluded === null && !p.portal_skipped && !p.test_outcome && <span className="desc"> · next {when(p.next_try_at)}</span>}</td>
                     <td>{p.renewed ? <span className="badge badge-green">Renewed</span>
                       : p.portal_skipped ? <span className="badge badge-amber">Skipped: portal data old</span>
                       : p.dad_excluded !== null ? <span className="badge badge-grey">Dad: skip{p.dad_excluded ? ` (${p.dad_excluded})` : ''}</span>
                       : p.test_outcome ? <span className="badge badge-amber">Test call: {testOutcome(p.test_outcome)}</span>
-                      : outcome(p.last_outcome) || <span className="desc">Not called yet</span>}
+                      : outcome(p.last_outcome) || <span className="desc">{p.batch_status === "calling" ? "Awaiting result" : p.cycle_attempts ? "Attempt recorded — result unavailable" : "Not called yet"}</span>}
+                      {!!p.needs_review && <div className="row-sub">Needs review</div>}
                       {p.earliest_call_at && <div style={{ color: '#096a49', marginTop: 4, fontWeight: 600 }}>Earliest call · {when(p.earliest_call_at)}</div>}
                       {p.call_hold && <div className="desc">{p.call_hold}</div>}</td>
                     {OPEN_BATCH.includes(b.state) && (
                       <td className="col-act">{!p.renewed && p.dad_excluded === null && !p.test_outcome && (
                         <button className="outline-btn btn-sm" title="Take this customer out: they will not be called"
-                          onClick={() => removeOne(b, p, batch.policies.length === 1)}>Remove</button>)}</td>
+                          disabled={offline} onClick={() => removeOne(b, p, groupedBatch.length === 1)}>Remove contact</button>)}</td>
                     )}
                   </tr>
-                ))}
+                )})}
               </tbody>
             </table></div>
           </>
@@ -486,6 +514,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   return (
     <motion.div className="stack calls-page" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ gap: '1.25rem' }}>
       <RunIssues mode="dadlink" />
+      {offline && <div role="alert" className="banner banner-err"><AlertCircle size={16} /> Connection unavailable. Showing last loaded data. Cloud calls may continue; refresh before taking action.</div>}
       {/* 1. Status strip */}
       {ov?.test_mode && (status?.test_number ? (
         <div className="banner banner-warn"><FlaskConical size={16} /> Test calls ring only {status.test_number}. Turning off call test mode stops test batches.</div>
@@ -525,7 +554,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
         </div>
       )}
       <div className="kpis">
-        {([['plan', 'Eligible policies', cands.length, PhoneCall, '#005e56'], ['payments', 'Payments due', payments.length, Wallet, '#925006'],
+        {([['plan', 'Eligible contacts', grouped.length, PhoneCall, '#005e56'], ['payments', 'Payments due', payments.length, Wallet, '#925006'],
           ['callback', 'Call back for Dad', ov?.call_back.length ?? 0, PhoneIncoming, '#ad3340'],
           ['todos', 'To-dos', ov?.todos.length ?? 0, ListChecks, '#096a49']] as const).map(([id, label, n, Icon, color]) => (
           <button key={id} className="glass-card kpi" onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' })}>
@@ -551,8 +580,8 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
             : <button className="outline-btn btn-sm" onClick={() => setScreen(true)}>Link my WhatsApp</button>}</span>
           <span style={{ flex: 1 }} />
           <span className="desc live-note" aria-live="polite">{syncing ? <><span className="spinner spinner-sm" /> Sending latest portal data…</>
-            : updatedAt ? `Updated ${ago(Date.now() - updatedAt)} · live${active ? ' (every 10 s)' : ''}` : ''}</span>
-          <button className="outline-btn btn-sm" disabled={syncing || busy} onClick={() => syncNow(true)}>
+            : offline ? 'Last loaded data · offline' : updatedAt ? `Updated ${ago(Date.now() - updatedAt)} · live${active ? ' (every 10 s)' : ''}` : ''}</span>
+          <button className="outline-btn btn-sm" disabled={syncing || busy} onClick={() => { void reloadAll(); void syncNow(true) }}>
             <RefreshCw size={14} className={syncing ? 'spin' : undefined} /> Refresh</button>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem', alignItems: 'center', fontSize: '0.84rem', width: '100%', borderTop: '1px solid rgba(0,0,0,0.06)', paddingTop: 6 }}>
@@ -564,7 +593,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
           </span>
           {!editingBalance ? (
             <>
-              <button className="outline-btn btn-sm" onClick={() => { setBalanceInput(String(ov?.sarvam_balance_inr ?? '')); setEditingBalance(true) }}>
+              <button className="outline-btn btn-sm" disabled={offline} onClick={() => { setBalanceInput(String(ov?.sarvam_balance_inr ?? '')); setEditingBalance(true) }}>
                 Update balance
               </button>
               <a className="desc" href="https://dashboard.sarvam.ai/settings/billing" target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>
@@ -576,7 +605,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
             <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
               <input className="input-field" type="number" min={0} placeholder="₹ balance" value={balanceInput}
                 onChange={e => setBalanceInput(e.target.value)} style={{ width: 110, padding: '0.2rem 0.45rem' }} />
-              <button className="premium-btn btn-sm" disabled={savingBalance} onClick={saveManualBalance}>Save</button>
+              <button className="premium-btn btn-sm" disabled={offline || savingBalance} onClick={saveManualBalance}>Save</button>
               <button className="outline-btn btn-sm" onClick={() => setEditingBalance(false)}>Cancel</button>
             </span>
           )}
@@ -589,40 +618,98 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
       )}
 
       <nav className="task-links" aria-label="Call workflow">
-        {Object.entries({'current-batch':'Current batch', plan:'Plan calls', retries:'Retries', history:'Recent calls'}).map(([id, label]) =>
+        {Object.entries({'current-batch':'Current batch', callback:'Advisor follow-up', todos:'Review tasks', plan:'Plan calls', retries:'Retries', history:'Recent calls'}).map(([id, label]) =>
           <button key={id} onClick={() => document.getElementById(id)?.scrollIntoView()}>{label}</button>)}
         <button onClick={onVoiceSettings}>Voice settings</button>
       </nav>
       {active && currentBatch}
 
+      {/* 4. Payments due */}
+      <Section id="payments" icon={<Wallet size={18} color="#925006" />} title={`Payments due (${payments.length})`}
+        sub={payments.length ? "Payment promises — overdue first." : undefined}>
+        {payments.length ? (
+          <div className="call-table"><table>
+            <thead><tr><th>Customer</th><th>Premium</th><th>Will pay</th><th>Due date</th><th>From</th><th>What they said</th></tr></thead>
+            <tbody>
+              {payments.map(p => (
+                <tr key={p.policy_no}>
+                  <td><b>{p.name}</b></td>
+                  <td>{rupees(p.premium)}</td>
+                  <td className="nowrap" style={{ color: p.overdue ? '#ad3340' : p.promised_date === today ? '#925006' : undefined }}>
+                    {p.promised_date ? day(p.promised_date) : 'No date'}{p.overdue && ' (overdue)'}
+                    {p.after_expiry ? <span className="badge badge-red" style={{ marginLeft: 6 }}>after expiry</span> : null}
+                  </td>
+                  <td>{day(p.to_date)}</td>
+                  <td>{p.source === 'dad' ? 'Dad' : 'Call'}</td>
+                  <td className="desc">{p.said}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+        ) : <Empty text="No open promises." />}
+      </Section>
+
+      {/* 5. Call back (for Dad) */}
+      <Section id="callback" icon={<PhoneIncoming size={18} color="#ad3340" />} title={`Call back — for Dad (${ov?.call_back.length ?? 0})`}
+        sub={ov?.call_back.length ? "Call the customer to clarify. Mark Done after the conversation." : undefined}>
+        {ov?.call_back.length ? (
+          <div className="call-table"><table><tbody>
+            {ov.call_back.map(t => (
+              <tr key={t.id}>
+                <td>{t.detail}</td>
+                <td className="col-time">{when(t.created_at)}</td>
+                <td className="col-act"><button className="outline-btn btn-sm" disabled={offline} onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
+              </tr>
+            ))}
+          </tbody></table></div>
+        ) : <Empty text="Nobody is waiting for Dad." />}
+      </Section>
+
+      {/* 6. To-dos and upcoming tries */}
+      <Section id="todos" icon={<ListChecks size={18} color="#096a49" />} title={`To-dos (${ov?.todos.length ?? 0})`}>
+        {ov?.todos.length ? (
+          <div className="call-table"><table><tbody>
+            {ov.todos.map(t => (
+              <tr key={t.id}>
+                <td><div className="task-label"><span className="badge badge-grey">{TODO_KIND[t.kind] ?? t.kind}</span></div>{t.detail}</td>
+                <td className="col-time">{when(t.created_at)}</td>
+                <td className="col-act"><button className="outline-btn btn-sm" disabled={offline} onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
+              </tr>
+            ))}
+          </tbody></table></div>
+        ) : <Empty text="Nothing to do." />}
+      </Section>
+
       {/* Plan calls */}
-      <Section id="plan" icon={<PhoneCall size={18} color="#005e56" />} title={`Plan calls (${cands.length})`}
+      <Section id="plan" icon={<PhoneCall size={18} color="#005e56" />} title={`Plan calls · ${grouped.length} contacts / ${cands.length} policies`}
         sub={oldest ? `Everyone listed was seen unpaid on the portal on or after ${portalDay(oldest)} (IST). Untick anyone to leave out.`
           : 'Only policies seen unpaid today or yesterday in the latest check for their expiry date qualify.'}>
         {range && <p className="sub">WhatsApp reminder range: {day(range[0])} – {day(range[1])}</p>}
+        {cands.length > 0 && <div className="calls-plan-tools"><input className="input-field" placeholder="Search customer, plan or policy" aria-label="Search call contacts" value={planSearch} onChange={e => setPlanSearch(e.target.value)} /><span className="desc">One call per mobile · all eligible policies together</span></div>}
         {cands.length ? (
           <div className="call-table"><table>
             <thead><tr>
               <th style={{ width: 36 }}><input type="checkbox" aria-label="Select all call candidates" checked={ticked.size === cands.length}
                 onChange={e => setTicked(e.target.checked ? new Set(cands.map(c => c.policy_no)) : new Set())} /></th>
-              <th>Customer</th><th>Due</th><th>Premium</th><th>WhatsApp reminder</th><th>Language</th><th>Agreed to calls</th><th>Last outcome</th>
+              <th>Contact / policies</th><th>Next due</th><th>Total premium</th><th>WhatsApp</th><th>Language</th><th>Consent</th><th>Last outcome</th>
             </tr></thead>
             <tbody>
-              {cands.map(c => {
+              {visibleGroups.map(g => {
+                const c = earliest(g)
                 const left = daysLeft(c.to_date)
                 return (
                   <tr key={c.policy_no}>
-                    <td><input type="checkbox" aria-label={`Call ${c.name}`} checked={ticked.has(c.policy_no)} onChange={e => setTicked(prev => {
-                      const next = new Set(prev); if (e.target.checked) next.add(c.policy_no); else next.delete(c.policy_no); return next
+                    <td><input type="checkbox" aria-label={`Call ${c.name}`} checked={g.every(x => ticked.has(x.policy_no))} onChange={e => setTicked(prev => {
+                      const next = new Set(prev); for (const row of g) { if (e.target.checked) next.add(row.policy_no); else next.delete(row.policy_no); } return next
                     })} /></td>
-                    <td><b>{c.display_name || c.name}</b><div className="row-sub">{c.policy_no}</div></td>
+                    <td><b>{groupName(g)}</b><PolicyDetails rows={g} /></td>
                     <td className="nowrap">{day(c.to_date)} <span className="desc">({left === 0 ? 'today' : `${left} day${left === 1 ? '' : 's'}`})</span></td>
-                    <td>{rupees(c.premium)}</td>
+                    <td>{rupees(totalPremium(g))}</td>
                     <td><span className={`badge ${c.whatsapp_reminder === 'Sent' ? 'badge-green' : c.whatsapp_reminder === 'Failed' ? 'badge-red' : 'badge-grey'}`}>
-                      {c.whatsapp_reminder ?? 'Unknown'}
+                      {g.every(x => x.whatsapp_reminder === c.whatsapp_reminder) ? c.whatsapp_reminder ?? 'Unknown' : 'Mixed'}
                     </span></td>
                     <td>
-                      <select aria-label={`Language for ${c.name}`} className="input-field" style={{ padding: '0.25rem 0.4rem' }} value={c.preferred_language ?? ''}
+                      <select aria-label={`Language for ${c.name}`} className="input-field" style={{ padding: '0.25rem 0.4rem' }} disabled={offline || savingContact} value={c.preferred_language ?? ''}
                         onChange={e => patchContact(c.mobile, { preferred_language: e.target.value || null })}>
                         <option value="">Auto (Kannada first)</option>
                         {Object.entries(LANGS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -630,7 +717,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                     </td>
                     <td>
                       <label className="switch">
-                        <input type="checkbox" aria-label={`Call consent for ${c.name}`} checked={c.call_consent === 'yes'}
+                        <input type="checkbox" aria-label={`Call consent for ${c.name}`} disabled={offline || savingContact} checked={c.call_consent === 'yes'}
                           onChange={e => patchContact(c.mobile, { call_consent: e.target.checked ? 'yes' : 'unknown' })} />
                         <span className="track" />
                       </label>
@@ -665,7 +752,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                     <div className="reason-head">
                       <div><b>{REASON[reason] ?? reason} ({rows.length})</b>{help && <div className="desc">{help}</div>}</div>
                       {reason === 'no_consent' && rows.length > 1 && (
-                        <button className="outline-btn btn-sm" disabled={busy} onClick={() => agreeAll(rows)}>Mark all {rows.length} as agreed</button>
+                        <button className="outline-btn btn-sm" disabled={busy || offline} onClick={() => agreeAll(rows)}>Mark all {rows.length} as agreed</button>
                       )}
                     </div>
                     <div className="call-table"><table>
@@ -680,10 +767,10 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                               <td className="col-act">
                                 {x.reason.startsWith('portal_') && <><div className="row-sub">{seenText(x)}</div>
                                   <button className="outline-btn btn-sm" onClick={onScrape}>Scrape first</button></>}
-                                {x.reason === 'no_consent' && <button className="outline-btn btn-sm" disabled={busy} onClick={() => patchContact(x.mobile, { call_consent: 'yes' }, x.name)}>Agreed to calls</button>}
-                                {x.reason === 'do_not_call' && <button className="outline-btn btn-sm" disabled={busy} onClick={() => patchContact(x.mobile, { do_not_call: false }, x.name)}>Allow calls again</button>}
-                                {x.reason === 'wrong_number' && <button className="outline-btn btn-sm" disabled={busy} onClick={() => patchContact(x.mobile, { wrong_number: false }, x.name)}>Number is fixed</button>}
-                                {x.reason === 'shared_mobile' && <button className="outline-btn btn-sm" disabled={busy} title="Only if everyone on this number is one family who can hear each other's renewal details"
+                                {x.reason === 'no_consent' && <button className="outline-btn btn-sm" disabled={busy || offline} onClick={() => patchContact(x.mobile, { call_consent: 'yes' }, x.name)}>Agreed to calls</button>}
+                                {x.reason === 'do_not_call' && <button className="outline-btn btn-sm" disabled={busy || offline} onClick={() => patchContact(x.mobile, { do_not_call: false }, x.name)}>Allow calls again</button>}
+                                {x.reason === 'wrong_number' && <button className="outline-btn btn-sm" disabled={busy || offline} onClick={() => patchContact(x.mobile, { wrong_number: false }, x.name)}>Number is fixed</button>}
+                                {x.reason === 'shared_mobile' && <button className="outline-btn btn-sm" disabled={busy || offline} title="Only if everyone on this number is one family who can hear each other's renewal details"
                                   onClick={() => patchContact(x.mobile, { family_ok: true }, x.name)}>Same family — call together</button>}
                               </td>
                             </tr>
@@ -699,9 +786,9 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
         })()}
         {active && <p className="sub">A batch is open. Finish or stop it before creating another.</p>}
         <div className="actions">
-          <span className="desc">{ticked.size} of {cands.length} policies selected</span>
+          <span className="desc">{selectedGroups.length} contacts selected · {ticked.size} policies</span>
           <button className="premium-btn" disabled={active || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || readFailed || listFailed || !connected || !ticked.size} onClick={() => createBatch(false)}>
-            <Send size={16} /> {status?.safe_test_mode ? 'Test approval link' : 'Send to Dad'} ({ticked.size})
+            <Send size={16} /> {status?.safe_test_mode ? 'Test approval link' : 'Send to Dad'} ({selectedGroups.length})
           </button>
           <button className="outline-btn" disabled={active || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || readFailed || listFailed || !connected || !ticked.size} onClick={() => createBatch(true)}>
             Approve without Dad
@@ -711,101 +798,44 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
 
       {!active && currentBatch}
 
-      {/* 4. Payments due */}
-      <Section id="payments" icon={<Wallet size={18} color="#925006" />} title={`Payments due (${payments.length})`}
-        sub="What customers promised on calls (or Dad told us). Overdue first.">
-        {payments.length ? (
-          <div className="call-table"><table>
-            <thead><tr><th>Customer</th><th>Premium</th><th>Will pay</th><th>Due date</th><th>From</th><th>What they said</th></tr></thead>
-            <tbody>
-              {payments.map(p => (
-                <tr key={p.policy_no}>
-                  <td><b>{p.name}</b></td>
-                  <td>{rupees(p.premium)}</td>
-                  <td className="nowrap" style={{ color: p.overdue ? '#ad3340' : p.promised_date === today ? '#925006' : undefined }}>
-                    {p.promised_date ? day(p.promised_date) : 'No date'}{p.overdue && ' (overdue)'}
-                    {p.after_expiry ? <span className="badge badge-red" style={{ marginLeft: 6 }}>after expiry</span> : null}
-                  </td>
-                  <td>{day(p.to_date)}</td>
-                  <td>{p.source === 'dad' ? 'Dad' : 'Call'}</td>
-                  <td className="desc">{p.said}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table></div>
-        ) : <Empty text="No open promises." />}
-      </Section>
-
-      {/* 5. Call back (for Dad) */}
-      <Section id="callback" icon={<PhoneIncoming size={18} color="#ad3340" />} title={`Call back — for Dad (${ov?.call_back.length ?? 0})`}
-        sub="Questions and requests only Dad can answer. Tick Done once he has called.">
-        {ov?.call_back.length ? (
-          <div className="call-table"><table><tbody>
-            {ov.call_back.map(t => (
-              <tr key={t.id}>
-                <td>{t.detail}</td>
-                <td className="col-time">{when(t.created_at)}</td>
-                <td className="col-act"><button className="outline-btn btn-sm" onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
-              </tr>
-            ))}
-          </tbody></table></div>
-        ) : <Empty text="Nobody is waiting for Dad." />}
-      </Section>
-
-      {/* 6. To-dos and upcoming tries */}
-      <Section id="todos" icon={<ListChecks size={18} color="#096a49" />} title={`To-dos (${ov?.todos.length ?? 0})`}>
-        {ov?.todos.length ? (
-          <div className="call-table"><table><tbody>
-            {ov.todos.map(t => (
-              <tr key={t.id}>
-                <td className="col-tag"><span className="badge badge-grey">{TODO_KIND[t.kind] ?? t.kind}</span></td>
-                <td>{t.detail}</td>
-                <td className="col-time">{when(t.created_at)}</td>
-                <td className="col-act"><button className="outline-btn btn-sm" onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
-              </tr>
-            ))}
-          </tbody></table></div>
-        ) : <Empty text="Nothing to do." />}
-      </Section>
-
-      <Section id="retries" icon={<Clock size={18} color="#005e56" />} title={`Upcoming tries (${upcoming.length})`}
+      <Section id="retries" icon={<Clock size={18} color="#005e56" />} title={`Upcoming tries (${groupedRetries.length} contacts)`}
         sub="Automatic retries for customers who didn't pick up. Cancel to stop calling someone this cycle.">
         {upcoming.length ? (
           <div className="call-table"><table>
             <thead><tr><th>Customer</th><th>Try</th><th>When</th><th className="col-act" /></tr></thead>
             <tbody>
-            {upcoming.map(u => (
+            {groupedRetries.map(g => { const u = g[0]; return (
               <tr key={u.policy_no}>
-                <td>{u.name}</td>
+                <td>{groupName(g)}{g.length > 1 && <div className="row-sub">{g.length} policies</div>}</td>
                 <td>{u.try_no} of 3</td>
                 <td className="nowrap">{when(u.next_try_at)} <span className="desc">· {u.slot}</span></td>
                 <td className="col-act">
-                  <button className="outline-btn btn-sm" onClick={() => act(`/policies/${encodeURIComponent(u.policy_no)}/cancel-retry`)}>Cancel</button>
+                  <button className="outline-btn btn-sm" disabled={offline} onClick={() => act(`/policies/${encodeURIComponent(u.policy_no)}/cancel-retry`)}>Cancel contact</button>
                 </td>
               </tr>
-            ))}
+            )})}
           </tbody></table></div>
         ) : <Empty text="No retries scheduled." />}
       </Section>
 
       {/* 7. Recent calls */}
-      <Section id="history" icon={<History size={18} color="#54697b" />} title="Recent calls">
-        {ov?.recent_calls.length ? (
+      <Section id="history" icon={<History size={18} color="#54697b" />} title="Recent calls" right={<select className="input-field" aria-label="Filter call history" value={historyFilter} onChange={e => setHistoryFilter(e.target.value)}><option value="all">All calls</option><option value="answered">Answered</option><option value="missed">Missed</option><option value="review">Needs review</option><option value="test">Test calls</option></select>}>
+        {history.length ? (
           <div className="call-table"><table>
             <thead><tr><th /><th>Who</th><th>When</th><th>Language</th><th>Outcome</th><th>Summary</th></tr></thead>
             <tbody>
-              {ov.recent_calls.flatMap(c => {
+              {history.flatMap(c => {
                 const rows = [
-                  <tr key={c.id} style={{ cursor: 'pointer' }} onClick={() => toggleCall(c.id)}>
-                    <td>{openCall === c.id ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</td>
+                  <tr key={c.id}>
+                    <td><button className="link-btn" aria-label={`Transcript for ${c.name || "call"}`} aria-expanded={openCall === c.id} onClick={() => toggleCall(c.id)}>{openCall === c.id ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button></td>
                     <td>{c.kind === 'customer' ? c.name || 'Customer' : 'Dad (evening summary)'}
                       {c.test ? <span className="badge badge-amber" style={{ marginLeft: 6 }} title="Rang your test number, not the customer">Test</span>
                         : c.try_no && c.kind === 'customer' ? <span className="desc"> · try {c.try_no}</span> : null}</td>
-                    <td className="nowrap">{when(c.placed_at)}</td>
+                    <td className="nowrap">{when(c.placed_at)}{c.duration_sec != null && <div className="row-sub">{c.duration_sec}s</div>}</td>
                     <td>{c.language ? LANGS[c.language] ?? c.language : ''}</td>
                     <td>{c.disposition ? OUTCOME[c.disposition] ?? c.disposition : c.connected === null ? <span className="desc">waiting…</span> : c.connected ? 'Answered' : 'Not answered'}
                       {c.needs_review ? <span className="badge badge-amber" style={{ marginLeft: 6 }}>needs review</span> : null}</td>
-                    <td className="desc">{c.summary}</td>
+                    <td className="desc">{c.summary || (c.needs_review ? "Open transcript to review" : "—")}</td>
                   </tr>,
                 ]
                 if (openCall === c.id) {
@@ -817,7 +847,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
               })}
             </tbody>
           </table></div>
-        ) : <Empty text="No calls yet." />}
+        ) : <Empty text="No calls match this filter." />}
       </Section>
 
       {screen && <RemoteScreen name="operator_whatsapp" onClose={() => setScreen(false)}
