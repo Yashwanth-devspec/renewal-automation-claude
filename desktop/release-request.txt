@@ -1,1 +1,2 @@
 2026-12-23 — Contact-based Calls dashboard, safer follow-ups, and Voice Worker compatibility guard.
+Re-run with realistic sync revision in browser fixture.
