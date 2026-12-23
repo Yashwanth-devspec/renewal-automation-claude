@@ -3,7 +3,7 @@ import { addDays, daysBetween, istDate, parseCallbackAt, resolveSpokenDate, slot
 import type { CallResult, CallRow, ContactRow, Disposition, PolicyRow, PromiseRow, Settings, Slot, TodoRow } from './types';
 
 export type Exclusion = 'renewed' | 'do_not_call' | 'wrong_number' | 'own_number' | 'invalid_mobile'
-  | 'shared_mobile' | 'no_consent' | 'attempts' | 'dad_says_paid' | 'claims_paid' | 'open_promise' | 'past_due' | 'too_early';
+  | 'advisor_pending' | 'shared_mobile' | 'no_consent' | 'attempts' | 'dad_says_paid' | 'claims_paid' | 'open_promise' | 'past_due' | 'too_early';
 
 export interface CallableCtx {
   /** Promised date (YYYY-MM-DD) of the policy's latest open promise. */
@@ -14,6 +14,8 @@ export interface CallableCtx {
   lastSyncAt: string;
   /** Policies on this mobile belong to different people (a broker's or office number): never call it. */
   sharedMobile?: boolean;
+  advisorPending?: boolean;
+  wrongNumberPending?: boolean;
 }
 
 const nameWords = (n: string): Set<string> => new Set(n.toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean));
@@ -42,7 +44,8 @@ export function callable(p: PolicyRow, c: ContactRow, ctx: CallableCtx, todayYmd
   s: Settings, opts: { allowPastDue?: boolean } = {}): Exclusion | null {
   if (p.renewed) return 'renewed';
   if (c.do_not_call) return 'do_not_call';
-  if (c.wrong_number) return 'wrong_number';
+  if (c.wrong_number || ctx.wrongNumberPending) return 'wrong_number';
+  if (ctx.advisorPending) return 'advisor_pending';
   const mobile = indianMobile(p.mobile);
   if (mobile && s.ownNumbers.some((n) => indianMobile(n) === mobile)) return 'own_number';
   if (!mobile) return 'invalid_mobile';
@@ -188,9 +191,20 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
   const optedOut = r.dncRequested || r.disposition === 'do_not_call'
     || Object.values(r.policyDispositions ?? {}).includes('do_not_call');
   if (optedOut) Object.assign(e.contact, { do_not_call: 1, dnc_reason: r.connected ? 'customer' : 'restricted' });
+  // A definite wrong-number outcome must prevent further calls even when identity was not confirmed.
+  if (!optedOut && r.disposition === 'wrong_number') {
+    e.contact.wrong_number = 1;
+    e.todos.push({ kind: 'verify_number', policy_no: onePolicy, detail: `Wrong number for ${name}: check the mobile` });
+    return e;
+  }
+  // A clear request for human help is actionable without assuming a payment commitment.
+  if (!optedOut && r.connected && r.nameConfirmed && ['question_for_advisor', 'wants_human', 'needs_human'].includes(r.disposition)) {
+    toDad(`${name}: ${[r.questions.join(' / '), r.summary].filter(Boolean).join(' — ') || 'Needs clarification from the advisor'}`);
+    return e;
+  }
   if (!r.confident) {
     e.needsReview = true;
-    e.todos.push({ kind: 'review_result', policy_no: onePolicy, detail: `Check the call with ${name}: ${r.summary}`.trim() });
+    e.todos.push({ kind: 'review_result', policy_no: onePolicy, detail: `Check the call with ${name}: ${r.summary || 'No usable conversation result; inspect the transcript'}`.trim() });
     return e;
   }
 
