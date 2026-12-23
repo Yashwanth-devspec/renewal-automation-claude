@@ -27,6 +27,7 @@ describe('GET /api/overview', () => {
   it('payments due: overdue, today, upcoming, then undated', async () => {
     await seed();
     const o = await (await call('/api/overview?today=2026-12-19')).json<Record<string, any>>();
+    expect(o.contact_workflow_version).toBe(1);
     expect(o.payments_due.map((p: { policy_no: string }) => p.policy_no)).toEqual(['P/4', 'P/3', 'P/1', 'P/2']);
     expect(o.payments_due[2]).toMatchObject({ name: 'Anu One', premium: '12500', promised_date: '2026-12-24', source: 'call',
       said: 'Will pay Monday.', after_expiry: 0 });
