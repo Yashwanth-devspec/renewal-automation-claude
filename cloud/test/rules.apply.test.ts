@@ -209,3 +209,19 @@ it('leaves undiscussed policies for review without inventing a shared commitment
   expect(e.needsReview).toBe(true);
   expect(e.nextTry).toBeNull();
 });
+
+describe('low-confidence actionable results', () => {
+  it('holds the shared contact after an explicit wrong number even without identity confirmation', () => {
+    const e = apply({ disposition: 'wrong_number', nameConfirmed: false, confident: false });
+    expect(e.contact.wrong_number).toBe(1);
+    expect(kinds(e)).toEqual(['verify_number']);
+    expect(e.nextTry).toBeNull();
+  });
+  it('routes a confirmed identity advisor question to callback, without creating a payment promise', () => {
+    const e = apply({ disposition: 'question_for_advisor', confident: false, questions: ['Why one year?'] });
+    expect(kinds(e)).toEqual(['call_back_dad']);
+    expect(e.todos[0].detail).toContain('Why one year?');
+    expect(e.promises).toHaveLength(0);
+    expect(e.nextTry).toBeNull();
+  });
+});
