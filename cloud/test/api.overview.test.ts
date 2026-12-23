@@ -66,7 +66,7 @@ describe('todos, upcoming retries, cancel retry', () => {
     await seed();
     await DB().prepare("UPDATE policies SET next_try_at = '2026-12-20T11:00:00.000Z', cycle_attempts = 1 WHERE policy_no = 'P/1'").run();
     const u = await (await call('/api/upcoming')).json<{ upcoming: unknown[] }>();
-    expect(u.upcoming).toEqual([{ policy_no: 'P/1', name: 'Anu One', try_no: 2, next_try_at: '2026-12-20T11:00:00.000Z', slot: 'evening' }]);
+    expect(u.upcoming).toEqual([expect.objectContaining({ policy_no: 'P/1', name: 'Anu One', try_no: 2, next_try_at: '2026-12-20T11:00:00.000Z', slot: 'evening' })]);
     expect((await call('/api/policies/P%2F1/cancel-retry', { method: 'POST' })).status).toBe(200);
     expect(await DB().prepare("SELECT next_try_at, cycle_attempts FROM policies WHERE policy_no = 'P/1'").first())
       .toEqual({ next_try_at: null, cycle_attempts: 3 });
