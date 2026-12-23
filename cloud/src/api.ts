@@ -580,6 +580,7 @@ export async function overview(req: Request, env: Env): Promise<Response> {
     !s.agentNumber && 'Rented calling number',
   ].filter(Boolean) as string[];
   return json({
+    contact_workflow_version: 1,
     payments_due: payments,
     call_back: todos.filter(forDad)
       .map((t) => ({ id: t.id, mobile: t.mobile, name: t.name, detail: t.detail, created_at: t.created_at })),
