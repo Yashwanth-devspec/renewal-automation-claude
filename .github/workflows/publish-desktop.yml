@@ -40,6 +40,11 @@ jobs:
           python -m unittest discover -s tests -p test_run_diagnostics.py
           python -m playwright install --with-deps chromium
           REQUIRE_BROWSER_FIXTURES=1 python -m unittest discover -s tests -p test_renewed_navigation.py
+      - name: Verify the dashboard in Chromium
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+          python frontend/tests/dashboard_smoke.py
       - name: Build and publish the verified desktop archive
         env:
           GH_TOKEN: ${{ github.token }}
