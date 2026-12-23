@@ -38,6 +38,7 @@ type RecentCall = { id: string, kind: string, name: string, placed_at: string, c
   duration_sec: number | null, disposition: string | null, summary: string | null, language: string | null,
   needs_review: number, try_no: number | null, test?: boolean }
 type Overview = {
+  contact_workflow_version?: number,
   payments_due: Payment[], call_back: Todo[], todos: Todo[], recent_calls: RecentCall[],
   month_spend_inr: number, in_flight_spend_inr?: number, pending_calls_est_inr?: number,
   budget_inr: number, cost_per_minute_inr?: number,
@@ -174,6 +175,8 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const [planSearch, setPlanSearch] = useState('')
   const [historyFilter, setHistoryFilter] = useState('all')
   const offline = !connected || readFailed || listFailed
+  const workerReady = ov?.contact_workflow_version === 1
+  const actionsBlocked = offline || !workerReady
 
   const say = (ok: boolean, text: string) => setMessage({ ok, text })
 
@@ -283,7 +286,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const linked = status?.connections?.operator_whatsapp?.state === 'linked'
 
   const patchContact = async (mobile: string, body: Record<string, unknown>, who = '') => {
-    if (savingContact || offline) return
+    if (savingContact || actionsBlocked) return
     setSavingContact(true)
     setShowExcluded(v => v ?? true)   // you are working in the list: keep it open
     const r = await voice(`/contacts/${encodeURIComponent(mobile)}`, 'PATCH', body)
@@ -302,7 +305,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const agreeAll = async (rows: Excluded[]) => {
     const mobiles = [...new Set(rows.map(x => x.mobile))]
     if (!window.confirm(`Mark all ${mobiles.length} as agreed to calls?\n\nConfirm only if every customer agreed to receive calls. Review eligible policies in Plan calls.`)) return
-    if (savingContact || offline) return
+    if (savingContact || actionsBlocked) return
     setSavingContact(true)
     setShowExcluded(v => v ?? true)
     setBusy(true)
@@ -322,7 +325,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     : 'Approval and FYI messages go to Dad’s WhatsApp.'
   const [requestingLink, setRequestingLink] = useState(false)
   const sendDad = async () => {
-    if (requestingLink || offline) return
+    if (requestingLink || actionsBlocked) return
     setRequestingLink(true)
     setMessage(null)
     const r = await voice<{ status: string }>('/send-dad-link', 'POST')
@@ -336,7 +339,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     const n = policy_nos.length
     const phones = contactGroups(cands.filter(c => ticked.has(c.policy_no))).length
     const who = `${n} ${n === 1 ? 'policy' : 'policies'} across ${phones} phone number${phones === 1 ? '' : 's'}`
-    if (active || !ov || !status || offline) return
+    if (active || !ov || !status || actionsBlocked) return
     if (ov.test_mode) {
       if (!status?.test_number) { say(false, 'Test mode is on but no test number is set — add it in Settings → Test number first.'); return }
       if (!window.confirm(`TEST MODE: the calls for these ${who} will ring YOUR test number (${status.test_number}), one at a time, in calling hours (10 am – 7 pm).\n\nNo customer is called. Test calls do not count toward retries.\n\n${dadRoute}`)) return
@@ -357,6 +360,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
 
   const act = async (path: string, method = 'POST', body?: unknown) => {
     if (offline) { say(false, 'Connection unavailable. Refresh before taking action. Cloud calls may continue.'); return { ok: false } }
+    if (!workerReady && path !== '/batch/cancel') { say(false, 'Update the Voice Worker before taking this action.'); return { ok: false } }
     const r = await voice(path, method, body)
     if (!r.ok) say(false, r.error)
     await reloadAll()
@@ -394,8 +398,8 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const grouped = contactGroups(cands)
   const visibleGroups = grouped.filter(g => g.some(c => [c.name,c.display_name,c.policy_no,c.product,c.mobile].join(' ').toLowerCase().includes(planSearch.toLowerCase())))
   const selectedGroups = grouped.filter(g => g.every(c => ticked.has(c.policy_no)))
-  const groupedBatch = contactGroups(batch.policies)
-  const groupedRetries = contactGroups(upcoming)
+  const groupedBatch = workerReady ? contactGroups(batch.policies) : batch.policies.map(p => [p])
+  const groupedRetries = workerReady ? contactGroups(upcoming) : upcoming.map(p => [p])
   const history = (ov?.recent_calls ?? []).filter(c => historyFilter === 'all' || (historyFilter === 'review' && c.needs_review) || (historyFilter === 'missed' && ['no_answer','busy','switched_off','dropped'].includes(c.disposition ?? '')) || (historyFilter === 'answered' && c.connected === 1) || (historyFilter === 'test' && c.test))
 
 
@@ -444,7 +448,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                   <b style={{ fontSize: '0.85rem' }}>{pct}%</b>
                 </div>
                 <div style={{ fontSize: '0.85rem', display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem' }}>
-                  <span><b>{prog.total}</b> contacts</span>
+                  <span><b>{prog.total}</b> {workerReady ? 'contacts' : 'policies'}</span>
                   <span><b>{prog.completed}</b> completed</span>
                   <span><b>{prog.calling}</b> calling</span>
                   <span><b>{prog.pending}</b> pending</span>
@@ -468,10 +472,10 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
               </div>}
             {b.state === 'awaiting_dad' && b.approval_url && (
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-                <button className="outline-btn btn-sm" onClick={() => navigator.clipboard?.writeText(b.approval_url ?? '').then(() => say(true, 'Link copied.')).catch(() => say(false, 'Clipboard blocked. Copy the link manually.')) ?? say(false, 'Clipboard unavailable.')}>
+                <button className="outline-btn btn-sm" disabled={actionsBlocked} onClick={() => navigator.clipboard?.writeText(b.approval_url ?? '').then(() => say(true, 'Link copied.')).catch(() => say(false, 'Clipboard blocked. Copy the link manually.')) ?? say(false, 'Clipboard unavailable.')}>
                   <Copy size={14} /> Copy link</button>
-                <button className="outline-btn btn-sm" onClick={sendDad} disabled={requestingLink || busy || !connected || !!status?.running}><Send size={14} /> Send again on WhatsApp</button>
-                <button className="outline-btn btn-sm" disabled={!ov || !status || busy || syncing || syncFailed || !connected || readFailed || listFailed} onClick={async () => { if (!window.confirm(`Approve ${ov?.test_mode ? 'test' : 'LIVE customer'} calls without Dad’s review? ${dadRoute}`)) return; const r = await act('/batch/skip-dad', 'POST', { id: b.id }); if (r.ok) await sendDad() }}>
+                <button className="outline-btn btn-sm" onClick={sendDad} disabled={actionsBlocked || requestingLink || busy || !!status?.running}><Send size={14} /> Send again on WhatsApp</button>
+                <button className="outline-btn btn-sm" disabled={actionsBlocked || !ov || !status || busy || syncing || syncFailed} onClick={async () => { if (!window.confirm(`Approve ${ov?.test_mode ? 'test' : 'LIVE customer'} calls without Dad’s review? ${dadRoute}`)) return; const r = await act('/batch/skip-dad', 'POST', { id: b.id }); if (r.ok) await sendDad() }}>
                   Approve without Dad</button>
                 <button className="outline-btn btn-sm btn-stop" disabled={offline} onClick={() => stopBatch(b, groupedBatch.length)}>Cancel this list</button>
               </div>
@@ -501,7 +505,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                     {OPEN_BATCH.includes(b.state) && (
                       <td className="col-act">{!p.renewed && p.dad_excluded === null && !p.test_outcome && (
                         <button className="outline-btn btn-sm" title="Take this customer out: they will not be called"
-                          disabled={offline} onClick={() => removeOne(b, p, groupedBatch.length === 1)}>Remove contact</button>)}</td>
+                          disabled={actionsBlocked} onClick={() => removeOne(b, p, groupedBatch.length === 1)}>Remove contact</button>)}</td>
                     )}
                   </tr>
                 )})}
@@ -515,6 +519,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     <motion.div className="stack calls-page" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ gap: '1.25rem' }}>
       <RunIssues mode="dadlink" />
       {offline && <div role="alert" className="banner banner-err"><AlertCircle size={16} /> Connection unavailable. Showing last loaded data. Cloud calls may continue; refresh before taking action.</div>}
+      {!offline && ov && !workerReady && <div role="alert" className="banner banner-warn"><AlertCircle size={16} /> Voice Worker update required. You can review calls and stop an existing batch, but new call planning and contact actions are disabled until the Worker is updated. Existing scheduled calls may continue.</div>}
       {/* 1. Status strip */}
       {ov?.test_mode && (status?.test_number ? (
         <div className="banner banner-warn"><FlaskConical size={16} /> Test calls ring only {status.test_number}. Turning off call test mode stops test batches.</div>
@@ -658,7 +663,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
               <tr key={t.id}>
                 <td>{t.detail}</td>
                 <td className="col-time">{when(t.created_at)}</td>
-                <td className="col-act"><button className="outline-btn btn-sm" disabled={offline} onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
+                <td className="col-act"><button className="outline-btn btn-sm" disabled={actionsBlocked} onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
               </tr>
             ))}
           </tbody></table></div>
@@ -673,7 +678,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
               <tr key={t.id}>
                 <td><div className="task-label"><span className="badge badge-grey">{TODO_KIND[t.kind] ?? t.kind}</span></div>{t.detail}</td>
                 <td className="col-time">{when(t.created_at)}</td>
-                <td className="col-act"><button className="outline-btn btn-sm" disabled={offline} onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
+                <td className="col-act"><button className="outline-btn btn-sm" disabled={actionsBlocked} onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
               </tr>
             ))}
           </tbody></table></div>
@@ -709,7 +714,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                       {g.every(x => x.whatsapp_reminder === c.whatsapp_reminder) ? c.whatsapp_reminder ?? 'Unknown' : 'Mixed'}
                     </span></td>
                     <td>
-                      <select aria-label={`Language for ${c.name}`} className="input-field" style={{ padding: '0.25rem 0.4rem' }} disabled={offline || savingContact} value={c.preferred_language ?? ''}
+                      <select aria-label={`Language for ${c.name}`} className="input-field" style={{ padding: '0.25rem 0.4rem' }} disabled={actionsBlocked || savingContact} value={c.preferred_language ?? ''}
                         onChange={e => patchContact(c.mobile, { preferred_language: e.target.value || null })}>
                         <option value="">Auto (Kannada first)</option>
                         {Object.entries(LANGS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -717,7 +722,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                     </td>
                     <td>
                       <label className="switch">
-                        <input type="checkbox" aria-label={`Call consent for ${c.name}`} disabled={offline || savingContact} checked={c.call_consent === 'yes'}
+                        <input type="checkbox" aria-label={`Call consent for ${c.name}`} disabled={actionsBlocked || savingContact} checked={c.call_consent === 'yes'}
                           onChange={e => patchContact(c.mobile, { call_consent: e.target.checked ? 'yes' : 'unknown' })} />
                         <span className="track" />
                       </label>
@@ -752,7 +757,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                     <div className="reason-head">
                       <div><b>{REASON[reason] ?? reason} ({rows.length})</b>{help && <div className="desc">{help}</div>}</div>
                       {reason === 'no_consent' && rows.length > 1 && (
-                        <button className="outline-btn btn-sm" disabled={busy || offline} onClick={() => agreeAll(rows)}>Mark all {rows.length} as agreed</button>
+                        <button className="outline-btn btn-sm" disabled={busy || actionsBlocked} onClick={() => agreeAll(rows)}>Mark all {rows.length} as agreed</button>
                       )}
                     </div>
                     <div className="call-table"><table>
@@ -767,10 +772,10 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                               <td className="col-act">
                                 {x.reason.startsWith('portal_') && <><div className="row-sub">{seenText(x)}</div>
                                   <button className="outline-btn btn-sm" onClick={onScrape}>Scrape first</button></>}
-                                {x.reason === 'no_consent' && <button className="outline-btn btn-sm" disabled={busy || offline} onClick={() => patchContact(x.mobile, { call_consent: 'yes' }, x.name)}>Agreed to calls</button>}
-                                {x.reason === 'do_not_call' && <button className="outline-btn btn-sm" disabled={busy || offline} onClick={() => patchContact(x.mobile, { do_not_call: false }, x.name)}>Allow calls again</button>}
-                                {x.reason === 'wrong_number' && <button className="outline-btn btn-sm" disabled={busy || offline} onClick={() => patchContact(x.mobile, { wrong_number: false }, x.name)}>Number is fixed</button>}
-                                {x.reason === 'shared_mobile' && <button className="outline-btn btn-sm" disabled={busy || offline} title="Only if everyone on this number is one family who can hear each other's renewal details"
+                                {x.reason === 'no_consent' && <button className="outline-btn btn-sm" disabled={busy || actionsBlocked} onClick={() => patchContact(x.mobile, { call_consent: 'yes' }, x.name)}>Agreed to calls</button>}
+                                {x.reason === 'do_not_call' && <button className="outline-btn btn-sm" disabled={busy || actionsBlocked} onClick={() => patchContact(x.mobile, { do_not_call: false }, x.name)}>Allow calls again</button>}
+                                {x.reason === 'wrong_number' && <button className="outline-btn btn-sm" disabled={busy || actionsBlocked} onClick={() => patchContact(x.mobile, { wrong_number: false }, x.name)}>Number is fixed</button>}
+                                {x.reason === 'shared_mobile' && <button className="outline-btn btn-sm" disabled={busy || actionsBlocked} title="Only if everyone on this number is one family who can hear each other's renewal details"
                                   onClick={() => patchContact(x.mobile, { family_ok: true }, x.name)}>Same family — call together</button>}
                               </td>
                             </tr>
@@ -787,10 +792,10 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
         {active && <p className="sub">A batch is open. Finish or stop it before creating another.</p>}
         <div className="actions">
           <span className="desc">{selectedGroups.length} contacts selected · {ticked.size} policies</span>
-          <button className="premium-btn" disabled={active || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || readFailed || listFailed || !connected || !ticked.size} onClick={() => createBatch(false)}>
+          <button className="premium-btn" disabled={actionsBlocked || active || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || !ticked.size} onClick={() => createBatch(false)}>
             <Send size={16} /> {status?.safe_test_mode ? 'Test approval link' : 'Send to Dad'} ({selectedGroups.length})
           </button>
-          <button className="outline-btn" disabled={active || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || readFailed || listFailed || !connected || !ticked.size} onClick={() => createBatch(true)}>
+          <button className="outline-btn" disabled={actionsBlocked || active || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || !ticked.size} onClick={() => createBatch(true)}>
             Approve without Dad
           </button>
         </div>
@@ -798,7 +803,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
 
       {!active && currentBatch}
 
-      <Section id="retries" icon={<Clock size={18} color="#005e56" />} title={`Upcoming tries (${groupedRetries.length} contacts)`}
+      <Section id="retries" icon={<Clock size={18} color="#005e56" />} title={`Upcoming tries (${groupedRetries.length} ${workerReady ? "contacts" : "policies"})`}
         sub="Automatic retries for customers who didn't pick up. Cancel to stop calling someone this cycle.">
         {upcoming.length ? (
           <div className="call-table"><table>
@@ -810,7 +815,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                 <td>{u.try_no} of 3</td>
                 <td className="nowrap">{when(u.next_try_at)} <span className="desc">· {u.slot}</span></td>
                 <td className="col-act">
-                  <button className="outline-btn btn-sm" disabled={offline} onClick={() => act(`/policies/${encodeURIComponent(u.policy_no)}/cancel-retry`)}>Cancel contact</button>
+                  <button className="outline-btn btn-sm" disabled={actionsBlocked} onClick={() => act(`/policies/${encodeURIComponent(u.policy_no)}/cancel-retry`)}>Cancel contact</button>
                 </td>
               </tr>
             )})}
