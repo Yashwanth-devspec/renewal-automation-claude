@@ -4,10 +4,12 @@ All HTTP requests are intercepted. No service, personal data or credentials need
 import calendar
 import os
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+
+FIXTURE_NOW = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
 
 dist = Path(__file__).resolve().parents[1] / "dist"
 assert (dist / "index.html").is_file(), "Build the frontend first"
@@ -18,7 +20,7 @@ status = dict(
     safe_test_mode=True, test_number="test", screens={}, advisor=dict(id="demo", name="Demo"),
     connections=dict(portal=dict(state="logged_in"), whatsapp=dict(state="linked")),
     details_ready=True, checking=False, health=dict(overall="ok"),
-    sync=dict(on=True, ok=True, last=datetime.now().isoformat()), update=dict(current="demo"),
+    sync=dict(on=True, ok=True, last=FIXTURE_NOW.isoformat()), update=dict(current="demo"),
 )
 months = [dict(month=f"2026-{i:02}", label=calendar.month_name[i]+" 2026", total=i, notices_sent=0)
           for i in range(6, 13)]
@@ -37,7 +39,7 @@ data = {
     "/api/voice/candidates": dict(candidates=[dict(rows[0], whatsapp_reminder="Sent"), rows[1]], reminder_range=["2026-12-19","2026-12-25"], excluded=[
         dict(policy_no="3a", name="Older", reason="portal_old", portal_seen_at="2026-12-03T05:00:00Z", portal_age_days=16),
         dict(policy_no="3b", name="Missing", reason="portal_missing", portal_seen_at="2026-12-18T04:00:00Z", portal_age_days=1)]),
-    "/api/voice/overview": dict(last_scrape_at="2026-12-19T03:00:00Z", call_back=[], todos=[], payments_due=[], recent_calls=[], test_mode=True),
+    "/api/voice/overview": dict(contact_workflow_version=1, last_scrape_at="2026-12-19T03:00:00Z", call_back=[], todos=[], payments_due=[], recent_calls=[], test_mode=True),
     "/api/voice/batch": dict(batch=dict(id="b", state="stale"), policies=[dict(rows[0], portal_skipped=True, cycle_attempts=0)]), "/api/voice/upcoming": dict(upcoming=[]),
     "/api/sync": dict(on=True, status=dict(ok=True), computers=[], suggested=[]),
     "/api/sync/now": dict(status=dict(ok=True)), "/api/run-phase2": dict(status="started"),
@@ -74,7 +76,7 @@ with sync_playwright() as pw:
         close(){}
       }
     """)
-    p.clock.install()
+    p.clock.install(time=FIXTURE_NOW)
     p.goto("http://dashboard.test/")
     p.wait_for_function("!!window.stream")
 
@@ -119,7 +121,7 @@ with sync_playwright() as pw:
     summary["policies"] = 63
     data["/api/customers/due"]["count"] = 5
     months[-1]["total"] = 29
-    status["sync"]["last"] = datetime.now().isoformat()
+    status["sync"]["last"] = FIXTURE_NOW.isoformat()
     emit()
     expect(p.locator(".metric.all strong")).to_have_text("63")
     expect(p.locator(".plot b").last).to_have_text("29")
@@ -221,11 +223,22 @@ with sync_playwright() as pw:
     expect(p.get_by_text("Stop all calls in this batch")).to_be_visible()
     assert p.locator("#current-batch").bounding_box()["y"] < p.locator("#plan").bounding_box()["y"]
     expect(p.locator("#plan .premium-btn")).to_be_disabled()
+    # An older Worker must not accept grouped actions, but emergency stop is still available.
+    data["/api/voice/overview"].pop("contact_workflow_version")
+    click("Refresh")
+    expect(p.get_by_text("Voice Worker update required", exact=False)).to_be_visible()
+    expect(p.get_by_role("button", name="Remove contact")).to_be_disabled()
+    expect(p.get_by_role("button", name="Stop all calls in this batch")).to_be_enabled()
+    expect(p.get_by_label("Language for Asha")).to_be_disabled()
+    data["/api/voice/overview"]["contact_workflow_version"] = 1
+    click("Refresh")
+    expect(p.get_by_text("Voice Worker update required", exact=False)).not_to_be_visible()
+    expect(p.get_by_role("button", name="Remove contact")).to_be_enabled()
     status.update(running=True, phase="dadlink")
     emit()
     expect(p.locator("#current-batch")).to_contain_text("waiting for confirmation")
     status.update(running=False, phase=None, last_event=dict(id=12, phase="dadlink", batch_id="b",
-        type="failed", message="WhatsApp send unconfirmed", at=datetime.now().isoformat()))
+        type="failed", message="WhatsApp send unconfirmed", at=FIXTURE_NOW.isoformat()))
     emit()
     expect(p.locator("#current-batch .banner-err")).to_contain_text("Check the chat")
     status["last_event"].update(id=13, type="dadlink_done", message="WhatsApp marked the message as sent.")
@@ -253,11 +266,11 @@ with sync_playwright() as pw:
     p.locator(".prepare-action").click()
     click("Continue without downloading")
     expect(p.locator(".prepare-action")).to_be_disabled()
-    status.update(running=True, phase="scrape", mode="notice", started_at=datetime.now().isoformat())
+    status.update(running=True, phase="scrape", mode="notice", started_at=FIXTURE_NOW.isoformat())
     emit()
     click("Stop")
     assert writes[-1][0] == "/api/stop"
-    status.update(running=False, last_event=dict(id=1, type="stopped", message="Stopped", at=datetime.now().isoformat()))
+    status.update(running=False, last_event=dict(id=1, type="stopped", message="Stopped", at=FIXTURE_NOW.isoformat()))
     status["csv"]["pending"] = 0
     emit()
     expect(p.locator(".prepare-action")).to_be_enabled()
