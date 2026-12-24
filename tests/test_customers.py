@@ -21,8 +21,8 @@ import customers as book  # noqa: E402
 
 IN_10_DAYS = (date.today() + timedelta(days=10)).strftime("%d-%m-%Y")
 IN_40_DAYS = (date.today() + timedelta(days=40)).strftime("%d-%m-%Y")
-SCRAPE_COLS = ["sl_no", "name", "expiry_date", "grace_expiry", "premium", "mobile", "product_type", "sum_insured",
-               "policy_no", "dob", "pdf_path", "notice_sent", "reminder_sent", "send_whatsapp"]
+SCRAPE_COLS = ["sl_no", "name", "expiry_date", "grace_expiry", "premium", "addon_premium", "cumulative_bonus",
+               "mobile", "product_type", "sum_insured", "policy_no", "dob", "pdf_path", "notice_sent", "reminder_sent", "send_whatsapp"]
 REPORT_COLS = ["product", "policy_number", "policy_category", "previous_policy_number", "proposer_name",
                "intermediary_code", "intermediary_name", "premium", "sum_insured", "policy_issue_date",
                "policy_from_date", "policy_to_date", "payment_type", "payment_term", "payment_mode",
@@ -193,6 +193,22 @@ class CustomerBook(unittest.TestCase):
     def test_title_case(self):
         self.assertEqual(book.title_case("G RAMA KRISHNA REDDY"), "G Rama Krishna Reddy")
         self.assertEqual(book.title_case(""), "")
+
+    def test_term_change_clears_stale_bonus_and_preserves_confirmed_zero(self):
+        self.scrape([{"name": "RAVI KUMAR", "policy_no": "9999000000000001", "mobile": "9000000001",
+                      "expiry_date": "20-12-2026", "cumulative_bonus": "50,000", "addon_premium": "1,200"}])
+        # Renewed next-year scrape without new bonus/addon clears stale prior-term values
+        self.scrape([{"name": "RAVI KUMAR", "policy_no": "9999000000000001", "mobile": "9000000001",
+                      "expiry_date": "20-12-2027"}])
+        row = self.conn.execute("SELECT cumulative_bonus, addon_premium FROM policies WHERE policy_no='9999000000000001'").fetchone()
+        self.assertEqual(row["cumulative_bonus"], "")
+        self.assertEqual(row["addon_premium"], "")
+
+        # Confirmed zero bonus ("0") is preserved as "0", distinct from unknown ""
+        self.scrape([{"name": "RAVI KUMAR", "policy_no": "9999000000000001", "mobile": "9000000001",
+                      "expiry_date": "20-12-2027", "cumulative_bonus": "0"}])
+        row2 = self.conn.execute("SELECT cumulative_bonus FROM policies WHERE policy_no='9999000000000001'").fetchone()
+        self.assertEqual(row2["cumulative_bonus"], "0")
 
 
 if __name__ == "__main__":

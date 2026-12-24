@@ -72,15 +72,14 @@ describe('POST /api/batches', () => {
     expect(await batchRow(b.id)).toMatchObject({ dad_approval: 'skipped_by_operator', token: null });
   });
 
-  it('a new batch replaces the one waiting for Dad', async () => {
+  it('retains a single pending Dad-approval batch without silently invalidating it', async () => {
     await seed();
     const old = await (await create(['P/1'])).json<Created>();
-    const fresh = await (await create(['P/2'])).json<Created>();
-    expect((await batchRow(old.id))?.state).toBe('cancelled');
-    expect((await batchRow(fresh.id))?.state).toBe('awaiting_dad');
+    const second = await create(['P/2']);
+    expect(second.status).toBe(409);
+    expect((await batchRow(old.id))?.state).toBe('awaiting_dad');
     const r = await page(tokenOf(old));
-    expect(r.status).toBe(410);
-    expect(await r.text()).toContain('replaced');
+    expect(r.status).toBe(200);
   });
 
   it('refuses when the data is more than 3 days old', async () => {

@@ -1,7 +1,8 @@
+import { estimatedSarvamBalancePaise, IN_FLIGHT_RESERVE_PAISE, monthSpendSummary, paiseToInr } from './billing';
 import { coverage, portalReason } from './portal';
 import { getSettings, loadPolicyFacts, type PolicyFacts, titleCase, uid } from './db';
 import { webhookUrl } from './http';
-import { bestSlot, callable, differentPeople, factLine, inr, MAX_TRIES, policyLine, totalPremium } from './rules';
+import { bestSlot, callable, differentPeople, factLine, inr, MAX_TRIES, normMobile, policyLine, totalPremium } from './rules';
 import { type PlaceCall, placeCall, SarvamError } from './sarvam';
 import { addDays, dayLabel, inCallingWindow, istDate, istMonth, slotOf, weekdayLabel } from './time';
 import type { BatchRow, Env, PolicyRow, Settings, Slot } from './types';
@@ -13,43 +14,22 @@ const MAX_PER_TICK = 5;
 const UNKNOWN_AFTER_MS = 2 * 3600_000;
 const SLOT_ORDER: Record<Slot, number> = { morning: 0, lunch: 1, evening: 2 };
 
-/** IST month boundaries as UTC ISO strings. */
-function monthRange(now: Date): [string, string] {
-  const m = istMonth(now);
-  const start = new Date(Date.parse(`${m}-01T00:00:00.000+05:30`));
-  const [y, mo] = m.split('-').map(Number);
-  const next = `${mo === 12 ? y + 1 : y}-${String(mo === 12 ? 1 : mo + 1).padStart(2, '0')}`;
-  return [start.toISOString(), new Date(Date.parse(`${next}-01T00:00:00.000+05:30`)).toISOString()];
+/** Confirmed and in-flight spend this IST month (INR), using centralized Sarvam paise rates. */
+export async function monthSpendBreakdown(db: D1Database, now: Date, _s?: Settings): Promise<{ confirmedInr: number; inFlightInr: number }> {
+  const m = await monthSpendSummary(db, now);
+  return { confirmedInr: m.confirmedInr, inFlightInr: m.inFlightInr };
 }
 
-/** Confirmed and in-flight spend this IST month (INR). */
-export async function monthSpendBreakdown(db: D1Database, now: Date, s: Settings): Promise<{ confirmedInr: number; inFlightInr: number }> {
-  const [from, to] = monthRange(now);
-  const row = await db.prepare(`SELECT
-      COALESCE(SUM(CASE WHEN duration_sec IS NOT NULL THEN ((duration_sec + 59) / 60) ELSE 0 END), 0) AS confirmed_mins,
-      COALESCE(SUM(CASE WHEN duration_sec IS NULL AND result_at IS NULL AND disposition IS NULL THEN 1 ELSE 0 END), 0) AS active_calls
-    FROM calls WHERE placed_at >= ? AND placed_at < ?`).bind(from, to)
-    .first<{ confirmed_mins: number; active_calls: number }>();
-  return {
-    confirmedInr: (row?.confirmed_mins ?? 0) * s.costPerMinuteInr,
-    inFlightInr: (row?.active_calls ?? 0) * s.costPerMinuteInr,
-  };
-}
-
-/** Estimated spend this IST month: every call's minutes rounded up × cost per minute. */
-export async function monthSpendInr(db: D1Database, now: Date, s: Settings): Promise<number> {
+/** Estimated spend this IST month (INR). */
+export async function monthSpendInr(db: D1Database, now: Date, s?: Settings): Promise<number> {
   const { confirmedInr } = await monthSpendBreakdown(db, now, s);
   return confirmedInr;
 }
 
-/** Estimated remaining Sarvam wallet balance based on optional manual entry minus subsequent calls. */
+/** Estimated remaining Sarvam wallet balance (INR) based on optional manual entry minus subsequent calls. */
 export async function estimatedSarvamBalanceInr(db: D1Database, s: Settings): Promise<number | null> {
-  if (s.sarvamBalanceInr === null || !s.sarvamBalanceAt) return null;
-  const row = await db.prepare(`SELECT
-      COALESCE(SUM(CASE WHEN result_at IS NOT NULL THEN ((COALESCE(duration_sec, 0) + 59) / 60) ELSE 1 END), 0) AS mins
-    FROM calls WHERE placed_at >= ? AND (result_at IS NOT NULL OR disposition IS NULL)`)
-    .bind(s.sarvamBalanceAt).first<{ mins: number }>();
-  return Math.max(0, s.sarvamBalanceInr - (row?.mins ?? 0) * s.costPerMinuteInr);
+  const paise = await estimatedSarvamBalancePaise(db, s);
+  return paise === null ? null : paiseToInr(paise);
 }
 
 async function budgetTodo(db: D1Database, now: Date, s: Settings): Promise<void> {
@@ -117,15 +97,16 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
   const skip = (k: string) => { skipped[k] = (skipped[k] ?? 0) + 1; };
   const slot = slotOf(now);
   if (!slot || !inCallingWindow(now, s.noSundayCalls)) return { placed: 0, skipped: { outside_window: 1 } };
-  const { confirmedInr, inFlightInr } = await monthSpendBreakdown(db, now, s);
-  let reservedSpend = confirmedInr + inFlightInr;
-  if (reservedSpend >= s.budgetInr) {
+  const spend = await monthSpendSummary(db, now);
+  let reservedPaise = spend.totalReservedPaise;
+  const budgetPaise = Math.round(s.budgetInr * 100);
+  if (reservedPaise >= budgetPaise) {
     await budgetTodo(db, now, s);
     return { placed: 0, skipped: { budget: 1 } };
   }
   const exhausted = await db.prepare("SELECT value FROM settings WHERE key = '_sarvam_exhausted_at'").first<string>('value');
-  const estBalance = await estimatedSarvamBalanceInr(db, s);
-  if (exhausted || (estBalance !== null && estBalance < s.costPerMinuteInr)) {
+  const estBalancePaise = await estimatedSarvamBalancePaise(db, s);
+  if (exhausted || (estBalancePaise !== null && estBalancePaise < IN_FLIGHT_RESERVE_PAISE)) {
     await balanceTodo(db, now, 'Calling paused: Sarvam credit balance is exhausted or too low. Top up in Sarvam Billing and update balance in Calls.');
     return { placed: 0, skipped: { insufficient_balance: 1 } };
   }
@@ -192,7 +173,10 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
   await mark(finished, 'done');
 
   const groups = new Map<string, Due[]>();
-  for (const d of due) groups.set(d.f.policy.mobile, [...(groups.get(d.f.policy.mobile) ?? []), d]);
+  for (const d of due) {
+    const k = normMobile(d.f.policy.mobile) || d.f.policy.mobile;
+    groups.set(k, [...(groups.get(k) ?? []), d]);
+  }
   const ordered = [...groups.values()].sort((a, b) => {
     const da = a.map((d) => d.f.policy.to_date).sort()[0];
     const dbb = b.map((d) => d.f.policy.to_date).sort()[0];
@@ -200,17 +184,17 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
   });
 
   const inFlightMobiles = new Set((await db.prepare(`SELECT DISTINCT mobile FROM calls
-      WHERE kind = 'customer' AND result_at IS NULL AND disposition IS NULL`).all<{ mobile: string }>()).results.map((r) => r.mobile));
+      WHERE kind = 'customer' AND result_at IS NULL AND disposition IS NULL`).all<{ mobile: string }>()).results.map((r) => normMobile(r.mobile) || r.mobile));
 
   let placed = 0;
   for (const planned of ordered) {
     if (placed >= (test ? 1 : MAX_PER_TICK)) { skip('paced'); continue; }
-    if (reservedSpend + s.costPerMinuteInr > s.budgetInr) {
+    if (reservedPaise + IN_FLIGHT_RESERVE_PAISE > budgetPaise) {
       await budgetTodo(db, now, s);
       skip('budget');
       break;
     }
-    if (estBalance !== null && estBalance - placed * s.costPerMinuteInr < s.costPerMinuteInr) {
+    if (estBalancePaise !== null && estBalancePaise - placed * IN_FLIGHT_RESERVE_PAISE < IN_FLIGHT_RESERVE_PAISE) {
       await balanceTodo(db, now, 'Calling paused: Sarvam credit balance is too low for another call.');
       skip('insufficient_balance');
       break;
@@ -256,7 +240,8 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
       continue;
     }
     const mobile = group[0].f.policy.mobile;
-    if (inFlightMobiles.has(mobile)) {
+    const mobileKey = normMobile(mobile) || mobile;
+    if (inFlightMobiles.has(mobileKey)) {
       skip('in_flight');
       continue;
     }
@@ -287,7 +272,7 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
     await db.prepare(`INSERT INTO calls (id, batch_id, kind, mobile, policy_nos, sarvam_attempt_id, dialled_number, placed_at,
         slot, try_no) VALUES (?, ?, 'customer', ?, ?, NULL, ?, ?, ?, ?)`)
       .bind(callId, batchId, mobile, JSON.stringify(nos), test ? s.testNumber : mobile, at, slot, tryNo).run();
-    inFlightMobiles.add(mobile);
+    inFlightMobiles.add(mobileKey);
 
     let attemptId: string;
     try {
@@ -344,7 +329,7 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
       db.prepare("UPDATE batches SET state = 'calling' WHERE state = 'approved' AND id IN (SELECT value FROM json_each(?))")
         .bind(JSON.stringify([...new Set(group.map((d) => d.batch.id))])),
     ]);
-    reservedSpend += s.costPerMinuteInr;
+    reservedPaise += IN_FLIGHT_RESERVE_PAISE;
     placed += 1;
   }
   return { placed, skipped };

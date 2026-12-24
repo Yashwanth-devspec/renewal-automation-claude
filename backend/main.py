@@ -2181,6 +2181,11 @@ def voice_create_batch(req: VoiceBatchRequest, ws: Workspace = Depends(workspace
     return voice_relay(ws, "POST", "/api/batches", {"policy_nos": req.policy_nos, "skip_dad": req.skip_dad})
 
 
+@app.get("/api/voice/batches")
+def voice_list_batches(ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", "/api/batches")
+
+
 @app.get("/api/voice/batch")
 def voice_current_batch(ws: Workspace = Depends(workspace_for)):
     return voice_relay(ws, "GET", "/api/batches/current")
@@ -2258,10 +2263,11 @@ def voice_upcoming(ws: Workspace = Depends(workspace_for)):
 
 
 @app.post("/api/voice/send-dad-link")
-def voice_send_dad_link(ws: Workspace = Depends(workspace_for)):
+def voice_send_dad_link(req: VoiceBatchAction = VoiceBatchAction(), ws: Workspace = Depends(workspace_for)):
     """Send Dad the waiting batch's approval link — or, when the operator approved without him,
     the FYI — from the operator's own WhatsApp."""
-    cur = voice_relay(ws, "GET", "/api/batches/current")
+    target_path = f"/api/batches/{_q(req.id)}" if req.id else "/api/batches/current"
+    cur = voice_relay(ws, "GET", target_path)
     if isinstance(cur, JSONResponse):
         return cur
     b = (cur or {}).get("batch") or {}

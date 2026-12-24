@@ -1,4 +1,4 @@
-import { callDetail, cancelBatch, cancelRetry, candidates, createBatch, currentBatch, getSettingsApi, overview, patchContact,
+import { callDetail, cancelBatch, cancelRetry, candidates, createBatch, currentBatch, getBatchById, getSettingsApi, listBatches, overview, patchContact,
   putSettingsApi, removeFromBatch, skipDad, syncPolicies, testCall, todoDone, upcoming } from './api';
 import { eveningCall, eveningRetry } from './dadcalls';
 import { approvalPage, approvalSubmit } from './approval';
@@ -25,7 +25,9 @@ route('GET', '/api/settings', getSettingsApi);
 route('PUT', '/api/settings', putSettingsApi);
 route('PATCH', '/api/contacts/:mobile', patchContact);
 route('POST', '/api/batches', createBatch);
+route('GET', '/api/batches', listBatches);
 route('GET', '/api/batches/current', currentBatch);
+route('GET', '/api/batches/:id', getBatchById);
 route('POST', '/api/batches/:id/cancel', cancelBatch);
 route('POST', '/api/batches/:id/skip-dad', skipDad);
 route('POST', '/api/batches/:id/remove', removeFromBatch);

@@ -18,7 +18,7 @@ export const DISPOSITIONS: readonly Disposition[] = [
 export interface CallResult {
   attemptId: string;
   connected: boolean;
-  durationSec: number;
+  durationSec: number | null;
   language: Lang | null;
   nameConfirmed: boolean;
   disposition: Disposition;

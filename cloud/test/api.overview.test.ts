@@ -31,7 +31,7 @@ describe('GET /api/overview', () => {
     expect(o.payments_due.map((p: { policy_no: string }) => p.policy_no)).toEqual(['P/4', 'P/3', 'P/1', 'P/2']);
     expect(o.payments_due[2]).toMatchObject({ name: 'Anu One', premium: '12500', promised_date: '2026-12-24', source: 'call',
       said: 'Will pay Monday.', after_expiry: 0 });
-    expect(o.call_back).toEqual([{ mobile: fakeMobile(1), name: 'Anu One', detail: 'Anu One called back', created_at: '2026-12-19T06:00:00Z', id: 't1' }]);
+    expect(o.call_back).toMatchObject([{ mobile: fakeMobile(1), name: 'Anu One', detail: 'Anu One called back', created_at: '2026-12-19T06:00:00Z', id: 't1', priority: 'normal' }]);
     expect(o.todos.map((t: { id: string }) => t.id)).toEqual(['t2']);
     expect(o.recent_calls[0]).toMatchObject({ id: 'c1', disposition: 'will_pay', name: 'Anu One' });
     expect(o.recent_calls[0]).not.toHaveProperty('transcript');
@@ -41,7 +41,7 @@ describe('GET /api/overview', () => {
   it('month spend uses the dispatcher formula', async () => {
     await seed();
     const o = await (await call('/api/overview?today=2026-12-19')).json<{ month_spend_inr: number }>();
-    expect(o.month_spend_inr).toBe(8); // 61 s → 2 min × ₹4
+    expect(o.month_spend_inr).toBe(7.6); // 61 s → 2×350 + 3×20 = 760 paise (₹7.60)
   });
 });
 

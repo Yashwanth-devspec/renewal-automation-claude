@@ -155,8 +155,8 @@ describe('dispatchTick — retries', () => {
 describe('dispatchTick — guards and batch state', () => {
   it('stops at the monthly budget and tells the operator once', async () => {
     await contact(1); await policy('A', 1); await batch(['A']);
-    await DB().prepare(`INSERT INTO calls (id, kind, mobile, dialled_number, placed_at, duration_sec)
-      VALUES ('old', 'customer', 'x', 'x', '2026-12-02T05:00:00.000Z', ?)`).bind(750 * 60).run();
+    await DB().prepare(`INSERT INTO calls (id, kind, mobile, dialled_number, placed_at, duration_sec, connected)
+      VALUES ('old', 'customer', 'x', 'x', '2026-12-02T05:00:00.000Z', ?, 1)`).bind(800 * 60).run();
     expect((await tick()).placed).toBe(0);
     await tick(new Date(MON_1030.getTime() + 5 * 60e3));
     const todos = await DB().prepare("SELECT detail FROM todos WHERE kind = 'review_result'").all<{ detail: string }>();

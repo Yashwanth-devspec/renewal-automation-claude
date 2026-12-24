@@ -39,8 +39,17 @@ data = {
     "/api/voice/candidates": dict(candidates=[dict(rows[0], whatsapp_reminder="Sent"), rows[1]], reminder_range=["2026-12-19","2026-12-25"], excluded=[
         dict(policy_no="3a", name="Older", reason="portal_old", portal_seen_at="2026-12-03T05:00:00Z", portal_age_days=16),
         dict(policy_no="3b", name="Missing", reason="portal_missing", portal_seen_at="2026-12-18T04:00:00Z", portal_age_days=1)]),
-    "/api/voice/overview": dict(contact_workflow_version=1, last_scrape_at="2026-12-19T03:00:00Z", call_back=[], todos=[], payments_due=[], recent_calls=[], test_mode=True),
-    "/api/voice/batch": dict(batch=dict(id="b", state="stale"), policies=[dict(rows[0], portal_skipped=True, cycle_attempts=0)]), "/api/voice/upcoming": dict(upcoming=[]),
+    "/api/voice/overview": dict(
+        contact_workflow_version=1, last_scrape_at="2026-12-19T03:00:00Z",
+        call_back=[dict(id="cb1", mobile="9000000001", name="Asha", detail="Clarify add-on", created_at="2026-12-19T03:00:00Z", policy_no="1", product="Example", to_date="2026-12-20", premium="1200", priority="urgent")],
+        todos=[], payments_due=[],
+        recent_calls=[dict(id="c1", kind="customer", name="Asha", placed_at="2026-12-19T04:00:00Z", connected=1, duration_sec=45, disposition="will_pay", summary="Promised today", language="kn", needs_review=0, try_no=1, cost_paise=390, cost_inr=3.9, cost_status="confirmed")],
+        analytics=dict(period="2026-12", total_calls=1, connected_calls=1, avg_duration_sec=45, within_60s_pct=100, avg_cost_inr=3.9, test_calls_count=0, test_calls_spend_inr=0),
+        rented_number_monthly_inr=59, test_mode=True,
+    ),
+    "/api/voice/batch": dict(batch=dict(id="b", state="stale", created_at="2026-12-19T03:00:00Z"), policies=[dict(rows[0], portal_skipped=True, cycle_attempts=0)]),
+    "/api/voice/batches": dict(batches=[dict(batch=dict(id="b", state="stale", created_at="2026-12-19T03:00:00Z"), policies=[dict(rows[0], portal_skipped=True, cycle_attempts=0)])]),
+    "/api/voice/upcoming": dict(upcoming=[]),
     "/api/sync": dict(on=True, status=dict(ok=True), computers=[], suggested=[]),
     "/api/sync/now": dict(status=dict(ok=True)), "/api/run-phase2": dict(status="started"),
     "/api/config": dict(SAFE_TEST_MODE=True), "/api/health/check": dict(status="started"),
@@ -193,14 +202,16 @@ with sync_playwright() as pw:
     p.locator(".metric.week").click()
     expect(p.get_by_text("Due in 2 days", exact=False)).to_be_visible()
     page("Calls")
+    expect(p.get_by_text("Urgent advisor follow-ups (1)", exact=False)).to_be_visible()
+    expect(p.get_by_text("Due today · Urgent")).to_be_visible()
+    expect(p.get_by_text("Call performance (2026-12)", exact=False)).to_be_visible()
+    p.get_by_role("tab", name="Plan calls").click()
     boxes = p.locator("#plan tbody tr td:first-child input")
     expect(boxes).to_have_count(2)
     expect(p.get_by_text("Everyone listed was seen unpaid on the portal on or after 19 Dec", exact=False)).to_be_visible()
     p.get_by_text("Left out (2)", exact=False).click()
     expect(p.get_by_text("Last seen on the portal 3 Dec (16 days ago)")).to_be_visible()
     expect(p.get_by_text("Missing from the last check", exact=False)).to_be_visible()
-    expect(p.get_by_text("Skipped: portal data old")).to_be_visible()
-    expect(p.get_by_text("Stale: scrape again")).to_be_visible()
     expect(p.locator("#plan").get_by_text("WhatsApp reminder range:", exact=False)).to_be_visible()
     expect(p.locator("#plan").get_by_text("Sent", exact=True)).to_be_visible()
     expect(p.locator("#plan").get_by_text("Unknown", exact=True)).to_be_visible()
@@ -216,23 +227,28 @@ with sync_playwright() as pw:
     expect(boxes).to_have_count(2)
     click("Refresh")
     expect(boxes.first).not_to_be_checked()
-    data["/api/voice/batch"] = dict(batch=dict(id="b", state="approved"), policies=[
+    batch_approved = dict(batch=dict(id="b", state="approved", created_at="2026-12-19T03:00:00Z"), policies=[
         dict(rows[0], cycle_attempts=0, dad_excluded=None, earliest_call_at="2026-12-20T07:10:00Z")])
+    data["/api/voice/batch"] = batch_approved
+    data["/api/voice/batches"] = dict(batches=[batch_approved])
     click("Refresh")
+    # Non-blocking: an approved batch still allows creating another batch.
+    expect(p.locator("#plan .premium-btn")).to_be_enabled()
+    p.get_by_role("tab", name="Call queue").click()
     expect(p.get_by_text("Earliest call ·", exact=False)).to_be_visible()
     expect(p.get_by_text("Stop all calls in this batch")).to_be_visible()
-    assert p.locator("#current-batch").bounding_box()["y"] < p.locator("#plan").bounding_box()["y"]
-    expect(p.locator("#plan .premium-btn")).to_be_disabled()
     # An older Worker must not accept grouped actions, but emergency stop is still available.
     data["/api/voice/overview"].pop("contact_workflow_version")
     click("Refresh")
     expect(p.get_by_text("Voice Worker update required", exact=False)).to_be_visible()
     expect(p.get_by_role("button", name="Remove contact")).to_be_disabled()
     expect(p.get_by_role("button", name="Stop all calls in this batch")).to_be_enabled()
+    p.get_by_role("tab", name="Plan calls").click()
     expect(p.get_by_label("Language for Asha")).to_be_disabled()
     data["/api/voice/overview"]["contact_workflow_version"] = 1
     click("Refresh")
     expect(p.get_by_text("Voice Worker update required", exact=False)).not_to_be_visible()
+    p.get_by_role("tab", name="Call queue").click()
     expect(p.get_by_role("button", name="Remove contact")).to_be_enabled()
     status.update(running=True, phase="dadlink")
     emit()
@@ -246,11 +262,37 @@ with sync_playwright() as pw:
     expect(p.locator("#current-batch .banner-ok")).to_contain_text("marked the message as sent")
     status.update(last_event=None)
     emit()
+    # Multi-batch check: approved batch with retries/completed + awaiting_dad batch
+    b_retry = dict(batch=dict(id="b-ret", state="approved", created_at="2026-12-19T02:00:00Z",
+        progress=dict(total=3, policies_total=4, completed=1, calling=0, pending=2, queued=1, retries=1, skipped=0, failed=0)),
+        policies=[dict(rows[0], cycle_attempts=1, dad_excluded=None, next_try_at="2026-12-20T11:00:00Z")])
+    b_dad = dict(batch=dict(id="b-dad", state="awaiting_dad", created_at="2026-12-19T04:00:00Z",
+        approval_url="https://example.test/a/tok",
+        progress=dict(total=1, policies_total=1, completed=0, calling=0, pending=1, queued=1, retries=0, skipped=0, failed=0)),
+        policies=[dict(rows[1], cycle_attempts=0, dad_excluded=None)])
+    data["/api/voice/batches"] = dict(batches=[b_dad, b_retry])
+    data["/api/voice/upcoming"] = dict(upcoming=[dict(policy_no="1", mobile="9000000001", name="Asha", try_no=2, next_try_at="2026-12-20T11:00:00Z", slot="evening")])
+    click("Refresh")
+    expect(p.get_by_text("Batch b-dad", exact=False)).to_be_visible()
+    expect(p.get_by_text("Batch b-ret", exact=False)).to_be_visible()
+    expect(p.get_by_text("1 retries", exact=False)).to_be_visible()
+    expect(p.get_by_text("1 completed", exact=False)).to_be_visible()
+    expect(p.locator("#retries")).to_contain_text("Asha")
+    data["/api/voice/send-dad-link"] = dict(status="started")
+    p.get_by_role("button", name="Send again on WhatsApp").click()
+    assert writes[-1] == ("/api/voice/send-dad-link", dict(id="b-dad")), writes[-1]
+    p.get_by_role("tab", name="Plan calls").click()
+    expect(p.locator("#plan .premium-btn")).to_be_disabled()
+    expect(p.get_by_role("button", name="Approve without Dad")).to_be_enabled()
+    p.get_by_role("tab", name="Call history").click()
+    expect(p.locator("#history")).to_contain_text("₹3.90")
+    expect(p.locator("#history")).to_contain_text("45s")
     click("Voice settings")
     expect(p.locator("#voice-settings")).to_be_in_viewport()
     click("Templates")
     expect(p.locator("#messages")).to_be_in_viewport()
     page("Calls")
+    p.get_by_role("tab", name="Plan calls").click()
     p.get_by_text("Left out (2)", exact=False).click()
     click("Scrape first")
     expect(p.locator("h1")).to_have_text("Dashboard")
@@ -312,6 +354,6 @@ with sync_playwright() as pw:
     expect(p.get_by_text("Installing the new version", exact=False)).to_be_visible()
     assert len([w for w in writes if w[0] == "/api/update/install"]) == 2
     assert not errors, errors
-    assert not [w for w in writes if w[0].startswith("/api/voice/") and w[0] != "/api/voice/sync"]
+    assert not [w for w in writes if w[0].startswith("/api/voice/") and w[0] not in ("/api/voice/sync", "/api/voice/send-dad-link")]
     print("Dashboard smoke checks passed. All network traffic mocked.")
     browser.close()

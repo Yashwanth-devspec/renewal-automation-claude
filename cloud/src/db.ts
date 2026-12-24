@@ -1,4 +1,4 @@
-import { differentPeople, type CallableCtx } from './rules';
+import { differentPeople, normMobile, type CallableCtx } from './rules';
 import type { ContactRow, Disposition, PolicyRow, Settings } from './types';
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -88,9 +88,10 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
   const promises = (await db.prepare(`SELECT policy_no, promised_date FROM promises WHERE state = 'open'
       AND promised_date IS NOT NULL AND policy_no IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC`)
     .bind(nos).all<{ policy_no: string; promised_date: string }>()).results;
-  const mobiles = JSON.stringify([...new Set(policies.map((p) => p.mobile))]);
+  const normSet = [...new Set(policies.flatMap((p) => [p.mobile, normMobile(p.mobile)]).filter(Boolean))];
+  const mobiles = JSON.stringify(normSet);
   const contacts = new Map((await db.prepare('SELECT * FROM contacts WHERE mobile IN (SELECT value FROM json_each(?))')
-    .bind(mobiles).all<ContactRow>()).results.map((c) => [c.mobile, c]));
+    .bind(mobiles).all<ContactRow>()).results.map((c) => [normMobile(c.mobile) || c.mobile, c]));
   // Existing review tasks from low-confidence webhooks also hold the contact.
   const holds = (await db.prepare(`SELECT t.mobile, t.kind, c.disposition FROM todos t
     LEFT JOIN calls c ON c.id=t.call_id WHERE t.done_at IS NULL
@@ -99,20 +100,22 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
   const namesOn = new Map<string, string[]>();
   for (const r of (await db.prepare('SELECT mobile, name FROM policies WHERE mobile IN (SELECT value FROM json_each(?))')
     .bind(mobiles).all<{ mobile: string; name: string }>()).results) {
-    namesOn.set(r.mobile, [...(namesOn.get(r.mobile) ?? []), r.name]);
+    const mk = normMobile(r.mobile) || r.mobile;
+    namesOn.set(mk, [...(namesOn.get(mk) ?? []), r.name]);
   }
   return policies.map((p) => {
     const mine = calls.filter((c) => c.policy_no === p.policy_no);
     const paid = mine.find((c) => c.disposition === 'already_paid');
     const last = mine[0];
+    const mk = normMobile(p.mobile) || p.mobile;
     return {
       policy: p,
-      contact: contacts.get(p.mobile) ?? blankContact(p),
+      contact: contacts.get(mk) ?? blankContact(p),
       ctx: {
         openPromiseDate: promises.find((r) => r.policy_no === p.policy_no)?.promised_date ?? null,
         claimsPaidAt: paid ? paid.result_at ?? paid.placed_at : null,
         lastSyncAt: p.synced_at,
-        sharedMobile: differentPeople(namesOn.get(p.mobile) ?? [p.name]),
+        sharedMobile: differentPeople(namesOn.get(mk) ?? [p.name]),
         advisorPending: holds.some(h => h.mobile === p.mobile && (h.kind === 'call_back_dad' ||
           (h.kind === 'review_result' && ['question_for_advisor', 'wants_human', 'needs_human'].includes(h.disposition ?? '')))),
         wrongNumberPending: holds.some(h => h.mobile === p.mobile && h.kind === 'review_result' && h.disposition === 'wrong_number'),

@@ -123,8 +123,19 @@ export async function sarvamWebhook(req: Request, env: Env): Promise<Response> {
   if (e.contact.do_not_call || e.contact.wrong_number) {
     stmts.push(db.prepare('UPDATE policies SET next_try_at = NULL WHERE mobile = ?').bind(c.mobile));
   } else if (e.nextTry) {
-    stmts.push(db.prepare(`UPDATE policies SET next_try_at = ? WHERE renewed = 0 AND policy_no IN (SELECT value FROM json_each(?))`)
-      .bind(e.nextTry.at, live));
+    if (c.batch_id) {
+      // Never reactivate retries for a cancelled batch or a policy removed/skipped from its batch.
+      stmts.push(db.prepare(`UPDATE policies SET next_try_at = ?
+          WHERE renewed = 0
+            AND batch_id = ?
+            AND policy_no IN (SELECT value FROM json_each(?))
+            AND EXISTS (SELECT 1 FROM batches b WHERE b.id = ? AND b.state IN ('approved', 'calling'))
+            AND NOT EXISTS (SELECT 1 FROM batches b, json_each(COALESCE(b.portal_skipped, '[]')) s WHERE b.id = ? AND s.value = policies.policy_no)`)
+        .bind(e.nextTry.at, c.batch_id, live, c.batch_id, c.batch_id));
+    } else {
+      stmts.push(db.prepare(`UPDATE policies SET next_try_at = ? WHERE renewed = 0 AND policy_no IN (SELECT value FROM json_each(?))`)
+        .bind(e.nextTry.at, live));
+    }
   }
   try {
     await db.batch(stmts);

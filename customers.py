@@ -196,6 +196,9 @@ def _upsert(conn, policy_no: str, values: dict, source: str, mobile: str = "", m
         return True
     sources = ",".join(sorted(set(filter(None, (row["sources"] or "").split(","))) | {source}))
     updates = {**values, "sources": sources, "updated_at": now}
+    if values.get("to_date") and row["to_date"] and values["to_date"] != row["to_date"]:
+        updates.setdefault("cumulative_bonus", "")
+        updates.setdefault("addon_premium", "")
     if mobile and MOBILE_RANK.get(mobile_source, 0) >= MOBILE_RANK.get(row["mobile_source"], 0):
         updates.update(mobile=mobile, mobile_source=mobile_source)
     conn.execute(f"UPDATE policies SET {', '.join(k + '=?' for k in updates)} WHERE policy_no=?",
@@ -297,12 +300,16 @@ def ingest_scrape(conn, csv_path: str, portal_run: str = "") -> dict:
             pno = policy_number(r.get("policy_no"))
             if not pno:
                 continue
+            bonus_raw = clean(r.get("cumulative_bonus"))
+            bonus_val = amount(bonus_raw)
+            if not bonus_val and re.sub(r"[₹,\s]", "", bonus_raw) in ("0", "0.0", "0.00"):
+                bonus_val = "0"
             values = {
                 "proposer_name": re.sub(r"[\s\-–,.]+$", "", clean(r.get("name"))),
                 "product": clean(r.get("product_type")),
                 "premium": amount(r.get("premium")),
                 "addon_premium": amount(r.get("addon_premium")),
-                "cumulative_bonus": amount(r.get("cumulative_bonus")),
+                "cumulative_bonus": bonus_val,
                 "sum_insured": amount(r.get("sum_insured")),
                 "to_date": iso_date(r.get("expiry_date")),
                 "grace_expiry": iso_date(r.get("grace_expiry")),

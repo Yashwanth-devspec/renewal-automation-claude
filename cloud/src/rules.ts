@@ -172,6 +172,14 @@ function learnLanguage(r: CallResult, c: ContactRow): Partial<ContactRow> {
   return count >= 2 ? { preferred_language: heard, ...reset } : { streak_language: heard, streak_count: count };
 }
 
+const CONDITIONAL_COMMITMENT_RE = /\b(after|once|before paying|subject to|depends? on|depending on|clarif\w*|confirm\w*\s+(?:the\s+)?(?:benefit|add[- ]?on|coverage|premium|bonus|duration|detail)|will decide|might pay|may pay|want(?:s)? to\s+(?:check|ask|clarify|confirm)\b.*\b(?:before|first)|if\b.*\b(?:clarif|confirm|check|reduce|discount|cover))\b/i;
+
+function isConditionalCommitment(r: CallResult): boolean {
+  const advisorDisp = ['question_for_advisor', 'wants_human', 'needs_human'].includes(r.disposition);
+  if (!r.questions.length && !advisorDisp) return false;
+  return advisorDisp || CONDITIONAL_COMMITMENT_RE.test(`${r.summary} ${r.questions.join(' ')}`);
+}
+
 /** What one call result changes. Pure: Task 8 writes the effects to D1. */
 export function applyResult(r: CallResult, contact: ContactRow, policies: PolicyRow[], call: CallMoment): Effects {
   const e: Effects = { contact: {}, promises: [], todos: [], needsReview: false, nextTry: null };
@@ -197,8 +205,10 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
     e.todos.push({ kind: 'verify_number', policy_no: onePolicy, detail: `Wrong number for ${name}: check the mobile` });
     return e;
   }
-  // A clear request for human help is actionable without assuming a payment commitment.
-  if (!optedOut && r.connected && r.nameConfirmed && ['question_for_advisor', 'wants_human', 'needs_human'].includes(r.disposition)) {
+  const hasPerPolicy = Boolean(r.policyDispositions && Object.keys(r.policyDispositions).length > 0);
+  // A clear request for human help is actionable without assuming a payment commitment,
+  // unless per-policy outcomes also carry an independent confirmed commitment.
+  if (!optedOut && !hasPerPolicy && r.connected && r.nameConfirmed && ['question_for_advisor', 'wants_human', 'needs_human'].includes(r.disposition)) {
     toDad(`${name}: ${[r.questions.join(' / '), r.summary].filter(Boolean).join(' — ') || 'Needs clarification from the advisor'}`);
     return e;
   }
@@ -227,11 +237,17 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
   };
 
   const perPolicy = r.policyDispositions;
-  if (perPolicy && (d === 'will_pay' || d === 'already_paid' || policies.length > 1)
+  if (perPolicy && (d === 'will_pay' || d === 'already_paid' || policies.length > 1 || Object.keys(perPolicy).length > 0)
       && !UNREACHED.has(d) && !['complaint', 'wrong_number', 'not_policyholder'].includes(d)) {
     // A mixed call cannot safely use a single date or retry for every policy.
+    // Validate policy identifiers strictly against the policies in this call; never guess by product name.
+    const validKeys = new Set(policies.map((p) => p.policy_no.replace(/\s+/g, '')));
+    const unrecognized = Object.keys(perPolicy).filter((k) => !validKeys.has(k));
     const callDay = istDate(call.at);
     const allPromised = policies.every(p => perPolicy[p.policy_no.replace(/\s+/g, '')] === 'will_pay');
+    const otherPolicyNeedsAdvisor = Object.values(perPolicy).some((out) => out && Boolean(TO_DAD[out]));
+    const conditionalCall = !otherPolicyNeedsAdvisor && isConditionalCommitment(r);
+    let addedPerPolicyDadTodo = false;
     for (const p of policies) {
       const key = p.policy_no.replace(/\s+/g, '');
       const outcome = perPolicy[key];
@@ -243,19 +259,40 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
       if (outcome === 'will_pay') {
         const spoken = r.promisedDates[key] || (allPromised ? r.promisedDateText : null);
         const date = spoken ? resolveSpokenDate(spoken, callDay) : null;
-        if (date) {
+        if (date && !conditionalCall) {
           const after = date > p.to_date ? 1 : 0;
           e.promises.push({ policy_no: p.policy_no, promised_date: date, after_expiry: after,
             source: 'call', source_call_id: null, state: 'open' });
           if (after) toDad(name + ' promised after expiry: ' + date, p.policy_no);
           continue;
         }
+        if (conditionalCall || r.questions.length) {
+          const note = date ? ` (tentative date: ${date})` : '';
+          toDad(`${name} (${p.product || p.policy_no})${note}: ${r.questions.join(' / ') || r.summary || 'Needs clarification before paying'}`, p.policy_no);
+          addedPerPolicyDadTodo = true;
+          continue;
+        }
+      }
+      if (outcome && TO_DAD[outcome]) {
+        const detail = r.questions.length ? r.questions.join(' / ') : (r.summary || TO_DAD[outcome]!);
+        toDad(`${name} (${p.product || p.policy_no}): ${detail}`, p.policy_no);
+        addedPerPolicyDadTodo = true;
+        if (outcome === 'complaint') Object.assign(e.contact, { do_not_call: 1, dnc_reason: 'complaint' });
+        continue;
+      }
+      if (outcome === 'wrong_number') {
+        e.contact.wrong_number = 1;
+        e.todos.push({ kind: 'verify_number', policy_no: p.policy_no, detail: `Wrong number for ${name}: check the mobile` });
+        continue;
       }
       e.needsReview = true;
+      const badRef = !outcome && unrecognized.length ? ` (unrecognized ref: ${unrecognized.join(', ')})` : '';
       e.todos.push({ kind: 'review_result', policy_no: p.policy_no,
-        detail: 'Check ' + (outcome || 'missing outcome') + ' for ' + p.policy_no + ': ' + r.summary });
+        detail: `Check ${outcome || 'missing outcome'} for ${p.policy_no}${badRef}: ${r.summary}`.trim() });
     }
-    if (r.questions.length || d === 'callback_requested' || TO_DAD[d]) toDad(r.questions.join(' / ') || r.summary);
+    if (!addedPerPolicyDadTodo && (r.questions.length || d === 'callback_requested' || TO_DAD[d])) {
+      toDad(r.questions.join(' / ') || r.summary || `${name} needs advisor follow-up`);
+    }
     if (r.whatsappRequested && !Object.values(perPolicy).includes('send_notice')) notices();
     return e;
   }
@@ -263,15 +300,25 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
     const callDay = istDate(call.at);
     const common = r.promisedDate ?? (r.promisedDateText ? resolveSpokenDate(r.promisedDateText, callDay) : null);
     let anyDate = false;
+    const pendingPromises: Omit<PromiseRow, 'id' | 'created_at'>[] = [];
     for (const p of policies) {
       const own = r.promisedDates?.[p.policy_no.replace(/\s+/g, '')];
       const date = (own ? resolveSpokenDate(own, callDay) : null) ?? common;
       if (date) anyDate = true;
       const after = date !== null && date > p.to_date ? 1 : 0;
-      e.promises.push({ policy_no: p.policy_no, promised_date: date, after_expiry: after, source: 'call',
+      pendingPromises.push({ policy_no: p.policy_no, promised_date: date, after_expiry: after, source: 'call',
         source_call_id: null, state: 'open' });
       if (after) toDad(`${name} promised after expiry: will pay on ${date}, due ${p.to_date}`, p.policy_no);
     }
+    if (isConditionalCommitment(r) || (!anyDate && r.questions.length)) {
+      // Conditional payment intention requiring advisor clarification: create follow-up, NOT a false promise.
+      const mentioned = pendingPromises.map((p) => p.promised_date).find(Boolean);
+      const note = mentioned ? ` (tentative date: ${mentioned})` : '';
+      toDad(`${name}${note}: ${r.questions.join(' / ') || r.summary || 'Needs clarification before paying'}`);
+      if (r.whatsappRequested) notices();
+      return e;
+    }
+    e.promises.push(...pendingPromises);
     if (!anyDate) retry('vague');
   } else if (d === 'send_notice') {
     notices();
@@ -313,8 +360,8 @@ const RELATION: Record<string, string> = {
 const joinAnd = (xs: string[]): string => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 const amount = (v: string): number => Number(String(v).replace(/[,₹\s]/g, '')) || 0;
 
-const productName = (p: PolicyRow): string => (p.product
-  ? p.product.toLowerCase().replace(/(^|\s)(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase()) : 'Policy');
+const productName = (p: PolicyRow): string => (p.product.trim()
+  ? p.product.trim().toLowerCase().replace(/(^|\s)(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase()) : 'Health Insurance Policy');
 
 /** Who is covered and for how much: "covers you and your spouse; sum insured ₹5,00,000". `self` = the
  * policyholder is the person on the phone; otherwise no "you"/"your" and no relationship to the caller is implied. */

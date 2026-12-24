@@ -225,3 +225,60 @@ describe('low-confidence actionable results', () => {
     expect(e.nextTry).toBeNull();
   });
 });
+
+describe('policy outcome mapping & mixed commitments', () => {
+  it('flags product name returned as policy_number for review without guessing', () => {
+    const e = applyResult(
+      result({
+        disposition: 'will_pay',
+        policyDispositions: { 'Family Health Optima': 'will_pay' },
+      }),
+      contact,
+      [pol, policyRow({ policy_no: 'P/2', product: 'Family Health Optima' })],
+      at(),
+    );
+    expect(e.promises).toHaveLength(0);
+    expect(e.needsReview).toBe(true);
+    expect(kinds(e)).toContain('review_result');
+  });
+
+  it('preserves confirmed promise for Policy A while creating advisor follow-up for Policy B', () => {
+    const e = applyResult(
+      result({
+        disposition: 'question_for_advisor',
+        promisedDateText: 'tomorrow',
+        promisedDates: { 'P/1': 'tomorrow' },
+        policyDispositions: { 'P/1': 'will_pay', 'P/2': 'question_for_advisor' },
+        questions: ['Add-on benefit clarification on P/2'],
+      }),
+      contact,
+      [pol, policyRow({ policy_no: 'P/2', product: 'Super Surplus' })],
+      at(),
+    );
+    expect(e.promises.map((p) => p.policy_no)).toEqual(['P/1']);
+    expect(e.todos.some((t) => t.kind === 'call_back_dad' && t.detail.includes('P/2'))).toBe(true);
+    expect(e.nextTry).toBeNull();
+  });
+
+  it('routes conditional will_pay (no date + unresolved question) to advisor follow-up without false promise', () => {
+    const e = apply({
+      disposition: 'will_pay',
+      promisedDateText: '',
+      questions: ['What is the add-on bonus?'],
+    });
+    expect(e.promises).toHaveLength(0);
+    expect(kinds(e)).toContain('call_back_dad');
+  });
+
+  it('routes conditional will_pay even WITH a mentioned date when clarification is required before paying', () => {
+    const e = apply({
+      disposition: 'will_pay',
+      promisedDateText: 'Friday',
+      questions: ['Clarify add-on benefit before paying'],
+      summary: 'Will pay Friday after advisor clarifies add-on benefit',
+    });
+    expect(e.promises).toHaveLength(0);
+    expect(kinds(e)).toContain('call_back_dad');
+    expect(e.todos[0].detail).toContain('tentative date: 2026-12-25');
+  });
+});

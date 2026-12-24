@@ -206,10 +206,14 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
   const lang = text(vars.language);
   const perPolicy = outcomes(vars.policy_outcomes);
 
+  const rawDur = p.duration_seconds ?? p.duration ?? p.call_duration_seconds ?? p.call_duration;
+  const parsedDur = rawDur !== undefined && rawDur !== null && rawDur !== '' ? Number(rawDur) : NaN;
+  const durationSec = Number.isFinite(parsedDur) && parsedDur >= 0 ? parsedDur : null;
+
   const r: CallResult = {
     attemptId: String(p.attempt_id ?? ''),
     connected,
-    durationSec: Number(p.duration_seconds ?? p.duration ?? 0) || 0,
+    durationSec,
     language: lang && (LANGS as readonly string[]).includes(lang) ? (lang as Lang) : null,
     nameConfirmed: truthy(vars.name_confirmed),
     disposition: 'result_unknown',

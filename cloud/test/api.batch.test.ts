@@ -97,6 +97,7 @@ describe('what a test call said is not taken as the customer speaking', () => {
 
   it('a test "already paid" does not stop the real customer being called', async () => {
     await testCallSaying('already_paid');
+    await DB().prepare("UPDATE batches SET state = 'done' WHERE id = 'b1'").run();
     const c = await (await call('/api/candidates')).json<{ candidates: { policy_no: string, last_outcome: unknown }[] }>();
     expect(c.candidates.map((x) => x.policy_no)).toEqual(['A']);
     expect(c.candidates[0].last_outcome).toBeNull();
@@ -129,5 +130,86 @@ describe('contact-centred batch operations', () => {
     const r = await (await call('/api/batches/current')).json<{batch:{progress:unknown},policies:{last_outcome:unknown}[]}>();
     expect(r.batch.progress).toMatchObject({total:1,completed:1,pending:0,calling:0});
     expect(r.policies.every(p => (p.last_outcome as {disposition:string}).disposition === 'question_for_advisor')).toBe(true);
+  });
+});
+
+describe('non-blocking multiple batch management', () => {
+  it('allows creating a new approved batch while another approved batch has pending/retry policies, and excludes reserved contacts', async () => {
+    await seed('approved', ['A'], 'b1');
+    const seen = new Date().toISOString();
+    await DB().batch([
+      DB().prepare(`UPDATE policies SET portal_run_at = ?, synced_at = ? WHERE policy_no = 'A'`).bind(seen, seen),
+      DB().prepare(`INSERT OR REPLACE INTO portal_dates (expiry, started_at) VALUES ('2026-12-28', ?)`).bind(seen),
+      DB().prepare(`INSERT INTO policies (policy_no, mobile, name, to_date, synced_at, portal_run_at)
+          VALUES ('B', ?, 'CUSTOMER 2', '2026-12-28', ?, ?)`).bind(fakeMobile(2), seen, seen),
+      DB().prepare(`INSERT OR REPLACE INTO contacts (mobile, display_name, call_consent, updated_at) VALUES (?, 'CUSTOMER 1', 'yes', ?)`).bind(fakeMobile(1), seen),
+      DB().prepare(`INSERT OR REPLACE INTO contacts (mobile, display_name, call_consent, updated_at) VALUES (?, 'CUSTOMER 2', 'yes', ?)`).bind(fakeMobile(2), seen),
+    ]);
+
+    const r = await post('/api/batches', { policy_nos: ['A', 'B'], skip_dad: true });
+    expect(r.status).toBe(200);
+    const created = await r.json<{ id: string, rejected: { policy_no: string, reason: string }[] }>();
+    expect(created.rejected).toEqual([{ policy_no: 'A', reason: 'in_active_batch' }]);
+
+    const list = await (await call('/api/batches')).json<{ batches: { batch: { id: string } }[] }>();
+    expect(list.batches.map((x) => x.batch.id)).toEqual([created.id, 'b1']);
+
+    // Cancelling b1 leaves the second batch intact
+    const cancel = await post('/api/batches/b1/cancel');
+    expect(cancel.status).toBe(200);
+    expect((await batchRow(created.id))?.state).toBe('approved');
+    expect((await batchRow('b1'))?.state).toBe('cancelled');
+  });
+
+  it('rejects a second awaiting_dad batch with 409 while allowing skip_dad batches', async () => {
+    await seed('awaiting_dad', ['A'], 'b-dad');
+    const seen = new Date().toISOString();
+    await DB().batch([
+      DB().prepare(`INSERT OR REPLACE INTO portal_dates (expiry, started_at) VALUES ('2026-12-28', ?)`).bind(seen),
+      DB().prepare(`INSERT INTO policies (policy_no, mobile, name, to_date, synced_at, portal_run_at)
+          VALUES ('B', ?, 'CUSTOMER 2', '2026-12-28', ?, ?)`).bind(fakeMobile(2), seen, seen),
+      DB().prepare(`INSERT OR REPLACE INTO contacts (mobile, display_name, call_consent, updated_at) VALUES (?, 'CUSTOMER 2', 'yes', ?)`).bind(fakeMobile(2), seen),
+    ]);
+
+    const blocked = await post('/api/batches', { policy_nos: ['B'], skip_dad: false });
+    expect(blocked.status).toBe(409);
+
+    const allowed = await post('/api/batches', { policy_nos: ['B'], skip_dad: true });
+    expect(allowed.status).toBe(200);
+    expect((await batchRow('b-dad'))?.state).toBe('awaiting_dad');
+
+    // Explicit GET /api/batches/:id returns the requested batch, not just the newest one
+    const fetchedDad = await (await call('/api/batches/b-dad')).json<{ batch: { id: string, state: string } }>();
+    expect(fetchedDad.batch).toMatchObject({ id: 'b-dad', state: 'awaiting_dad' });
+  });
+
+  it('prevents reserving another policy sharing the same normalized mobile number across batches', async () => {
+    await seed('approved', ['A'], 'b1');
+    const seen = new Date().toISOString();
+    await DB().batch([
+      DB().prepare(`UPDATE policies SET portal_run_at = ?, synced_at = ? WHERE policy_no = 'A'`).bind(seen, seen),
+      DB().prepare(`INSERT OR REPLACE INTO portal_dates (expiry, started_at) VALUES ('2026-12-28', ?)`).bind(seen),
+      // Policy B shares the same mobile number as Policy A, with +91 formatting
+      DB().prepare(`INSERT INTO policies (policy_no, mobile, name, to_date, synced_at, portal_run_at)
+          VALUES ('B', ?, 'CUSTOMER 1', '2026-12-28', ?, ?)`).bind(`+91${fakeMobile(1)}`, seen, seen),
+      DB().prepare(`INSERT OR REPLACE INTO contacts (mobile, display_name, call_consent, updated_at) VALUES (?, 'CUSTOMER 1', 'yes', ?)`).bind(fakeMobile(1), seen),
+    ]);
+    const r = await post('/api/batches', { policy_nos: ['B'], skip_dad: true });
+    expect(r.status).toBe(400);
+    expect(await r.json()).toMatchObject({ error: 'nobody to call', rejected: [{ policy_no: 'B', reason: 'in_active_batch' }] });
+  });
+
+  it('serializes concurrent batch creation using _batch_create_lock', async () => {
+    const seen = new Date().toISOString();
+    await DB().batch([
+      DB().prepare(`INSERT OR REPLACE INTO portal_dates (expiry, started_at) VALUES ('2026-12-28', ?)`).bind(seen),
+      DB().prepare(`INSERT INTO policies (policy_no, mobile, name, to_date, synced_at, portal_run_at)
+          VALUES ('B', ?, 'CUSTOMER 2', '2026-12-28', ?, ?)`).bind(fakeMobile(2), seen, seen),
+      DB().prepare(`INSERT OR REPLACE INTO contacts (mobile, display_name, call_consent, updated_at) VALUES (?, 'CUSTOMER 2', 'yes', ?)`).bind(fakeMobile(2), seen),
+      DB().prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES ('_batch_create_lock', ?)`)
+        .bind(JSON.stringify({ token: 'other', until: Date.now() + 10_000 })),
+    ]);
+    const r = await post('/api/batches', { policy_nos: ['B'], skip_dad: true });
+    expect(r.status).toBe(409);
   });
 });

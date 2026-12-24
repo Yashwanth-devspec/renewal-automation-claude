@@ -12,6 +12,8 @@ const all = (sql: string) => DB().prepare(sql).all<Record<string, unknown>>().th
 
 async function seed(kind = 'customer', attempt = 'att_test_0001', placedAt = '2026-12-19T05:00:00.000Z', dialled = fakeMobile(1)) {
   await DB().batch([
+    DB().prepare(`INSERT OR IGNORE INTO batches (id, created_at, state, dad_approval, policy_nos, data_synced_at)
+      VALUES ('b1', '2026-12-19T03:00:00.000Z', 'calling', 'approved', '["P/1"]', 'x')`),
     DB().prepare(`INSERT OR IGNORE INTO contacts (mobile, display_name, preferred_language, call_consent, updated_at)
       VALUES (?, 'Ramesh K', 'kn', 'yes', 'x')`).bind(fakeMobile(1)),
     DB().prepare(`INSERT OR IGNORE INTO policies (policy_no, mobile, name, to_date, cycle_attempts, synced_at, batch_id)
@@ -161,5 +163,18 @@ describe('policy-specific outcomes and opt-outs', () => {
     expect((await all('SELECT do_not_call FROM contacts'))[0].do_not_call).toBe(1);
     expect((await all('SELECT next_try_at FROM policies'))[0].next_try_at).toBeNull();
     expect(await all('SELECT kind FROM todos')).toEqual([{kind:'review_result'}]);
+  });
+
+  it('does not reactivate retries when a late no_answer webhook arrives for a cancelled batch or removed policy', async () => {
+    await seed();
+    await DB().batch([
+      DB().prepare(`INSERT INTO batches (id, created_at, state, dad_approval, policy_nos, decided_at, data_synced_at)
+          VALUES ('b-cancel', '2026-12-19T03:00:00.000Z', 'cancelled', 'approved', '["P/1"]', '2026-12-19T04:00:00.000Z', 'x')`),
+      DB().prepare("UPDATE policies SET batch_id = NULL, next_try_at = NULL WHERE policy_no = 'P/1'"),
+      DB().prepare("UPDATE calls SET batch_id = 'b-cancel' WHERE id = 'call-att_test_0001'"),
+    ]);
+    await hook({ attempt_id: 'att_test_0001', call_status: 'no_answer', duration_seconds: 0 });
+    expect((await all("SELECT next_try_at FROM policies WHERE policy_no = 'P/1'"))[0].next_try_at).toBeNull();
+    expect((await all("SELECT disposition FROM calls WHERE id = 'call-att_test_0001'"))[0].disposition).toBe('no_answer');
   });
 });
