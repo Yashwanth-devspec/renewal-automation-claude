@@ -1,2 +1,2 @@
-2026-12-23 — Contact-based Calls dashboard, safer follow-ups, and Voice Worker compatibility guard.
-Re-run with realistic sync revision in browser fixture.
+2026-12-24 — Accurate Sarvam paise billing, strict policy outcome mapping, conditional commitment handling, serialized multi-batch locking, cancelled-batch webhook protection, explicit batch IDs on WhatsApp links, and redesigned Calls dashboard.
+
