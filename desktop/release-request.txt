@@ -1,2 +1,2 @@
-2026-12-24 — Accurate Sarvam paise billing, strict policy outcome mapping, conditional commitment handling, serialized multi-batch locking, cancelled-batch webhook protection, explicit batch IDs on WhatsApp links, and redesigned Calls dashboard.
+2026-12-27 — Optional payment_context workflow (advisor transfers, planned transfers, payment assistance, insurer claims), safer intent and greeting-disconnect handling, delayed-result warning (10 min), sticky Plan calls selection toolbar, and enhanced Follow-ups badges.
 
