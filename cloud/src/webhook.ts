@@ -110,6 +110,23 @@ export async function sarvamWebhook(req: Request, env: Env): Promise<Response> {
     stmts.push(db.prepare(`INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(uid(), t.kind, c.mobile, t.policy_no, t.detail, c.id, now));
   }
+  if (!e.contact.do_not_call && (r.paymentContext === 'advisor_transfer_reported' || r.paymentContext === 'payment_help_requested')) {
+    stmts.push(db.prepare('UPDATE policies SET next_try_at = NULL WHERE renewed = 0 AND policy_no IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(policies.map((p) => p.policy_no))));
+  }
+  if (!e.contact.do_not_call && r.policyPaymentContexts) {
+    for (const p of policies) {
+      const pc = r.policyPaymentContexts[p.policy_no.replace(/\s+/g, '')];
+      if (pc === 'advisor_transfer_reported' || pc === 'payment_help_requested') {
+        stmts.push(db.prepare('UPDATE policies SET next_try_at = NULL WHERE policy_no = ?').bind(p.policy_no));
+      } else if (pc === 'insurer_payment_reported' && r.confident) {
+        stmts.push(
+          db.prepare("UPDATE promises SET state = 'superseded' WHERE policy_no = ? AND state = 'open'").bind(p.policy_no),
+          db.prepare('UPDATE policies SET next_try_at = NULL WHERE policy_no = ?').bind(p.policy_no),
+        );
+      }
+    }
+  }
   if (r.confident && r.policyDispositions && !e.contact.do_not_call) {
     for (const p of policies) {
       if (r.policyDispositions[p.policy_no.replace(/\s+/g, '')] !== 'already_paid') continue;

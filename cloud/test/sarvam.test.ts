@@ -151,6 +151,51 @@ describe('parseResult', () => {
     expect(r.disposition).toBe('needs_human');
     expect(r.confident).toBe(false);
   });
+
+  it('parses optional payment_context (top-level and per-policy) and defaults legacy payloads to unspecified', () => {
+    const legacy = parseResult({ attempt_id: 'a-leg', connected: true, duration_seconds: 40,
+      final_agent_variables: { disposition: 'will_pay', confident: true } }, '2026-12-25');
+    expect(legacy.paymentContext).toBe('unspecified');
+    expect(legacy.policyPaymentContexts).toBeUndefined();
+
+    const modern = parseResult({ attempt_id: 'a-mod', connected: true, duration_seconds: 48,
+      final_agent_variables: {
+        disposition: 'already_paid',
+        confident: true,
+        payment_context: 'advisor_transfer_reported',
+        policy_outcomes: [
+          { policy_number: '1111000000000001', disposition: 'already_paid', payment_context: 'advisor_transfer_reported' },
+          { policy_number: '1111000000000002', disposition: 'will_pay', promised_date: 'tomorrow', payment_context: 'advisor_transfer_planned' },
+        ],
+      } }, '2026-12-25');
+    expect(modern.paymentContext).toBe('advisor_transfer_reported');
+    expect(modern.policyPaymentContexts).toEqual({
+      '1111000000000001': 'advisor_transfer_reported',
+      '1111000000000002': 'advisor_transfer_planned',
+    });
+  });
+
+  it('marks short greeting-only disconnects separately from completed reminders', () => {
+    const r = parseResult({
+      attempt_id: 'a-greet',
+      connected: true,
+      duration_seconds: 8,
+      interaction_transcript: [{ role: 'agent', text: 'Hello, calling regarding renewal...' }],
+      final_agent_variables: { disposition: 'dropped', confident: false, summary: 'Disconnected during greeting' },
+    }, '2026-12-25');
+    expect(r.greetingDisconnect).toBe(true);
+    expect(r.confident).toBe(false);
+
+    // Fast genuine wrong_number is NOT misclassified as a greeting disconnect
+    const wn = parseResult({
+      attempt_id: 'a-wn',
+      connected: true,
+      duration_seconds: 7,
+      interaction_transcript: [{ role: 'user', text: 'Wrong number' }],
+      final_agent_variables: { disposition: 'wrong_number', confident: true },
+    }, '2026-12-25');
+    expect(wn.greetingDisconnect).toBeUndefined();
+  });
 });
 
 describe('placeCall', () => {

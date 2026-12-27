@@ -441,6 +441,35 @@ export async function removeFromBatch(req: Request, env: Env, params: Record<str
   return json({ id: b.id, state, policy_nos: left });
 }
 
+export const DELAYED_RESULT_SEC = 600; // 10 minutes without a final-result webhook
+
+function parseExtracted(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function policyPaymentContext(extracted: Record<string, unknown>, policyNo: string | null): string | null {
+  const map = extracted.policyPaymentContexts;
+  if (policyNo && map && typeof map === 'object') {
+    const v = (map as Record<string, unknown>)[policyNo.replace(/\s+/g, '')];
+    if (typeof v === 'string' && v && v !== 'unspecified') return v;
+  }
+  const top = extracted.paymentContext;
+  return typeof top === 'string' && top && top !== 'unspecified' ? top : null;
+}
+
+function elapsedSecSince(placedAt: string | null | undefined, nowMs: number): number | null {
+  if (!placedAt) return null;
+  const ms = Date.parse(placedAt);
+  if (!Number.isFinite(ms)) return null;
+  return Math.max(0, Math.floor((nowMs - ms) / 1000));
+}
+
 async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings: Settings, latest: Map<string, string>,
   budgetBlocked: boolean, now: Date) {
   const nos: string[] = JSON.parse(b.policy_nos);
@@ -455,10 +484,10 @@ async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings:
   const activeCalls = active ? (await db.prepare(`SELECT COUNT(*) AS n FROM calls WHERE batch_id = ? AND kind = 'customer'
       AND result_at IS NULL AND disposition IS NULL`).bind(b.id).first<number>('n')) ?? 0 : 0;
 
-  const attempted = new Map((await db.prepare(`SELECT j.value AS policy_no, c.disposition, c.placed_at, c.result_at, c.needs_review
+  const attempted = new Map((await db.prepare(`SELECT j.value AS policy_no, c.disposition, c.placed_at, c.result_at, c.needs_review, c.extracted
       FROM calls c, json_each(c.policy_nos) j WHERE c.batch_id=? AND c.kind='customer'
       AND c.dialled_number=c.mobile ORDER BY c.placed_at`).bind(b.id)
-      .all<{policy_no:string; disposition:Disposition|null; placed_at:string; result_at:string|null; needs_review:number}>()).results.map(r => [r.policy_no,r]));
+      .all<{policy_no:string; disposition:Disposition|null; placed_at:string; result_at:string|null; needs_review:number; extracted:string|null}>()).results.map(r => [r.policy_no,r]));
   const states = new Map<string, string[]>();
   const pendingMobiles = new Set<string>();
   const queuedMobiles = new Set<string>();
@@ -487,6 +516,12 @@ async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings:
     const t = timing();
     const a = attempted.get(no);
     const live = (a && !a.result_at && !a.disposition) || tested.get(no) === 'test_waiting';
+    const awaitingResult = Boolean(a && !a.result_at && !a.disposition);
+    const callElapsedSec = awaitingResult ? elapsedSecSince(a?.placed_at, now.getTime()) : null;
+    const resultDelayed = callElapsedSec !== null && callElapsedSec >= DELAYED_RESULT_SEC;
+    const ex = parseExtracted(a?.extracted);
+    const pCtx = policyPaymentContext(ex, no);
+    const greetingDisconnect = ex.greetingDisconnect === true;
     const state = skipped.has(no) || no in excluded ? 'skipped' : live ? 'calling'
       : a && !a.result_at && a.disposition ? 'failed'
       : t.earliest_call_at || t.call_hold || (b.state === 'awaiting_dad' && !p.renewed) ? 'pending'
@@ -505,6 +540,11 @@ async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings:
       portal_skipped: skipped.has(no),
       dad_excluded: no in excluded ? excluded[no] : null,
       batch_status: state, needs_review: a?.needs_review ?? 0,
+      call_placed_at: awaitingResult ? (a?.placed_at ?? null) : null,
+      call_elapsed_sec: callElapsedSec,
+      result_delayed: resultDelayed,
+      payment_context: pCtx,
+      greeting_disconnect: greetingDisconnect,
       last_outcome: a ? { disposition: a.disposition ?? (a.result_at ? 'result_unknown' : null), at: a.result_at ?? a.placed_at } : null, test_outcome: tested.get(no) ?? null }];
   });
 
@@ -621,16 +661,25 @@ export async function overview(req: Request, env: Env): Promise<Response> {
   const now = q && YMD.test(q) ? new Date(Date.parse(`${q}T12:00:00.000+05:30`)) : new Date();
   const today = istDate(now);
   const s = await getSettings(db);
-  const payments = (await db.prepare(`SELECT pr.policy_no, ${nameSql} AS name, p.mobile, p.premium, p.to_date,
-      pr.promised_date, pr.after_expiry, pr.source, cl.summary AS said
+  const payments = (await db.prepare(`SELECT pr.policy_no, ${nameSql} AS name, p.mobile, p.product, p.premium, p.to_date,
+      pr.promised_date, pr.after_expiry, pr.source, cl.summary AS said, cl.placed_at AS call_placed_at, cl.extracted AS call_extracted
       FROM promises pr JOIN policies p ON p.policy_no = pr.policy_no LEFT JOIN contacts c ON c.mobile = p.mobile
       LEFT JOIN calls cl ON cl.id = pr.source_call_id
       WHERE pr.state = 'open' AND p.renewed = 0
       ORDER BY pr.promised_date IS NULL, pr.promised_date, name`).all<Record<string, unknown>>()).results
-    .map((r) => ({ ...r, said: r.source === 'dad' ? 'Dad says they will pay' : (r.said ?? ''),
-      overdue: typeof r.promised_date === 'string' && r.promised_date < today }));
+    .map(({ call_extracted, ...r }) => {
+      const ex = parseExtracted(call_extracted);
+      const pCtx = policyPaymentContext(ex, typeof r.policy_no === 'string' ? r.policy_no : null);
+      return {
+        ...r,
+        payment_context: pCtx,
+        payment_route: pCtx === 'advisor_transfer_planned' ? 'advisor_transfer_planned' : 'standard',
+        said: r.source === 'dad' ? 'Dad says they will pay' : (r.said ?? ''),
+        overdue: typeof r.promised_date === 'string' && r.promised_date < today,
+      };
+    });
   const todos = (await db.prepare(`SELECT t.*, COALESCE(c.display_name, '') AS name,
-      cl.disposition AS call_disposition, cl.placed_at AS call_placed_at, cl.summary AS call_summary,
+      cl.disposition AS call_disposition, cl.placed_at AS call_placed_at, cl.summary AS call_summary, cl.extracted AS call_extracted,
       COALESCE(p.to_date, (SELECT MIN(p2.to_date) FROM policies p2 WHERE p2.mobile = t.mobile AND p2.renewed = 0)) AS policy_to_date,
       COALESCE(p.product, '') AS policy_product,
       COALESCE(p.premium, '') AS policy_premium
@@ -651,20 +700,96 @@ export async function overview(req: Request, env: Env): Promise<Response> {
   const priorityRank = { overdue: 0, urgent: 1, high: 2, normal: 3 } as const;
   const forDad = (t: Record<string, unknown>) => t.kind === 'call_back_dad' ||
     (t.kind === 'review_result' && ['question_for_advisor','wants_human','needs_human'].includes(String(t.call_disposition)));
+  const enrichTodo = (t: Record<string, unknown>) => {
+    const ex = parseExtracted(t.call_extracted);
+    const pCtx = policyPaymentContext(ex, typeof t.policy_no === 'string' ? t.policy_no : null);
+    const detail = String(t.detail ?? '');
+    const greetingDisconnect = ex.greetingDisconnect === true || detail.startsWith('Incomplete greeting-only disconnect');
+    let category = 'advisor_callback';
+    let reportedAction = '';
+    let nextAction = 'Call customer and mark Done after resolving';
+    if (pCtx === 'advisor_transfer_reported' || detail.startsWith('Payment verification —')) {
+      category = 'payment_verification';
+      reportedAction = 'Reported transfer to advisor (unverified)';
+      nextAction = 'Verify receipt and wait for portal renewal confirmation';
+    } else if (pCtx === 'payment_help_requested' || detail.startsWith('Payment assistance —')) {
+      category = 'payment_assistance';
+      reportedAction = 'Asked how to pay';
+      nextAction = 'Share payment guidance and mark Done';
+    } else if (pCtx === 'advisor_transfer_planned' || detail.startsWith('Transfer planned —')) {
+      category = 'advisor_transfer_planned';
+      reportedAction = 'Plans to transfer to advisor';
+      nextAction = 'Confirm date and follow up before renewal due date';
+    } else if (t.kind === 'review_result' && t.call_disposition === 'wrong_number') {
+      category = 'verify_number';
+      reportedAction = 'Wrong number reported';
+      nextAction = 'Update mobile on portal and mark fixed';
+    } else if (t.kind === 'send_notice') {
+      category = 'send_notice';
+      reportedAction = 'Requested renewal notice';
+      nextAction = 'Send renewal notice on WhatsApp';
+    } else if (t.kind === 'review_result') {
+      category = greetingDisconnect ? 'greeting_disconnect' : 'review_result';
+      reportedAction = greetingDisconnect ? 'Disconnected during greeting' : 'Unclear or mismatched call result';
+      nextAction = greetingDisconnect ? 'Review call before deciding whether to follow up' : 'Inspect transcript and resolve manually';
+    } else if (t.call_disposition === 'wants_human' || detail.includes('wants to speak with advisor')) {
+      reportedAction = 'Wants to speak with Shiva';
+    } else if (t.call_disposition === 'question_for_advisor') {
+      reportedAction = 'Question for advisor';
+    } else if (t.call_disposition === 'not_renewing') {
+      reportedAction = 'Indicated not renewing';
+    } else if (t.call_disposition === 'complaint') {
+      reportedAction = 'Complaint raised';
+    }
+    return { category, payment_context: pCtx, greeting_disconnect: greetingDisconnect, reported_action: reportedAction, next_action: nextAction };
+  };
+  const insurerClaims = (await db.prepare(`SELECT p.policy_no, ${nameSql} AS name, p.mobile, p.product, p.premium, p.to_date,
+      cl.placed_at AS call_placed_at, cl.result_at AS call_result_at, cl.summary AS call_summary, cl.extracted AS call_extracted
+      FROM calls cl, json_each(cl.policy_nos) j
+      JOIN policies p ON p.policy_no = j.value
+      LEFT JOIN contacts c ON c.mobile = p.mobile
+      WHERE cl.kind = 'customer' AND cl.dialled_number = cl.mobile AND p.renewed = 0
+        AND (
+          cl.disposition = 'already_paid'
+          OR (json_valid(cl.extracted) AND (
+            json_extract(cl.extracted, '$.paymentContext') = 'insurer_payment_reported'
+            OR (json_type(cl.extracted, '$.policyPaymentContexts') = 'object'
+                AND (SELECT pc.value FROM json_each(cl.extracted, '$.policyPaymentContexts') pc WHERE pc.key = replace(p.policy_no, ' ', '')) = 'insurer_payment_reported')
+          ))
+        )
+      ORDER BY cl.placed_at DESC LIMIT 40`).all<Record<string, unknown>>()).results
+    .filter((row, idx, arr) => {
+      const ex = parseExtracted(row.call_extracted);
+      const pCtx = policyPaymentContext(ex, typeof row.policy_no === 'string' ? row.policy_no : null);
+      if (pCtx === 'advisor_transfer_reported') return false;
+      return arr.findIndex((x) => x.policy_no === row.policy_no) === idx;
+    })
+    .map(({ call_extracted: _ex, ...row }) => ({
+      ...row,
+      reported_action: 'Reported direct insurer payment (unverified)',
+      next_action: 'Confirm via next portal scrape before marking renewed',
+    }));
   const recent = (await db.prepare(`SELECT cl.id, cl.batch_id, cl.kind, cl.mobile, COALESCE(c.display_name, '') AS name, cl.policy_nos,
       cl.placed_at, cl.result_at, cl.connected, cl.duration_sec, cl.disposition, cl.summary, cl.language, cl.needs_review,
-      cl.try_no, cl.dialled_number FROM calls cl LEFT JOIN contacts c ON c.mobile = cl.mobile ORDER BY cl.placed_at DESC LIMIT 50`)
+      cl.try_no, cl.dialled_number, cl.extracted FROM calls cl LEFT JOIN contacts c ON c.mobile = cl.mobile ORDER BY cl.placed_at DESC LIMIT 50`)
     .all<{ id: string; batch_id: string | null; kind: string; mobile: string; name: string; policy_nos: string;
       placed_at: string; result_at: string | null; connected: number | null; duration_sec: number | null;
       disposition: string | null; summary: string | null; language: string | null; needs_review: number;
-      try_no: number | null; dialled_number: string }>()).results
-    .map(({ dialled_number, ...r }) => {
+      try_no: number | null; dialled_number: string; extracted: string | null }>()).results
+    .map(({ dialled_number, extracted, ...r }) => {
       const est = callCostPaise(r);
+      const ex = parseExtracted(extracted);
+      const awaiting = r.result_at === null && r.disposition === null;
+      const elapsedSec = awaiting ? elapsedSecSince(r.placed_at, now.getTime()) : null;
       return {
         ...r,
         cost_paise: est.paise,
         cost_inr: paiseToInr(est.paise),
         cost_status: est.status,
+        payment_context: policyPaymentContext(ex, null),
+        greeting_disconnect: ex.greetingDisconnect === true,
+        elapsed_sec: elapsedSec,
+        result_delayed: elapsedSec !== null && elapsedSec >= DELAYED_RESULT_SEC,
         test: r.kind === 'customer' && isTestCall({ mobile: String(r.mobile ?? ''), dialled_number: String(dialled_number ?? '') }),
       };
     });
@@ -719,12 +844,18 @@ export async function overview(req: Request, env: Env): Promise<Response> {
   const callBackList = todos.filter(forDad)
     .map((t) => {
       const priority = priorityOf(t.policy_to_date);
+      const meta = enrichTodo(t);
       return {
         id: t.id, mobile: t.mobile, name: t.name, detail: t.detail, created_at: t.created_at,
         policy_no: t.policy_no ?? null, product: t.policy_product || null,
         to_date: t.policy_to_date ?? null, premium: t.policy_premium || null,
         call_placed_at: t.call_placed_at ?? null, summary: t.call_summary ?? null,
         priority,
+        followup_category: meta.category,
+        payment_context: meta.payment_context,
+        greeting_disconnect: meta.greeting_disconnect,
+        reported_action: meta.reported_action,
+        next_action: meta.next_action,
       };
     })
     .sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority]
@@ -733,9 +864,27 @@ export async function overview(req: Request, env: Env): Promise<Response> {
 
   return json({
     contact_workflow_version: 1,
+    delayed_result_sec: DELAYED_RESULT_SEC,
     payments_due: payments,
+    insurer_claims: insurerClaims,
     call_back: callBackList,
-    todos: todos.filter(t => !forDad(t)).map(t => ({...t, kind: t.kind === 'review_result' && t.call_disposition === 'wrong_number' ? 'verify_number' : t.kind})),
+    todos: todos.filter(t => !forDad(t)).map(t => {
+      const meta = enrichTodo(t);
+      const { call_extracted: _ex, ...rest } = t;
+      return {
+        ...rest,
+        kind: t.kind === 'review_result' && t.call_disposition === 'wrong_number' ? 'verify_number' : t.kind,
+        followup_category: meta.category,
+        payment_context: meta.payment_context,
+        greeting_disconnect: meta.greeting_disconnect,
+        reported_action: meta.reported_action,
+        next_action: meta.next_action,
+        policy_no: t.policy_no ?? null,
+        product: t.policy_product || null,
+        to_date: t.policy_to_date ?? null,
+        premium: t.policy_premium || null,
+      };
+    }),
     recent_calls: recent,
     month_spend_inr: spend.confirmedInr,
     in_flight_spend_inr: spend.inFlightInr,

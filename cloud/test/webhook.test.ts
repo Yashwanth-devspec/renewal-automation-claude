@@ -177,4 +177,27 @@ describe('policy-specific outcomes and opt-outs', () => {
     expect((await all("SELECT next_try_at FROM policies WHERE policy_no = 'P/1'"))[0].next_try_at).toBeNull();
     expect((await all("SELECT disposition FROM calls WHERE id = 'call-att_test_0001'"))[0].disposition).toBe('no_answer');
   });
+
+  it('tracks advisor_transfer_reported as payment verification (unrenewed, calls paused) and keeps legacy payloads compatible', async () => {
+    await seed();
+    await hook({
+      attempt_id: 'att_test_0001',
+      connected: true,
+      duration_seconds: 45,
+      final_agent_variables: {
+        disposition: 'already_paid',
+        payment_context: 'advisor_transfer_reported',
+        confident: true,
+        summary: 'Transferred to Shiva via PhonePe',
+      },
+    });
+    expect((await all("SELECT renewed, next_try_at FROM policies WHERE policy_no = 'P/1'"))[0])
+      .toEqual({ renewed: 0, next_try_at: null });
+    expect((await all("SELECT kind, detail FROM todos WHERE done_at IS NULL"))[0]).toMatchObject({
+      kind: 'call_back_dad',
+    });
+    const facts = await loadPolicyFacts(DB(), await policiesByNo(DB(), ['P/1']));
+    expect(facts[0].ctx.advisorPending).toBe(true);
+    expect(facts[0].ctx.claimsPaidAt).toBeNull();
+  });
 });

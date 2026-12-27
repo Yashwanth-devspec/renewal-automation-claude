@@ -1,6 +1,6 @@
 import { indianMobile } from './sarvam';
 import { addDays, daysBetween, istDate, parseCallbackAt, resolveSpokenDate, slotOf, slotStart, weekdayLabel } from './time';
-import type { CallResult, CallRow, ContactRow, Disposition, PolicyRow, PromiseRow, Settings, Slot, TodoRow } from './types';
+import type { CallResult, CallRow, ContactRow, Disposition, PaymentContext, PolicyRow, PromiseRow, Settings, Slot, TodoRow } from './types';
 
 export type Exclusion = 'renewed' | 'do_not_call' | 'wrong_number' | 'own_number' | 'invalid_mobile'
   | 'advisor_pending' | 'shared_mobile' | 'no_consent' | 'attempts' | 'dad_says_paid' | 'claims_paid' | 'open_promise' | 'past_due' | 'too_early';
@@ -173,11 +173,21 @@ function learnLanguage(r: CallResult, c: ContactRow): Partial<ContactRow> {
 }
 
 const CONDITIONAL_COMMITMENT_RE = /\b(after|once|before paying|subject to|depends? on|depending on|clarif\w*|confirm\w*\s+(?:the\s+)?(?:benefit|add[- ]?on|coverage|premium|bonus|duration|detail)|will decide|might pay|may pay|want(?:s)? to\s+(?:check|ask|clarify|confirm)\b.*\b(?:before|first)|if\b.*\b(?:clarif|confirm|check|reduce|discount|cover))\b/i;
+const ADVISOR_PREFERENCE_RE = /\b(?:speak|talk|call|discuss|check)\s+(?:with|to)\s+(?:shiva|advisor|agent|sir|dad)\b|\b(?:shiva\s+sir|advisor)\b.*\b(?:speak|talk|call|handle|personally)\b/i;
 
 function isConditionalCommitment(r: CallResult): boolean {
   const advisorDisp = ['question_for_advisor', 'wants_human', 'needs_human'].includes(r.disposition);
   if (!r.questions.length && !advisorDisp) return false;
   return advisorDisp || CONDITIONAL_COMMITMENT_RE.test(`${r.summary} ${r.questions.join(' ')}`);
+}
+
+function isAdvisorCallbackPreference(r: CallResult): boolean {
+  return ADVISOR_PREFERENCE_RE.test(`${r.summary} ${r.questions.join(' ')}`);
+}
+
+function paymentCtxFor(r: CallResult, key?: string): PaymentContext {
+  if (key && r.policyPaymentContexts?.[key]) return r.policyPaymentContexts[key];
+  return r.paymentContext ?? 'unspecified';
 }
 
 /** What one call result changes. Pure: Task 8 writes the effects to D1. */
@@ -208,6 +218,28 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
   const hasPerPolicy = Boolean(r.policyDispositions && Object.keys(r.policyDispositions).length > 0);
   // A clear request for human help is actionable without assuming a payment commitment,
   // unless per-policy outcomes also carry an independent confirmed commitment.
+  if (r.greetingDisconnect && !optedOut && r.disposition !== 'wrong_number') {
+    e.needsReview = true;
+    e.todos.push({
+      kind: 'review_result',
+      policy_no: onePolicy,
+      detail: `Incomplete greeting-only disconnect for ${name}: ${r.summary || 'Disconnected during greeting before reminder completed'}`.trim(),
+    });
+    return e;
+  }
+  const callPayCtx = paymentCtxFor(r);
+  if (!optedOut && !hasPerPolicy && r.connected && r.disposition === 'not_policyholder' && isAdvisorCallbackPreference(r)) {
+    toDad(`${name} wants to speak with advisor Shiva: ${r.summary || r.questions.join(' / ') || 'Advisor follow-up requested'}`);
+    return e;
+  }
+  if (!optedOut && !hasPerPolicy && r.connected && (callPayCtx === 'advisor_transfer_reported' || callPayCtx === 'payment_help_requested')) {
+    const label = callPayCtx === 'advisor_transfer_reported' ? 'Payment verification' : 'Payment assistance';
+    const fallback = callPayCtx === 'advisor_transfer_reported'
+      ? 'Customer reported transferring premium to advisor. Policy remains unrenewed until portal-confirmed.'
+      : 'Customer requested help with how to pay.';
+    toDad(`${label} — ${name}: ${[r.questions.join(' / '), r.summary].filter(Boolean).join(' — ') || fallback}`);
+    return e;
+  }
   if (!optedOut && !hasPerPolicy && r.connected && r.nameConfirmed && ['question_for_advisor', 'wants_human', 'needs_human'].includes(r.disposition)) {
     toDad(`${name}: ${[r.questions.join(' / '), r.summary].filter(Boolean).join(' — ') || 'Needs clarification from the advisor'}`);
     return e;
@@ -245,13 +277,25 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
     const unrecognized = Object.keys(perPolicy).filter((k) => !validKeys.has(k));
     const callDay = istDate(call.at);
     const allPromised = policies.every(p => perPolicy[p.policy_no.replace(/\s+/g, '')] === 'will_pay');
-    const otherPolicyNeedsAdvisor = Object.values(perPolicy).some((out) => out && Boolean(TO_DAD[out]));
+    const otherPolicyNeedsAdvisor = Object.values(perPolicy).some((out) => out && Boolean(TO_DAD[out]))
+      || Object.values(r.policyPaymentContexts ?? {}).some((pc) => pc === 'advisor_transfer_reported' || pc === 'payment_help_requested');
     const conditionalCall = !otherPolicyNeedsAdvisor && isConditionalCommitment(r);
     let addedPerPolicyDadTodo = false;
     for (const p of policies) {
       const key = p.policy_no.replace(/\s+/g, '');
       const outcome = perPolicy[key];
-      if (outcome === 'already_paid') continue; // loadPolicyFacts checks this claim until the next verification
+      const pCtx = paymentCtxFor(r, key);
+      if (pCtx === 'advisor_transfer_reported') {
+        toDad(`Payment verification — ${name} (${p.product || p.policy_no}): ${r.summary || 'Customer reported transfer to advisor; verify receipt and wait for portal renewal.'}`, p.policy_no);
+        addedPerPolicyDadTodo = true;
+        continue;
+      }
+      if (pCtx === 'payment_help_requested') {
+        toDad(`Payment assistance — ${name} (${p.product || p.policy_no}): ${r.questions.join(' / ') || r.summary || 'Customer asked how to pay.'}`, p.policy_no);
+        addedPerPolicyDadTodo = true;
+        continue;
+      }
+      if (outcome === 'already_paid' || pCtx === 'insurer_payment_reported') continue; // loadPolicyFacts tracks this claim separately from verified renewals
       if (outcome === 'send_notice') {
         e.todos.push({ kind: 'send_notice', policy_no: p.policy_no, detail: 'Send renewal notice to ' + name });
         continue;
@@ -266,9 +310,10 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
           if (after) toDad(name + ' promised after expiry: ' + date, p.policy_no);
           continue;
         }
-        if (conditionalCall || r.questions.length) {
+        if (conditionalCall || r.questions.length || pCtx === 'advisor_transfer_planned') {
           const note = date ? ` (tentative date: ${date})` : '';
-          toDad(`${name} (${p.product || p.policy_no})${note}: ${r.questions.join(' / ') || r.summary || 'Needs clarification before paying'}`, p.policy_no);
+          const prefix = pCtx === 'advisor_transfer_planned' ? 'Transfer planned — ' : '';
+          toDad(`${prefix}${name} (${p.product || p.policy_no})${note}: ${r.questions.join(' / ') || r.summary || 'Needs clarification before paying'}`, p.policy_no);
           addedPerPolicyDadTodo = true;
           continue;
         }
@@ -296,6 +341,11 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
     if (r.whatsappRequested && !Object.values(perPolicy).includes('send_notice')) notices();
     return e;
   }
+  if (callPayCtx === 'insurer_payment_reported') {
+    if (r.questions.length) toDad(`${name} asked: ${r.questions.join(' / ')}`);
+    if (r.whatsappRequested) notices();
+    return e;
+  }
   if (d === 'will_pay') {
     const callDay = istDate(call.at);
     const common = r.promisedDate ?? (r.promisedDateText ? resolveSpokenDate(r.promisedDateText, callDay) : null);
@@ -310,11 +360,12 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
         source_call_id: null, state: 'open' });
       if (after) toDad(`${name} promised after expiry: will pay on ${date}, due ${p.to_date}`, p.policy_no);
     }
-    if (isConditionalCommitment(r) || (!anyDate && r.questions.length)) {
+    if (isConditionalCommitment(r) || (!anyDate && (r.questions.length || callPayCtx === 'advisor_transfer_planned'))) {
       // Conditional payment intention requiring advisor clarification: create follow-up, NOT a false promise.
       const mentioned = pendingPromises.map((p) => p.promised_date).find(Boolean);
       const note = mentioned ? ` (tentative date: ${mentioned})` : '';
-      toDad(`${name}${note}: ${r.questions.join(' / ') || r.summary || 'Needs clarification before paying'}`);
+      const prefix = callPayCtx === 'advisor_transfer_planned' ? 'Transfer planned — ' : '';
+      toDad(`${prefix}${name}${note}: ${r.questions.join(' / ') || r.summary || 'Needs clarification before paying'}`);
       if (r.whatsappRequested) notices();
       return e;
     }
@@ -322,6 +373,8 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
     if (!anyDate) retry('vague');
   } else if (d === 'send_notice') {
     notices();
+  } else if (d === 'callback_requested' && isAdvisorCallbackPreference(r)) {
+    toDad(`${name} wants to speak with advisor Shiva: ${r.summary || r.questions.join(' / ') || 'Advisor follow-up requested'}`);
   } else if (d === 'callback_requested' || d === 'not_policyholder') {
     retry('callback');
   } else if (UNREACHED.has(d)) {

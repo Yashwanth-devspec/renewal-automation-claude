@@ -15,6 +15,21 @@ export const DISPOSITIONS: readonly Disposition[] = [
   'needs_human', 'wrong_number', 'do_not_call', 'not_policyholder', 'result_unknown',
 ];
 
+export type PaymentContext =
+  | 'advisor_transfer_reported'
+  | 'advisor_transfer_planned'
+  | 'payment_help_requested'
+  | 'insurer_payment_reported'
+  | 'unspecified';
+
+export const PAYMENT_CONTEXTS: readonly PaymentContext[] = [
+  'advisor_transfer_reported',
+  'advisor_transfer_planned',
+  'payment_help_requested',
+  'insurer_payment_reported',
+  'unspecified',
+];
+
 export interface CallResult {
   attemptId: string;
   connected: boolean;
@@ -26,6 +41,9 @@ export interface CallResult {
   /** Per-policy dates when the customer gave different days: policy_no → spoken date. */
   promisedDates: Record<string, string>;
   policyDispositions?: Record<string, Disposition>;
+  paymentContext?: PaymentContext;
+  policyPaymentContexts?: Record<string, PaymentContext>;
+  greetingDisconnect?: boolean;
   promisedDate: string | null;
   callbackAt: string | null;
   whatsappRequested: boolean;

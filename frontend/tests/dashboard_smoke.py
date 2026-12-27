@@ -40,9 +40,18 @@ data = {
         dict(policy_no="3a", name="Older", reason="portal_old", portal_seen_at="2026-12-03T05:00:00Z", portal_age_days=16),
         dict(policy_no="3b", name="Missing", reason="portal_missing", portal_seen_at="2026-12-18T04:00:00Z", portal_age_days=1)]),
     "/api/voice/overview": dict(
-        contact_workflow_version=1, last_scrape_at="2026-12-19T03:00:00Z",
-        call_back=[dict(id="cb1", mobile="9000000001", name="Asha", detail="Clarify add-on", created_at="2026-12-19T03:00:00Z", policy_no="1", product="Example", to_date="2026-12-20", premium="1200", priority="urgent")],
-        todos=[], payments_due=[],
+        contact_workflow_version=1, delayed_result_sec=600,
+        last_scrape_at="2026-12-19T03:00:00Z",
+        cost_per_minute_inr=3.9, reserve_per_call_inr=7.8,
+        budget_inr=500, month_spend_inr=11.7, in_flight_spend_inr=7.8,
+        sarvam_balance_inr=250.0, sarvam_balance_entered_inr=300.0, sarvam_balance_at="2026-12-19T01:00:00Z",
+        call_back=[
+            dict(id="cb1", mobile="9000000001", name="Asha", detail="Payment verification — Asha: transferred via PhonePe", created_at="2026-12-19T03:00:00Z", policy_no="1", product="Example Plan", to_date="2026-12-20", premium="1200", priority="urgent", followup_category="payment_verification", reported_action="Reported transfer to advisor (unverified)", next_action="Verify receipt and wait for portal renewal confirmation"),
+            dict(id="cb2", mobile="9000000002", name="Kiran", detail="Payment assistance — Kiran: asked how to pay", created_at="2026-12-19T03:10:00Z", policy_no="2", product="Example Plan", to_date="2026-12-22", premium="2400", priority="normal", followup_category="payment_assistance", reported_action="Asked how to pay", next_action="Share payment guidance and mark Done"),
+        ],
+        todos=[],
+        payments_due=[dict(policy_no="2", name="Kiran", mobile="9000000002", product="Example Plan", premium="2400", to_date="2026-12-22", promised_date="2026-12-20", after_expiry=0, source="call", said="Will transfer tomorrow", overdue=False, payment_route="advisor_transfer_planned")],
+        insurer_claims=[dict(policy_no="9", name="Meera", mobile="9000000009", product="Example Plan", premium="4500", to_date="2026-12-23", call_placed_at="2026-12-19T03:30:00Z", call_summary="Paid Star Health directly", reported_action="Reported direct insurer payment (unverified)", next_action="Confirm via next portal scrape before marking renewed")],
         recent_calls=[dict(id="c1", kind="customer", name="Asha", placed_at="2026-12-19T04:00:00Z", connected=1, duration_sec=45, disposition="will_pay", summary="Promised today", language="kn", needs_review=0, try_no=1, cost_paise=390, cost_inr=3.9, cost_status="confirmed")],
         analytics=dict(period="2026-12", total_calls=1, connected_calls=1, avg_duration_sec=45, within_60s_pct=100, avg_cost_inr=3.9, test_calls_count=0, test_calls_spend_inr=0),
         rented_number_monthly_inr=59, test_mode=True,
@@ -206,6 +215,17 @@ with sync_playwright() as pw:
     expect(p.get_by_text("Due today · Urgent")).to_be_visible()
     expect(p.get_by_text("Call performance (2026-12)", exact=False)).to_be_visible()
     p.get_by_role("tab", name="Plan calls").click()
+    toolbar = p.locator(".plan-sticky-toolbar")
+    expect(toolbar).to_be_visible()
+    expect(toolbar).to_contain_text("2 contacts")
+    expect(toolbar).to_contain_text("₹7.80")
+    expect(toolbar).to_contain_text("₹242.20")
+    toolbar.get_by_role("button", name="Details").click()
+    expect(toolbar).to_contain_text("Conservative reserve/call: ₹7.80")
+    if os.getenv("SHOT_DIR"):
+        p.set_viewport_size(dict(width=1440, height=900))
+        p.locator(".calls-page").evaluate("el => el.style.opacity = '1'")
+        p.screenshot(path=os.path.join(os.getenv("SHOT_DIR"), "calls_plan_sticky.png"), full_page=True, animations="disabled")
     boxes = p.locator("#plan tbody tr td:first-child input")
     expect(boxes).to_have_count(2)
     expect(p.get_by_text("Everyone listed was seen unpaid on the portal on or after 19 Dec", exact=False)).to_be_visible()
@@ -220,6 +240,8 @@ with sync_playwright() as pw:
     p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     expect(boxes).to_have_count(2)
     expect(boxes.first).not_to_be_checked()
+    expect(toolbar).to_contain_text("1 contact")
+    expect(toolbar).to_contain_text("₹3.90")
     expect(boxes.last).to_be_checked()
     expect(p.locator("#plan").get_by_text("2 policies · one contact")).to_be_visible()
     data["/api/voice/candidates"]["candidates"].pop()
@@ -240,14 +262,14 @@ with sync_playwright() as pw:
     # An older Worker must not accept grouped actions, but emergency stop is still available.
     data["/api/voice/overview"].pop("contact_workflow_version")
     click("Refresh")
-    expect(p.get_by_text("Voice Worker update required", exact=False)).to_be_visible()
+    expect(p.get_by_role("alert").filter(has_text="Voice Worker update required")).to_be_visible()
     expect(p.get_by_role("button", name="Remove contact")).to_be_disabled()
     expect(p.get_by_role("button", name="Stop all calls in this batch")).to_be_enabled()
     p.get_by_role("tab", name="Plan calls").click()
     expect(p.get_by_label("Language for Asha")).to_be_disabled()
     data["/api/voice/overview"]["contact_workflow_version"] = 1
     click("Refresh")
-    expect(p.get_by_text("Voice Worker update required", exact=False)).not_to_be_visible()
+    expect(p.get_by_role("alert").filter(has_text="Voice Worker update required")).not_to_be_visible()
     p.get_by_role("tab", name="Call queue").click()
     expect(p.get_by_role("button", name="Remove contact")).to_be_enabled()
     status.update(running=True, phase="dadlink")
@@ -263,9 +285,9 @@ with sync_playwright() as pw:
     status.update(last_event=None)
     emit()
     # Multi-batch check: approved batch with retries/completed + awaiting_dad batch
-    b_retry = dict(batch=dict(id="b-ret", state="approved", created_at="2026-12-19T02:00:00Z",
-        progress=dict(total=3, policies_total=4, completed=1, calling=0, pending=2, queued=1, retries=1, skipped=0, failed=0)),
-        policies=[dict(rows[0], cycle_attempts=1, dad_excluded=None, next_try_at="2026-12-20T11:00:00Z")])
+    b_retry = dict(batch=dict(id="b-ret", state="calling", created_at="2026-12-19T02:00:00Z",
+        progress=dict(total=3, policies_total=4, completed=1, calling=1, pending=1, queued=0, retries=1, skipped=0, failed=0)),
+        policies=[dict(rows[0], cycle_attempts=1, batch_status="calling", dad_excluded=None, call_placed_at="2026-12-19T05:00:00Z", call_elapsed_sec=780, result_delayed=True, next_try_at="2026-12-20T11:00:00Z")])
     b_dad = dict(batch=dict(id="b-dad", state="awaiting_dad", created_at="2026-12-19T04:00:00Z",
         approval_url="https://example.test/a/tok",
         progress=dict(total=1, policies_total=1, completed=0, calling=0, pending=1, queued=1, retries=0, skipped=0, failed=0)),
@@ -277,10 +299,26 @@ with sync_playwright() as pw:
     expect(p.get_by_text("Batch b-ret", exact=False)).to_be_visible()
     expect(p.get_by_text("1 retries", exact=False)).to_be_visible()
     expect(p.get_by_text("1 completed", exact=False)).to_be_visible()
+    p.get_by_text("Show 1 contact", exact=False).last.click()
+    expect(p.get_by_text("Result delayed")).to_be_visible()
+    expect(p.get_by_text("13m elapsed")).to_be_visible()
+    if os.getenv("SHOT_DIR"):
+        p.set_viewport_size(dict(width=1440, height=900))
+        p.locator(".calls-page").evaluate("el => el.style.opacity = '1'")
+        p.screenshot(path=os.path.join(os.getenv("SHOT_DIR"), "calls_queue_multibatch.png"), full_page=True, animations="disabled")
     expect(p.locator("#retries")).to_contain_text("Asha")
     data["/api/voice/send-dad-link"] = dict(status="started")
     p.get_by_role("button", name="Send again on WhatsApp").click()
     assert writes[-1] == ("/api/voice/send-dad-link", dict(id="b-dad")), writes[-1]
+    p.get_by_role("tab", name="Follow-ups").click()
+    expect(p.get_by_text("Payment verification", exact=True)).to_be_visible()
+    expect(p.get_by_text("Payment assistance", exact=True)).to_be_visible()
+    expect(p.get_by_text("Transfer planned", exact=True)).to_be_visible()
+    expect(p.get_by_text("Insurer claim (unverified)", exact=True)).to_be_visible()
+    if os.getenv("SHOT_DIR"):
+        p.set_viewport_size(dict(width=1440, height=900))
+        p.locator(".calls-page").evaluate("el => el.style.opacity = '1'")
+        p.screenshot(path=os.path.join(os.getenv("SHOT_DIR"), "calls_followups.png"), full_page=True, animations="disabled")
     p.get_by_role("tab", name="Plan calls").click()
     expect(p.locator("#plan .premium-btn")).to_be_disabled()
     expect(p.get_by_role("button", name="Approve without Dad")).to_be_enabled()

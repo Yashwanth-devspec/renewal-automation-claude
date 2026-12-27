@@ -80,11 +80,18 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
                           '$.policyDispositions') = 'object'
         THEN (SELECT o.value FROM json_each(c.extracted, '$.policyDispositions') o
               WHERE o.key = replace(j.value, ' ', '') AND json_extract(c.extracted, '$.confident') = 1)
-        ELSE c.disposition END AS disposition, c.disposition AS raw_disposition, c.placed_at, c.result_at
+        ELSE c.disposition END AS disposition, c.disposition AS raw_disposition,
+      COALESCE(
+        CASE WHEN json_type(CASE WHEN json_valid(c.extracted) THEN c.extracted ELSE '{}' END, '$.policyPaymentContexts') = 'object'
+          THEN (SELECT pc.value FROM json_each(c.extracted, '$.policyPaymentContexts') pc WHERE pc.key = replace(j.value, ' ', ''))
+          ELSE NULL END,
+        CASE WHEN json_valid(c.extracted) THEN json_extract(c.extracted, '$.paymentContext') ELSE NULL END
+      ) AS payment_context,
+      c.placed_at, c.result_at
       FROM calls c, json_each(c.policy_nos) j WHERE c.kind = 'customer'
       AND c.dialled_number = c.mobile -- test-mode calls rang the test number: not the customer's answer
       AND j.value IN (SELECT value FROM json_each(?)) ORDER BY c.placed_at DESC`)
-    .bind(nos).all<{ policy_no: string; disposition: Disposition | null; raw_disposition: Disposition | null; placed_at: string; result_at: string | null }>()).results;
+    .bind(nos).all<{ policy_no: string; disposition: Disposition | null; raw_disposition: Disposition | null; payment_context: string | null; placed_at: string; result_at: string | null }>()).results;
   const promises = (await db.prepare(`SELECT policy_no, promised_date FROM promises WHERE state = 'open'
       AND promised_date IS NOT NULL AND policy_no IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC`)
     .bind(nos).all<{ policy_no: string; promised_date: string }>()).results;
@@ -105,7 +112,9 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
   }
   return policies.map((p) => {
     const mine = calls.filter((c) => c.policy_no === p.policy_no);
-    const paid = mine.find((c) => c.disposition === 'already_paid');
+    const paid = mine.find((c) =>
+      (c.disposition === 'already_paid' && c.payment_context !== 'advisor_transfer_reported')
+      || c.payment_context === 'insurer_payment_reported');
     const last = mine[0];
     const mk = normMobile(p.mobile) || p.mobile;
     return {
@@ -116,9 +125,9 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
         claimsPaidAt: paid ? paid.result_at ?? paid.placed_at : null,
         lastSyncAt: p.synced_at,
         sharedMobile: differentPeople(namesOn.get(mk) ?? [p.name]),
-        advisorPending: holds.some(h => h.mobile === p.mobile && (h.kind === 'call_back_dad' ||
+        advisorPending: holds.some(h => (normMobile(h.mobile ?? '') || h.mobile) === mk && (h.kind === 'call_back_dad' ||
           (h.kind === 'review_result' && ['question_for_advisor', 'wants_human', 'needs_human'].includes(h.disposition ?? '')))),
-        wrongNumberPending: holds.some(h => h.mobile === p.mobile && h.kind === 'review_result' && h.disposition === 'wrong_number'),
+        wrongNumberPending: holds.some(h => (normMobile(h.mobile ?? '') || h.mobile) === mk && h.kind === 'review_result' && h.disposition === 'wrong_number'),
       },
       last: last ? { disposition: last.disposition ?? (last.result_at ? (['question_for_advisor', 'wants_human', 'needs_human', 'wrong_number'].includes(last.raw_disposition ?? '') ? last.raw_disposition : 'result_unknown') : null), at: last.result_at ?? last.placed_at } : null,
     };

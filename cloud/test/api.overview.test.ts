@@ -43,6 +43,22 @@ describe('GET /api/overview', () => {
     const o = await (await call('/api/overview?today=2026-12-19')).json<{ month_spend_inr: number }>();
     expect(o.month_spend_inr).toBe(7.6); // 61 s → 2×350 + 3×20 = 760 paise (₹7.60)
   });
+
+  it('flags delayed final-result webhooks (>=10 min) and separates insurer_claims from verified renewals', async () => {
+    await seed();
+    await DB().batch([
+      DB().prepare(`INSERT INTO calls (id, kind, mobile, policy_nos, dialled_number, placed_at)
+        VALUES ('c-delayed', 'customer', ?, '["P/2"]', ?, '2026-12-19T06:00:00.000Z')`).bind(fakeMobile(2), fakeMobile(2)),
+      DB().prepare(`INSERT INTO calls (id, kind, mobile, policy_nos, dialled_number, placed_at, result_at, connected, disposition, extracted, summary)
+        VALUES ('c-ins', 'customer', ?, '["P/3"]', ?, '2026-12-19T06:10:00.000Z', '2026-12-19T06:11:00.000Z', 1, 'already_paid',
+                '{"paymentContext":"insurer_payment_reported"}', 'Paid Star Health directly')`).bind(fakeMobile(3), fakeMobile(3)),
+    ]);
+    const o = await (await call('/api/overview?today=2026-12-19')).json<Record<string, any>>();
+    expect(o.delayed_result_sec).toBe(600);
+    const delayed = o.recent_calls.find((c: { id: string }) => c.id === 'c-delayed');
+    expect(delayed.result_delayed).toBe(true);
+    expect(o.insurer_claims.map((c: { policy_no: string }) => c.policy_no)).toEqual(['P/3']);
+  });
 });
 
 describe('GET /api/calls/:id', () => {

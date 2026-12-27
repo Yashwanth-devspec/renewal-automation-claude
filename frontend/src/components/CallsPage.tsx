@@ -19,9 +19,13 @@ type Candidate = {
   preferred_language: string | null, call_consent: string, last_outcome: Outcome, claimed_paid_but_pending: boolean,
 }
 type Excluded = { portal_seen_at?: string | null, portal_age_days?: number | null, policy_no: string, name: string, mobile: string, reason: string, to_date?: string, premium?: string }
-type BatchPolicy = { mobile?: string, product?: string, batch_status?: string, needs_review?: number, portal_skipped?: boolean, policy_no: string, name: string, premium: string, to_date: string, renewed: number,
+type BatchPolicy = {
+  mobile?: string, product?: string, batch_status?: string, needs_review?: number, portal_skipped?: boolean, policy_no: string, name: string, premium: string, to_date: string, renewed: number,
   earliest_call_at?: string, call_hold?: string, cycle_attempts: number, next_try_at: string | null, dad_excluded: string | null, last_outcome: Outcome,
-  test_outcome?: string | null }
+  test_outcome?: string | null,
+  call_placed_at?: string | null, call_elapsed_sec?: number | null, result_delayed?: boolean,
+  payment_context?: string | null, greeting_disconnect?: boolean,
+}
 type BatchProgress = { total: number, policies_total?: number, completed: number, calling: number, pending: number, queued?: number, retries?: number, skipped: number, failed: number }
 type Batch = {
   id: string, state: string, dad_approval: string, created_at: string, expires_at: string | null,
@@ -33,12 +37,22 @@ type Batch = {
   eta_reason?: string | null,
 }
 type BatchDetail = { batch: Batch, policies: BatchPolicy[] }
-type Payment = { policy_no: string, name: string, mobile: string, premium: string, to_date: string,
-  promised_date: string | null, after_expiry: number, source: string, said: string, overdue: boolean }
+type Payment = {
+  policy_no: string, name: string, mobile: string, product?: string | null, premium: string, to_date: string,
+  promised_date: string | null, after_expiry: number, source: string, said: string, overdue: boolean,
+  payment_context?: string | null, payment_route?: string, call_placed_at?: string | null,
+}
+type InsurerClaim = {
+  policy_no: string, name: string, mobile: string, product?: string | null, premium: string, to_date: string,
+  call_placed_at?: string | null, call_result_at?: string | null, call_summary?: string | null,
+  reported_action: string, next_action: string,
+}
 type Todo = {
   id: string, kind: string, mobile: string | null, name: string, detail: string, created_at: string,
   policy_no?: string | null, product?: string | null, to_date?: string | null, premium?: string | null,
   call_placed_at?: string | null, summary?: string | null, priority?: 'overdue' | 'urgent' | 'high' | 'normal',
+  followup_category?: string, payment_context?: string | null, greeting_disconnect?: boolean,
+  reported_action?: string, next_action?: string,
 }
 type RecentCall = {
   id: string, kind: string, name: string, placed_at: string, connected: number | null,
@@ -46,6 +60,7 @@ type RecentCall = {
   needs_review: number, try_no: number | null, test?: boolean,
   batch_id?: string | null, policy_nos?: string,
   cost_paise?: number, cost_inr?: number, cost_status?: 'confirmed' | 'unconnected' | 'in_flight' | 'unknown_duration',
+  payment_context?: string | null, greeting_disconnect?: boolean, elapsed_sec?: number | null, result_delayed?: boolean,
 }
 type CallAnalytics = {
   period: string, total_calls: number, connected_calls: number,
@@ -53,10 +68,10 @@ type CallAnalytics = {
   test_calls_count: number, test_calls_spend_inr: number,
 }
 type Overview = {
-  contact_workflow_version?: number,
-  payments_due: Payment[], call_back: Todo[], todos: Todo[], recent_calls: RecentCall[],
+  contact_workflow_version?: number, delayed_result_sec?: number,
+  payments_due: Payment[], insurer_claims?: InsurerClaim[], call_back: Todo[], todos: Todo[], recent_calls: RecentCall[],
   month_spend_inr: number, in_flight_spend_inr?: number, pending_calls_est_inr?: number,
-  budget_inr: number, cost_per_minute_inr?: number, rented_number_monthly_inr?: number,
+  budget_inr: number, cost_per_minute_inr?: number, reserve_per_call_inr?: number, rented_number_monthly_inr?: number,
   unknown_duration_calls?: number, analytics?: CallAnalytics,
   sarvam_balance_inr?: number | null, sarvam_balance_entered_inr?: number | null,
   sarvam_balance_at?: string | null, sarvam_low_balance_inr?: number, sarvam_exhausted_at?: string | null,
@@ -131,6 +146,23 @@ const BATCH_STATE: Record<string, [string, string]> = {
 const OPEN_BATCH = ['awaiting_dad', 'approved', 'calling']
 const TODO_KIND: Record<string, string> = { send_notice: 'Send notice', verify_number: 'Check number', review_result: 'Review' }
 
+const FOLLOWUP_BADGE: Record<string, [string, string]> = {
+  payment_verification: ['Payment verification', 'badge-amber'],
+  payment_assistance: ['Payment assistance', 'badge-blue'],
+  advisor_transfer_planned: ['Transfer planned', 'badge-blue'],
+  advisor_callback: ['Advisor callback', 'badge-red'],
+  greeting_disconnect: ['Greeting disconnect', 'badge-amber'],
+  review_result: ['Needs review', 'badge-amber'],
+  verify_number: ['Check number', 'badge-red'],
+  send_notice: ['Send notice', 'badge-grey'],
+}
+const elapsedLabel = (sec: number | null | undefined): string => {
+  if (sec == null || sec < 0) return ''
+  if (sec < 60) return `${sec}s elapsed`
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  return m < 60 ? (s > 0 && m < 10 ? `${m}m ${s}s elapsed` : `${m}m elapsed`) : `${Math.floor(m / 60)}h ${m % 60}m elapsed`
+}
 const rupees = (v: string | number) => {
   const n = Number(String(v).replace(/[,₹\s]/g, ''))
   return Number.isFinite(n) && String(v) !== '' ? `₹${Math.round(n).toLocaleString('en-IN')}` : String(v || '')
@@ -206,6 +238,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const [historyLang, setHistoryLang] = useState('all')
   const [historyBatch, setHistoryBatch] = useState('all')
   const [historyDate, setHistoryDate] = useState<'all' | 'today' | '7d'>('all')
+  const [planDetailsOpen, setPlanDetailsOpen] = useState(false)
   const offline = !connected || readFailed || listFailed
   const workerReady = ov?.contact_workflow_version === 1
   const actionsBlocked = offline || !workerReady
@@ -433,13 +466,30 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   }
 
   const payments = useMemo(() => ov?.payments_due ?? [], [ov])
+  const insurerClaims = useMemo(() => ov?.insurer_claims ?? [], [ov])
   const urgentCallbacks = useMemo(() => (ov?.call_back ?? []).filter(c => c.priority === 'overdue' || c.priority === 'urgent' || c.priority === 'high'), [ov])
   const today = todayYmd()
   const grouped = contactGroups(cands)
   const visibleGroups = grouped.filter(g => g.some(c => [c.name,c.display_name,c.policy_no,c.product,c.mobile].join(' ').toLowerCase().includes(planSearch.toLowerCase())))
   const selectedGroups = grouped.filter(g => g.every(c => ticked.has(c.policy_no)))
-  const estSelectedCostInr = selectedGroups.length * 3.9
+  const typicalPerCallInr = ov?.cost_per_minute_inr ?? 0
+  const reservePerCallInr = ov?.reserve_per_call_inr ?? typicalPerCallInr
+  const estSelectedCostInr = selectedGroups.length * typicalPerCallInr
+  const estReservedSelectionInr = selectedGroups.length * reservePerCallInr
   const estRemainingBalanceInr = ov?.sarvam_balance_inr != null ? Math.max(0, ov.sarvam_balance_inr - estSelectedCostInr) : null
+  const budgetRemainingInr = ov ? Math.max(0, (ov.budget_inr ?? 0) - (ov.month_spend_inr ?? 0) - (ov.in_flight_spend_inr ?? 0)) : null
+  const dates = cands.map(c => c.portal_seen_at).filter(Boolean).sort()
+  const oldest = dates.length === cands.length ? dates[0] : null
+  const planRestrictions = [
+    offline && 'Offline — refresh before approving.',
+    !offline && !workerReady && 'Voice Worker update required.',
+    !oldest && 'Fresh portal scrape required.',
+    syncing && 'Syncing latest portal data.',
+    syncFailed && 'Last sync failed — refresh first.',
+    awaitingDadBatch && 'A batch is already awaiting Dad’s approval (Approve without Dad remains available).',
+    ov?.sarvam_exhausted_at && 'Sarvam credits exhausted (402).',
+    budgetRemainingInr != null && reservePerCallInr > 0 && estReservedSelectionInr > budgetRemainingInr && 'Selection reservation exceeds remaining monthly budget.',
+  ].filter(Boolean) as string[]
   const displayBatches = openBatches.length > 0 ? openBatches : batches.slice(0, 1)
   const groupedRetries = workerReady ? contactGroups(upcoming) : upcoming.map(p => [p])
   const historyBatches = useMemo(() => [...new Set((ov?.recent_calls ?? []).map(c => c.batch_id).filter((x): x is string => !!x))], [ov])
@@ -480,8 +530,6 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     )
   }
 
-  const dates = cands.map(c => c.portal_seen_at).filter(Boolean).sort()
-  const oldest = dates.length === cands.length ? dates[0] : null
   const timeOnly = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
   const sendingLink = requestingLink || (status?.running && status.phase === 'dadlink')
   const analytics = ov?.analytics
@@ -582,16 +630,32 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                         : p.portal_skipped ? <span className="badge badge-amber">Skipped: portal data old</span>
                         : p.dad_excluded !== null ? <span className="badge badge-grey">Dad: skip{p.dad_excluded ? ` (${p.dad_excluded})` : ''}</span>
                         : p.test_outcome ? <span className="badge badge-amber">Test call: {testOutcome(p.test_outcome)}</span>
+                        : p.payment_context === 'advisor_transfer_reported' ? <span className="badge badge-amber">Payment verification</span>
+                        : p.payment_context === 'payment_help_requested' ? <span className="badge badge-blue">Advisor follow-up</span>
+                        : p.greeting_disconnect ? <span className="badge badge-amber">Needs review · Greeting disconnect</span>
                         : outcome(p.last_outcome) || (p.batch_status === 'calling'
-                          ? <span className="badge badge-blue">Waiting for result</span>
-                          : p.next_try_at
-                            ? <span className="badge badge-amber">Retry scheduled</span>
-                            : p.cycle_attempts > 0
-                              ? <span className="desc">Waiting for result</span>
-                              : p.batch_status === 'done'
-                                ? <span className="badge badge-green">Completed</span>
-                                : <span className="desc">Queued</span>)}
-                        {!!p.needs_review && <div className="row-sub">Needs review</div>}
+                          ? (() => {
+                              const sec = p.call_elapsed_sec ?? (p.call_placed_at ? Math.max(0, Math.floor((Date.now() - Date.parse(p.call_placed_at)) / 1000)) : null)
+                              const delayed = p.result_delayed || (sec != null && sec >= (ov?.delayed_result_sec ?? 600))
+                              const label = delayed ? 'Result delayed' : (sec != null && sec < 60 ? 'Call submitted' : 'Awaiting result')
+                              return (
+                                <>
+                                  <span className={`badge ${delayed ? 'badge-amber' : 'badge-blue'}`}>{label}</span>
+                                  {sec != null && <div className="row-sub">{elapsedLabel(sec)}</div>}
+                                  {delayed && <div className="row-sub">Check Sarvam or press Refresh — do not redial blindly</div>}
+                                </>
+                              )
+                            })()
+                          : b.state === 'awaiting_dad'
+                            ? <span className="badge badge-amber">Awaiting approval</span>
+                            : p.next_try_at
+                              ? <span className="badge badge-amber">Retry scheduled</span>
+                              : p.cycle_attempts > 0
+                                ? <span className="badge badge-blue">Awaiting result</span>
+                                : p.batch_status === 'done'
+                                  ? <span className="badge badge-green">Completed</span>
+                                  : <span className="desc">Queued</span>)}
+                        {!!p.needs_review && !p.greeting_disconnect && <div className="row-sub">Needs review</div>}
                         {p.earliest_call_at && <div style={{ color: '#096a49', marginTop: 4, fontWeight: 600 }}>Earliest call · {when(p.earliest_call_at)}</div>}
                         {p.call_hold && <div className="desc">{p.call_hold}</div>}</td>
                       {OPEN_BATCH.includes(b.state) && (
@@ -610,7 +674,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     )
   }
 
-  const followUpCount = payments.length + (ov?.call_back.length ?? 0) + (ov?.todos.length ?? 0)
+  const followUpCount = payments.length + insurerClaims.length + (ov?.call_back.length ?? 0) + (ov?.todos.length ?? 0)
   const tabs: { id: CallsTab, label: string, count?: number }[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'plan', label: 'Plan calls', count: grouped.length },
@@ -847,6 +911,35 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
           sub={oldest ? `Everyone listed was seen unpaid on the portal on or after ${portalDay(oldest)} (IST). Untick anyone to leave out.`
             : 'Only policies seen unpaid today or yesterday in the latest check for their expiry date qualify.'}>
           {range && <p className="sub">WhatsApp reminder range: {day(range[0])} – {day(range[1])}</p>}
+          <div className="plan-sticky-toolbar" role="region" aria-label="Call batch selection and approval">
+            <div className="plan-sticky-row">
+              <div className="plan-sticky-stats">
+                <span><b>{selectedGroups.length}</b> contact{selectedGroups.length === 1 ? '' : 's'} · <b>{ticked.size}</b> polic{ticked.size === 1 ? 'y' : 'ies'}</span>
+                <span>Est. cost: <b>{typicalPerCallInr > 0 ? `~${rupeesExact(estSelectedCostInr)}` : '—'}</b></span>
+                {estRemainingBalanceInr != null && <span>Projected balance: <b>~{rupeesExact(estRemainingBalanceInr)}</b></span>}
+                <span className={`badge ${ov?.test_mode ? 'badge-amber' : 'badge-green'}`}>{ov?.test_mode ? 'Test mode' : 'Live customers'}</span>
+                <button type="button" className="link-btn" aria-expanded={planDetailsOpen} onClick={() => setPlanDetailsOpen(o => !o)}>
+                  {planDetailsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />} Details
+                </button>
+              </div>
+              <div className="plan-sticky-btns">
+                <button className="premium-btn btn-sm" disabled={actionsBlocked || !!awaitingDadBatch || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || !ticked.size} onClick={() => createBatch(false)}>
+                  <Send size={14} /> {status?.safe_test_mode ? 'Test approval link' : 'Send to Dad'} ({selectedGroups.length})
+                </button>
+                <button className="outline-btn btn-sm" disabled={actionsBlocked || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || !ticked.size} onClick={() => createBatch(true)}>
+                  Approve without Dad
+                </button>
+              </div>
+            </div>
+            {planDetailsOpen && (
+              <div className="plan-sticky-details">
+                <span>Current est. balance: <b>{ov?.sarvam_balance_inr != null ? `~${rupeesExact(ov.sarvam_balance_inr)}` : 'Not recorded'}</b></span>
+                <span>Conservative reserve/call: <b>{reservePerCallInr > 0 ? rupeesExact(reservePerCallInr) : '—'}</b>{selectedGroups.length > 0 && reservePerCallInr > 0 ? ` (${rupeesExact(estReservedSelectionInr)} for selection)` : ''}</span>
+                <span>Monthly budget remaining: <b>{budgetRemainingInr != null ? rupeesExact(budgetRemainingInr) : '—'}</b></span>
+                {planRestrictions.length > 0 && <span style={{ color: '#925006' }}>Note: {planRestrictions.join(' ')}</span>}
+              </div>
+            )}
+          </div>
           {cands.length > 0 && <div className="calls-plan-tools"><input className="input-field" placeholder="Search customer, plan or policy" aria-label="Search call contacts" value={planSearch} onChange={e => setPlanSearch(e.target.value)} /><span className="desc">One call per mobile · all eligible policies together</span></div>}
           {cands.length ? (
             <div className="call-table"><table>
@@ -947,46 +1040,34 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
             )
           })()}
 
-          {selectedGroups.length > 0 && (
-            <div className="pre-approval">
-              <span><b>{selectedGroups.length}</b> unique contact{selectedGroups.length === 1 ? '' : 's'} · <b>{ticked.size}</b> polic{ticked.size === 1 ? 'y' : 'ies'}</span>
-              <span>Est. 1-min cost: <b>~{rupeesExact(estSelectedCostInr)}</b></span>
-              {estRemainingBalanceInr != null && <span>Remaining est. balance: <b>~{rupeesExact(estRemainingBalanceInr)}</b></span>}
-              <span className={`badge ${ov?.test_mode ? 'badge-amber' : 'badge-green'}`}>{ov?.test_mode ? 'Test mode' : 'Live customers'}</span>
-            </div>
-          )}
-
-          {awaitingDadBatch && (
-            <p className="sub">A list is waiting for Dad’s approval. You can still use <b>Approve without Dad</b> to start another batch immediately.</p>
-          )}
-          <div className="actions">
-            <span className="desc">{selectedGroups.length} contacts selected · {ticked.size} policies</span>
-            <button className="premium-btn" disabled={actionsBlocked || !!awaitingDadBatch || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || !ticked.size} onClick={() => createBatch(false)}>
-              <Send size={16} /> {status?.safe_test_mode ? 'Test approval link' : 'Send to Dad'} ({selectedGroups.length})
-            </button>
-            <button className="outline-btn" disabled={actionsBlocked || !ov || !status || !oldest || syncing || busy || savingContact || syncFailed || !ticked.size} onClick={() => createBatch(true)}>
-              Approve without Dad
-            </button>
-          </div>
         </Section>
       )}
 
       {tab === 'followups' && (
         <div className="stack" style={{ gap: '1rem' }}>
-          <Section id="callback" icon={<PhoneIncoming size={18} color="#ad3340" />} title={`Advisor follow-ups — Call back (${ov?.call_back.length ?? 0})`}
-            sub={ov?.call_back.length ? 'Prioritized by renewal due date. Mark Done after resolving with the customer.' : undefined}>
+          <Section id="callback" icon={<PhoneIncoming size={18} color="#ad3340" />} title={`Advisor follow-ups (${ov?.call_back.length ?? 0})`}
+            sub={ov?.call_back.length ? 'Payment verifications, payment assistance, and advisor callbacks prioritized by due date. Mark Done after resolving.' : undefined}>
             {ov?.call_back.length ? (
               <div className="call-table"><table>
-                <thead><tr><th>Priority</th><th>Customer / policy</th><th>Due</th><th>Question & summary</th><th>Call time</th><th className="col-act" /></tr></thead>
+                <thead><tr><th>Type & priority</th><th>Customer / policy</th><th>Due</th><th>Reported action & summary</th><th>Call time</th><th className="col-act" /></tr></thead>
                 <tbody>
                   {ov.call_back.map(t => {
                     const pr = PRIORITY_BADGE[t.priority ?? 'normal'] ?? PRIORITY_BADGE.normal
+                    const cat = FOLLOWUP_BADGE[t.followup_category ?? 'advisor_callback'] ?? FOLLOWUP_BADGE.advisor_callback
                     return (
                       <tr key={t.id}>
-                        <td><span className={`badge ${pr[1]}`}>{pr[0]}</span></td>
+                        <td>
+                          <span className={`badge ${cat[1]}`}>{cat[0]}</span>
+                          <div style={{ marginTop: 4 }}><span className={`badge ${pr[1]}`}>{pr[0]}</span></div>
+                        </td>
                         <td><b>{t.name}</b>{t.product && <div className="row-sub">{t.product}{t.policy_no ? ` · ${t.policy_no}` : ''}</div>}</td>
                         <td className="nowrap">{t.to_date ? day(t.to_date) : '—'}{t.premium ? <div className="row-sub">{rupees(t.premium)}</div> : null}</td>
-                        <td><div>{t.detail}</div>{t.summary && <div className="row-sub">{t.summary}</div>}</td>
+                        <td>
+                          {t.reported_action && <div><b>{t.reported_action}</b></div>}
+                          <div>{t.detail}</div>
+                          {t.summary && t.summary !== t.detail && <div className="row-sub">{t.summary}</div>}
+                          {t.next_action && <div className="row-sub">Next: {t.next_action}</div>}
+                        </td>
                         <td className="col-time">{when(t.call_placed_at ?? t.created_at)}</td>
                         <td className="col-act"><button className="outline-btn btn-sm" disabled={actionsBlocked} onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
                       </tr>
@@ -997,22 +1078,26 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
             ) : <Empty text="Nobody is waiting for Dad." />}
           </Section>
 
-          <Section id="payments" icon={<Wallet size={18} color="#925006" />} title={`Payments due (${payments.length})`}
-            sub={payments.length ? 'Confirmed payment promises — overdue first.' : undefined}>
+          <Section id="payments" icon={<Wallet size={18} color="#925006" />} title={`Payment commitments (${payments.length})`}
+            sub={payments.length ? 'Future payment commitments — overdue first. Policies remain unrenewed until portal-confirmed.' : undefined}>
             {payments.length ? (
               <div className="call-table"><table>
-                <thead><tr><th>Customer</th><th>Premium</th><th>Will pay</th><th>Due date</th><th>From</th><th>What they said</th></tr></thead>
+                <thead><tr><th>Customer / policy</th><th>Premium</th><th>Promised date</th><th>Due date</th><th>Route</th><th>What they said</th></tr></thead>
                 <tbody>
                   {payments.map(p => (
                     <tr key={p.policy_no}>
-                      <td><b>{p.name}</b></td>
+                      <td><b>{p.name}</b>{p.product && <div className="row-sub">{p.product}</div>}</td>
                       <td>{rupees(p.premium)}</td>
                       <td className="nowrap" style={{ color: p.overdue ? '#ad3340' : p.promised_date === today ? '#925006' : undefined }}>
                         {p.promised_date ? day(p.promised_date) : 'No date'}{p.overdue && ' (overdue)'}
                         {p.after_expiry ? <span className="badge badge-red" style={{ marginLeft: 6 }}>after expiry</span> : null}
                       </td>
                       <td>{day(p.to_date)}</td>
-                      <td>{p.source === 'dad' ? 'Dad' : 'Call'}</td>
+                      <td>
+                        {p.payment_route === 'advisor_transfer_planned'
+                          ? <span className="badge badge-blue">Transfer planned</span>
+                          : <span className="badge badge-grey">{p.source === 'dad' ? 'Dad' : 'Payment commitment'}</span>}
+                      </td>
                       <td className="desc">{p.said}</td>
                     </tr>
                   ))}
@@ -1021,16 +1106,44 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
             ) : <Empty text="No open promises." />}
           </Section>
 
+          {insurerClaims.length > 0 && (
+            <Section id="insurer-claims" icon={<CheckCircle2 size={18} color="#925006" />} title={`Reported direct insurer payments — unverified (${insurerClaims.length})`}
+              sub="Customers reported paying Star Health directly. Not marked renewed until confirmed on the portal.">
+              <div className="call-table"><table>
+                <thead><tr><th>Customer / policy</th><th>Premium</th><th>Due date</th><th>Reported action</th><th>Call time</th></tr></thead>
+                <tbody>
+                  {insurerClaims.map(c => (
+                    <tr key={c.policy_no}>
+                      <td><b>{c.name}</b>{c.product && <div className="row-sub">{c.product} · {c.policy_no}</div>}</td>
+                      <td>{rupees(c.premium)}</td>
+                      <td>{day(c.to_date)}</td>
+                      <td><span className="badge badge-amber">Insurer claim (unverified)</span>{c.call_summary && <div className="row-sub">{c.call_summary}</div>}<div className="row-sub">Next: {c.next_action}</div></td>
+                      <td className="col-time">{when(c.call_placed_at ?? null)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            </Section>
+          )}
+
           <Section id="todos" icon={<ListChecks size={18} color="#096a49" />} title={`Review & notice tasks (${ov?.todos.length ?? 0})`}>
             {ov?.todos.length ? (
               <div className="call-table"><table><tbody>
-                {ov.todos.map(t => (
-                  <tr key={t.id}>
-                    <td><div className="task-label"><span className="badge badge-grey">{TODO_KIND[t.kind] ?? t.kind}</span></div>{t.detail || 'Review call transcript'}</td>
-                    <td className="col-time">{when(t.created_at)}</td>
-                    <td className="col-act"><button className="outline-btn btn-sm" disabled={actionsBlocked} onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
-                  </tr>
-                ))}
+                {ov.todos.map(t => {
+                  const cat = FOLLOWUP_BADGE[t.followup_category ?? t.kind] ?? [TODO_KIND[t.kind] ?? t.kind, 'badge-grey']
+                  return (
+                    <tr key={t.id}>
+                      <td>
+                        <div className="task-label"><span className={`badge ${cat[1]}`}>{cat[0]}</span></div>
+                        {t.name && <b>{t.name} </b>}{t.product && <span className="desc">({t.product}) </span>}
+                        <div>{t.detail || 'Review call transcript'}</div>
+                        {t.next_action && <div className="row-sub">Next: {t.next_action}</div>}
+                      </td>
+                      <td className="col-time">{when(t.created_at)}</td>
+                      <td className="col-act"><button className="outline-btn btn-sm" disabled={actionsBlocked} onClick={() => act(`/todos/${encodeURIComponent(t.id)}/done`)}>Done</button></td>
+                    </tr>
+                  )
+                })}
               </tbody></table></div>
             ) : <Empty text="Nothing to do." />}
           </Section>
@@ -1082,7 +1195,16 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                           : c.try_no && c.kind === 'customer' ? <span className="desc"> · try {c.try_no}</span> : null}</td>
                       <td className="nowrap">{when(c.placed_at)}{c.duration_sec != null && <div className="row-sub">{c.duration_sec}s</div>}</td>
                       <td>{c.language ? LANGS[c.language] ?? c.language : ''}</td>
-                      <td>{c.disposition ? OUTCOME[c.disposition] ?? c.disposition : c.connected === null ? <span className="desc">Waiting for result</span> : c.connected ? 'Answered' : 'No answer'}
+                      <td>{c.disposition ? OUTCOME[c.disposition] ?? c.disposition : c.connected === null
+                        ? (() => {
+                            const sec = c.elapsed_sec ?? Math.max(0, Math.floor((Date.now() - Date.parse(c.placed_at)) / 1000))
+                            const delayed = c.result_delayed || sec >= (ov?.delayed_result_sec ?? 600)
+                            return <span className={`badge ${delayed ? 'badge-amber' : 'badge-blue'}`}>{delayed ? 'Result delayed' : (sec < 60 ? 'Call submitted' : 'Awaiting result')}</span>
+                          })()
+                        : c.connected ? 'Answered' : 'No answer'}
+                        {c.payment_context === 'advisor_transfer_reported' && <span className="badge badge-amber" style={{ marginLeft: 6 }}>Payment verification</span>}
+                        {c.payment_context === 'payment_help_requested' && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Payment assistance</span>}
+                        {c.greeting_disconnect && <span className="badge badge-amber" style={{ marginLeft: 6 }}>Greeting disconnect</span>}
                         {c.needs_review ? <span className="badge badge-amber" style={{ marginLeft: 6 }}>needs review</span> : null}</td>
                       <td className="nowrap">
                         {c.cost_status === 'unknown_duration'

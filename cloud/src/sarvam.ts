@@ -3,7 +3,7 @@
  * webhook payload (attempt_id, status, final_agent_variables, interaction_transcript, failure_reason).
  * Confirm against a real call log — see docs/superpowers/notes/sarvam-poc.md.
  */
-import { DISPOSITIONS, LANGS, type CallResult, type Disposition, type Env, type Lang, type Settings } from './types';
+import { DISPOSITIONS, LANGS, PAYMENT_CONTEXTS, type CallResult, type Disposition, type Env, type Lang, type PaymentContext, type Settings } from './types';
 
 export interface PlaceCall {
   to: string;
@@ -148,15 +148,21 @@ function dateMap(v: unknown): Record<string, string> {
 
 const policyKey = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\s+/g, '') : '');
 
+function parsePaymentContext(v: unknown): PaymentContext {
+  const s = text(v)?.toLowerCase();
+  return s && (PAYMENT_CONTEXTS as readonly string[]).includes(s) ? (s as PaymentContext) : 'unspecified';
+}
+
 /** A populated list is authoritative. Never spread an unknown result to other policies. */
 function outcomes(value: unknown) {
   const dates: Record<string, string> = Object.create(null);
   const dispositions: Record<string, Disposition> = Object.create(null);
+  const paymentContexts: Record<string, PaymentContext> = Object.create(null);
   if (typeof value === 'string' && value.trim()) {
-    try { value = JSON.parse(value); } catch { return { dates, dispositions }; }
+    try { value = JSON.parse(value); } catch { return { dates, dispositions, paymentContexts }; }
   }
-  if (!value || (Array.isArray(value) && !value.length)) return { dates, dispositions: undefined };
-  if (!Array.isArray(value)) return { dates, dispositions };
+  if (!value || (Array.isArray(value) && !value.length)) return { dates, dispositions: undefined, paymentContexts: undefined };
+  if (!Array.isArray(value)) return { dates, dispositions, paymentContexts };
   for (const entry of value) {
     if (!entry || typeof entry !== 'object') continue;
     const key = policyKey(entry.policy_number ?? entry.policy_no);
@@ -164,15 +170,22 @@ function outcomes(value: unknown) {
     if (key in dispositions) {
       dispositions[key] = 'needs_human';
       delete dates[key];
+      delete paymentContexts[key];
       continue;
     }
     const d = text(entry.disposition);
     const date = text(entry.promised_date) ?? text(entry.promised_date_text);
+    const pc = parsePaymentContext(entry.payment_context);
     dispositions[key] = d && (DISPOSITIONS as readonly string[]).includes(d)
       ? d as Disposition : !d && date ? 'will_pay' : 'needs_human';
+    if (pc !== 'unspecified') paymentContexts[key] = pc;
     if (date && dispositions[key] === 'will_pay') dates[key] = date;
   }
-  return { dates, dispositions };
+  return {
+    dates,
+    dispositions,
+    paymentContexts: Object.keys(paymentContexts).length ? paymentContexts : undefined,
+  };
 }
 
 function transcriptText(v: unknown): string {
@@ -220,6 +233,8 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
     promisedDateText: text(vars.promised_date_text),
     promisedDates: { ...dateMap(vars.promised_dates), ...perPolicy.dates },
     policyDispositions: perPolicy.dispositions,
+    paymentContext: parsePaymentContext(vars.payment_context),
+    policyPaymentContexts: perPolicy.paymentContexts,
     promisedDate: null,
     callbackAt: text(vars.callback_at),
     whatsappRequested: truthy(vars.whatsapp_requested),
@@ -260,6 +275,21 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
   } else {
     r.disposition = 'needs_human';
     r.confident = false;
+  }
+  const hasCustomerTurn = Array.isArray(p.interaction_transcript)
+    ? p.interaction_transcript.some((t) => {
+        if (!t || typeof t !== 'object') return false;
+        const o = t as Record<string, unknown>;
+        const role = String(o.role ?? o.speaker ?? '').toLowerCase();
+        const content = String(o.en_text ?? o.text ?? o.content ?? o.message ?? '').trim();
+        return (role === 'user' || role === 'customer' || role === 'human') && content.length > 0;
+      })
+    : undefined;
+  const incompleteOutcome = ['dropped', 'result_unknown', 'needs_human'].includes(r.disposition) && !r.confident;
+  const greetingWindow = r.durationSec !== null && r.durationSec > 0 && r.durationSec <= 15;
+  if (greetingWindow && (incompleteOutcome || r.disposition === 'dropped' || hasCustomerTurn === false)) {
+    r.greetingDisconnect = true;
+    if (r.disposition === 'dropped' || !d) r.confident = false;
   }
   return r;
 }

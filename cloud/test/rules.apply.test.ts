@@ -282,3 +282,92 @@ describe('policy outcome mapping & mixed commitments', () => {
     expect(e.todos[0].detail).toContain('tentative date: 2026-12-25');
   });
 });
+
+describe('payment_context and real-world 25 Dec 2026 scenarios', () => {
+  it('1. advisor_transfer_reported creates payment verification follow-up and pauses retries without promise', () => {
+    const e = apply({
+      disposition: 'already_paid',
+      paymentContext: 'advisor_transfer_reported',
+      summary: 'Customer transferred premium to Shiva via PhonePe',
+    });
+    expect(e.promises).toHaveLength(0);
+    expect(e.nextTry).toBeNull();
+    expect(kinds(e)).toEqual(['call_back_dad']);
+    expect(e.todos[0].detail).toContain('Payment verification');
+  });
+
+  it('2. advisor_transfer_planned records future commitment when unambiguous date is supplied', () => {
+    const e = apply({
+      disposition: 'will_pay',
+      paymentContext: 'advisor_transfer_planned',
+      promisedDateText: 'tomorrow',
+      summary: 'Will transfer to Shiva tomorrow via GPay',
+    });
+    expect(e.promises).toHaveLength(1);
+    expect(e.promises[0].promised_date).toBe('2026-12-20');
+    expect(e.todos).toHaveLength(0);
+  });
+
+  it('3. payment_help_requested creates actionable payment assistance follow-up and stops bot retries', () => {
+    const e = apply({
+      disposition: 'question_for_advisor',
+      paymentContext: 'payment_help_requested',
+      questions: ['How do I pay?'],
+      summary: 'Asked for payment guidance',
+    });
+    expect(e.promises).toHaveLength(0);
+    expect(e.nextTry).toBeNull();
+    expect(kinds(e)).toEqual(['call_back_dad']);
+    expect(e.todos[0].detail).toContain('Payment assistance');
+  });
+
+  it('4. "will speak with Shiva sir" misclassified as not_policyholder becomes advisor follow-up, not retry', () => {
+    const e = apply({
+      disposition: 'not_policyholder',
+      summary: 'Customer said I will speak with Shiva sir directly',
+    });
+    expect(e.nextTry).toBeNull();
+    expect(kinds(e)).toEqual(['call_back_dad']);
+    expect(e.todos[0].detail).toContain('speak with advisor Shiva');
+  });
+
+  it('6. invalid extracted policy labels ("Ram Krishna policy", "other policy") never transfer commitments', () => {
+    const e = applyResult(
+      result({
+        disposition: 'will_pay',
+        policyDispositions: { 'RamKrishnapolicy': 'will_pay', 'otherpolicy': 'will_pay' },
+      }),
+      contact,
+      [pol, policyRow({ policy_no: 'P/2', product: 'Super Surplus' })],
+      at(),
+    );
+    expect(e.promises).toHaveLength(0);
+    expect(e.needsReview).toBe(true);
+    expect(e.todos.every((t) => t.kind === 'review_result')).toBe(true);
+  });
+
+  it('7. greeting-only disconnect flags incomplete conversation for review without blind redial', () => {
+    const e = apply({
+      disposition: 'dropped',
+      confident: false,
+      greetingDisconnect: true,
+      summary: 'Disconnected during greeting',
+    });
+    expect(e.needsReview).toBe(true);
+    expect(e.nextTry).toBeNull();
+    expect(e.promises).toHaveLength(0);
+    expect(e.todos[0].detail).toContain('Incomplete greeting-only disconnect');
+  });
+
+  it('8. customer interruption / ambiguous response goes to manual review without false promise or retry', () => {
+    const e = apply({
+      disposition: 'result_unknown',
+      confident: false,
+      summary: 'Customer interrupted and gave an unclear response',
+    });
+    expect(e.needsReview).toBe(true);
+    expect(e.nextTry).toBeNull();
+    expect(e.promises).toHaveLength(0);
+    expect(kinds(e)).toEqual(['review_result']);
+  });
+});
