@@ -1,0 +1,289 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { dispatchTick, markUnknown, purgeOldTranscripts } from '../src/dispatch';
+import { policyFacts } from '../src/rules';
+import type { PlaceCall } from '../src/sarvam';
+import { fakeMobile, policyRow, reset, testEnv } from './helpers';
+
+const DB = () => testEnv.DB;
+const MON_1030 = new Date('2026-12-21T05:00:00.000Z'); // Monday 10:30 IST, morning slot
+const hoursBefore = (d: Date, h: number) => new Date(d.getTime() - h * 3600e3).toISOString();
+
+let placed: PlaceCall[] = [];
+const fakePlace = async (_env: unknown, _s: unknown, req: PlaceCall) => {
+  placed.push(req);
+  return { attemptId: `att${placed.length}` };
+};
+const tick = (now = MON_1030) => dispatchTick(testEnv, now, fakePlace);
+
+async function contact(n: number, o: Record<string, unknown> = {}) {
+  const row = { mobile: fakeMobile(n), display_name: `Customer ${n}`, call_consent: 'yes', updated_at: 'x', ...o };
+  const keys = Object.keys(row);
+  await DB().prepare(`INSERT OR REPLACE INTO contacts (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`)
+    .bind(...Object.values(row)).run();
+}
+async function policy(no: string, n: number, o: Record<string, unknown> = {}, now = MON_1030) {
+  const row = { policy_no: no, mobile: fakeMobile(n), name: `CUSTOMER ${n}`, product: 'FAMILY HEALTH OPTIMA',
+    premium: '12500', sum_insured: '500000', to_date: '2026-12-28', synced_at: hoursBefore(now, 1), batch_id: 'b1', ...o };
+  const keys = Object.keys(row);
+  await DB().prepare(`INSERT INTO policies (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`)
+    .bind(...Object.values(row)).run();
+}
+async function batch(nos: string[], o: Record<string, unknown> = {}, id = 'b1') {
+  const row = { id, created_at: hoursBefore(MON_1030, 2), state: 'approved', dad_approval: 'approved',
+    policy_nos: JSON.stringify(nos), dad_excluded: '{}', data_synced_at: hoursBefore(MON_1030, 1), ...o };
+  const keys = Object.keys(row);
+  await DB().prepare(`INSERT INTO batches (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`)
+    .bind(...Object.values(row)).run();
+}
+const pol = (no: string) => DB().prepare('SELECT * FROM policies WHERE policy_no = ?').bind(no).first<Record<string, unknown>>();
+const calls = () => DB().prepare('SELECT * FROM calls ORDER BY placed_at, id').all<Record<string, unknown>>().then((r) => r.results);
+const batchState = (id = 'b1') => DB().prepare('SELECT state FROM batches WHERE id = ?').bind(id).first('state');
+const setting = (k: string, v: unknown) => DB().prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').bind(k, JSON.stringify(v)).run();
+
+beforeEach(async () => { await reset(); placed = []; });
+
+describe('dispatchTick — what is called', () => {
+  it('places nothing outside the calling window', async () => {
+    await contact(1); await policy('A', 1); await batch(['A']);
+    expect((await tick(new Date('2026-12-21T03:00:00.000Z'))).placed).toBe(0);
+    expect(placed).toEqual([]);
+  });
+
+  it('one call per phone, all its policies in the variables, attempts on every policy', async () => {
+    await contact(1); await contact(2);
+    await policy('A', 1); await policy('B', 1, { to_date: '2026-12-29' }); await policy('C', 2);
+    await batch(['A', 'B', 'C']);
+    expect((await tick()).placed).toBe(2);
+    const ab = placed.find((p) => p.to === fakeMobile(1));
+    expect(ab?.variables.policies.split('\n')).toHaveLength(2);
+    for (const no of ['A', 'B', 'C']) expect((await pol(no))?.cycle_attempts).toBe(1);
+    const rows = await calls();
+    expect(rows.map((c) => JSON.parse(c.policy_nos as string)).sort()).toEqual([['A', 'B'], ['C']]);
+    expect(rows[0]).toMatchObject({ kind: 'customer', batch_id: 'b1', try_no: 1, slot: 'morning' });
+    expect(await batchState()).toBe('calling');
+  });
+
+  it('re-checks at dispatch: renewed or do-not-call after approval are skipped', async () => {
+    await contact(1); await contact(2, { do_not_call: 1 }); await contact(3);
+    await policy('A', 1, { renewed: 1 }); await policy('B', 2); await policy('C', 3);
+    await batch(['A', 'B', 'C']);
+    const r = await tick();
+    expect(r.placed).toBe(1);
+    expect(r.skipped).toMatchObject({ renewed: 1, do_not_call: 1 });
+    expect(placed.map((p) => p.to)).toEqual([fakeMobile(3)]);
+  });
+
+  it('Dad-excluded policies are never called', async () => {
+    await contact(1); await contact(2); await policy('A', 1); await policy('B', 2);
+    await batch(['A', 'B'], { dad_excluded: JSON.stringify({ A: 'paid' }) });
+    await tick();
+    expect(placed.map((p) => p.to)).toEqual([fakeMobile(2)]);
+  });
+
+  it('a policy already called is not called again on the next tick', async () => {
+    await contact(1); await policy('A', 1); await batch(['A']);
+    await tick();
+    await tick(new Date(MON_1030.getTime() + 5 * 60e3));
+    expect(placed).toHaveLength(1);
+  });
+
+  it('paces at 5 calls a tick, closest due date first', async () => {
+    for (let i = 1; i <= 7; i++) { await contact(i); await policy(`P${i}`, i, { to_date: `2026-12-${20 + 8 - i}` }); }
+    await batch(['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7']);
+    expect((await tick()).placed).toBe(5);
+    expect(placed.map((p) => p.to)).toEqual([7, 6, 5, 4, 3].map(fakeMobile));
+  });
+
+  it("first try waits for the contact's best slot", async () => {
+    await contact(1, { answered_evening: 2 }); await policy('A', 1); await batch(['A']);
+    expect((await tick()).placed).toBe(0);
+    expect((await tick(new Date('2026-12-21T11:00:00.000Z'))).placed).toBe(1);
+  });
+
+  it('a first try whose best slot has passed today goes now', async () => {
+    await contact(1); await policy('A', 1); await batch(['A']);
+    expect((await tick(new Date('2026-12-21T09:00:00.000Z'))).placed).toBe(1); // 14:30 IST, best = morning
+  });
+});
+
+describe('dispatchTick — retries', () => {
+  it('a due retry is placed with the next try number and clears next_try_at', async () => {
+    await contact(1);
+    await policy('A', 1, { cycle_attempts: 1, next_try_at: hoursBefore(MON_1030, 0.1), last_slot: 'evening' });
+    await batch(['A'], { state: 'calling' });
+    expect((await tick()).placed).toBe(1);
+    expect((await calls())[0]).toMatchObject({ try_no: 2, slot: 'morning' });
+    expect(await pol('A')).toMatchObject({ cycle_attempts: 2, next_try_at: null, last_slot: 'morning' });
+  });
+
+  it('a retry in the future waits', async () => {
+    await contact(1);
+    await policy('A', 1, { cycle_attempts: 1, next_try_at: new Date(MON_1030.getTime() + 3600e3).toISOString() });
+    await batch(['A'], { state: 'calling' });
+    expect((await tick()).placed).toBe(0);
+  });
+
+  it('Sundays are calling days unless noSundayCalls', async () => {
+    const SUN = new Date('2026-12-20T05:00:00.000Z');
+    await contact(1);
+    await policy('A', 1, { cycle_attempts: 1, next_try_at: hoursBefore(SUN, 1) }, SUN);
+    await batch(['A'], { state: 'calling' });
+    await setting('noSundayCalls', true);
+    expect((await tick(SUN)).placed).toBe(0);
+    await setting('noSundayCalls', false);
+    expect((await tick(SUN)).placed).toBe(1);
+  });
+
+  it('no retries when the portal was last checked more than 7 days ago', async () => {
+    await contact(1);
+    await policy('A', 1, { cycle_attempts: 1, next_try_at: hoursBefore(MON_1030, 1), synced_at: hoursBefore(MON_1030, 8 * 24) });
+    await batch(['A'], { state: 'calling' });
+    const r = await tick();
+    expect(r.placed).toBe(0);
+    expect(r.skipped.stale_sync).toBe(1);
+  });
+
+  it('never retries after the due date', async () => {
+    await contact(1);
+    await policy('A', 1, { to_date: '2026-12-20', cycle_attempts: 1, next_try_at: hoursBefore(MON_1030, 1) });
+    await batch(['A'], { state: 'calling' });
+    expect((await tick()).skipped.past_due).toBe(1);
+  });
+});
+
+describe('dispatchTick — guards and batch state', () => {
+  it('stops at the monthly budget and tells the operator once', async () => {
+    await contact(1); await policy('A', 1); await batch(['A']);
+    await DB().prepare(`INSERT INTO calls (id, kind, mobile, dialled_number, placed_at, duration_sec)
+      VALUES ('old', 'customer', 'x', 'x', '2026-12-02T05:00:00.000Z', ?)`).bind(750 * 60).run();
+    expect((await tick()).placed).toBe(0);
+    await tick(new Date(MON_1030.getTime() + 5 * 60e3));
+    const todos = await DB().prepare("SELECT detail FROM todos WHERE kind = 'review_result'").all<{ detail: string }>();
+    expect(todos.results).toHaveLength(1);
+    expect(todos.results[0].detail).toContain('budget reached');
+  });
+
+  it('last month spend does not count', async () => {
+    await contact(1); await policy('A', 1); await batch(['A']);
+    await DB().prepare(`INSERT INTO calls (id, kind, mobile, dialled_number, placed_at, duration_sec)
+      VALUES ('old', 'customer', 'x', 'x', '2026-11-30T05:00:00.000Z', ?)`).bind(750 * 60).run();
+    expect((await tick()).placed).toBe(1);
+  });
+
+  it('a batch whose data is more than 3 days old goes stale', async () => {
+    await contact(1);
+    await policy('A', 1, { synced_at: hoursBefore(MON_1030, 4 * 24) });
+    await batch(['A'], { data_synced_at: hoursBefore(MON_1030, 4 * 24) });
+    expect((await tick()).placed).toBe(0);
+    expect(await batchState()).toBe('stale');
+  });
+
+  it('a batch with nothing left to do is done', async () => {
+    await contact(1); await contact(2); await policy('A', 1); await policy('B', 2, { renewed: 1 });
+    await batch(['A', 'B']);
+    await tick();
+    expect(await batchState()).toBe('calling'); // A's result not in yet
+    await DB().prepare("UPDATE calls SET result_at = ?, disposition = 'will_pay'").bind(MON_1030.toISOString()).run();
+    await tick(new Date(MON_1030.getTime() + 5 * 60e3));
+    expect(await batchState()).toBe('done');
+  });
+
+  it('a batch never approved is never dialled', async () => {
+    await contact(1); await policy('A', 1); await batch(['A'], { state: 'awaiting_dad', dad_approval: 'pending' });
+    expect((await tick()).placed).toBe(0);
+  });
+
+  it('own numbers are never dialled', async () => {
+    await contact(1); await policy('A', 1); await batch(['A']);
+    await setting('ownNumbers', [fakeMobile(1)]);
+    expect((await tick()).skipped.own_number).toBe(1);
+  });
+});
+
+describe('call variables', () => {
+  it('name, language, advisor, benefit lines and policy facts', async () => {
+    await contact(1, { display_name: 'Ramesh K', preferred_language: 'te' }); await contact(2, { display_name: 'Anu' });
+    await policy('A', 1, { name: 'RAMESH K', members: '["SELF","SPOUSE"]' }); await policy('B', 2, { name: 'ANU' });
+    await batch(['A', 'B']);
+    await setting('benefitLines', ['Cashless at 14,000+ hospitals', 'Tax benefit under 80D']);
+    await tick();
+    const v = placed.find((p) => p.to === fakeMobile(1))?.variables;
+    expect(v).toMatchObject({ name: 'Ramesh K', language: 'te', advisor_name: 'Shiva',
+      benefit_lines: 'Cashless at 14,000+ hospitals\nTax benefit under 80D' });
+    expect(v?.policy_facts).toContain('Covers you and your spouse');
+    expect(v?.policies).toContain('renewal date Mon, 28 Dec 2026');
+    expect(placed.find((p) => p.to === fakeMobile(2))?.variables.language).toBe('kn');
+  });
+
+  it('matches the agent prompt: policies with holder and number, facts with date and premium, total, today', async () => {
+    // Monday 21 Dec 2026, 10:30 IST. Two policyholders of one family on one number.
+    await contact(1, { display_name: 'Ramesh K', family_ok: 1 });
+    await policy('1111000000000001', 1, { name: 'RAMESH K', premium: '12500', to_date: '2026-12-28', members: '["SELF","SPOUSE"]' });
+    await policy('1111000000000002', 1, { name: 'LAKSHMI R', premium: '8000', to_date: '2026-12-21', members: '["SELF"]' });
+    await batch(['1111000000000001', '1111000000000002']);
+    await tick();
+    expect(placed).toHaveLength(1);
+    const v = placed[0].variables;
+    expect(v.today).toBe('Mon, 21 Dec 2026');
+    expect(v.total_premium).toBe('₹20,500');
+    expect(v.policies.split('\n')).toEqual([
+      'Lakshmi R — Family Health Optima, policy no. 1111000000000002, renewal date Mon, 21 Dec 2026, premium ₹8,000',
+      'Ramesh K — Family Health Optima, policy no. 1111000000000001, renewal date Mon, 28 Dec 2026, premium ₹12,500',
+    ]);
+    const facts = v.policy_facts.split('\n');
+    expect(facts[0]).toBe('Lakshmi R — Family Health Optima: renewal date Mon, 21 Dec 2026 (today), premium ₹8,000. '
+      + 'Covers the policyholder; sum insured ₹5,00,000.');
+    expect(facts[1]).toBe('Ramesh K — Family Health Optima: renewal date Mon, 28 Dec 2026 (in 7 days), premium ₹12,500. '
+      + 'Covers you and your spouse; sum insured ₹5,00,000.');
+  });
+
+  it('a number shared by different names is called only once marked "same family"', async () => {
+    await contact(1, { display_name: 'Ramesh K' });
+    await policy('A', 1, { name: 'RAMESH K' }); await policy('B', 1, { name: 'LAKSHMI R' });
+    await batch(['A', 'B']);
+    await tick();
+    expect(placed).toHaveLength(0);
+    // The operator ticks "Same family" in Left out and plans the calls again.
+    await DB().batch([DB().prepare('UPDATE contacts SET family_ok = 1'), DB().prepare("UPDATE batches SET state = 'approved'")]);
+    await tick();
+    expect(placed).toHaveLength(1);
+  });
+
+  it('policyFacts', () => {
+    const p = policyRow({ product: 'FAMILY HEALTH OPTIMA', members: '["SELF","SPOUSE","SON","DAUGHTER"]',
+      sum_insured: '500000', cumulative_bonus: '100000', addon_premium: '' });
+    expect(policyFacts(p)).toBe('Family Health Optima: covers you, your spouse, son and daughter; sum insured ₹5,00,000 + no-claim bonus ₹1,00,000 = total cover ₹6,00,000.');
+    expect(policyFacts({ ...p, cumulative_bonus: '' }))
+      .toBe('Family Health Optima: covers you, your spouse, son and daughter; sum insured ₹5,00,000.');
+    expect(policyFacts({ ...p, addon_premium: '1200' })).toMatch(/₹6,00,000\. Includes add-on cover\.$/);
+    expect(policyFacts({ ...p, members: '["SON","SON"]', cumulative_bonus: '' }))
+      .toBe('Family Health Optima: covers your 2 sons; sum insured ₹5,00,000.');
+  });
+});
+
+describe('housekeeping', () => {
+  it('markUnknown: no result after 2 h → result_unknown, review todo, no re-call', async () => {
+    await DB().prepare(`INSERT INTO calls (id, kind, mobile, policy_nos, dialled_number, placed_at) VALUES
+      ('c1', 'customer', ?, '["A"]', 'x', ?), ('c2', 'customer', ?, '["B"]', 'x', ?)`)
+      .bind(fakeMobile(1), hoursBefore(MON_1030, 3), fakeMobile(2), hoursBefore(MON_1030, 1)).run();
+    await markUnknown(testEnv, MON_1030);
+    await markUnknown(testEnv, MON_1030);
+    const rows = await calls();
+    expect(rows.find((c) => c.id === 'c1')).toMatchObject({ disposition: 'result_unknown', needs_review: 1 });
+    expect(rows.find((c) => c.id === 'c2')).toMatchObject({ disposition: null, needs_review: 0 });
+    const todos = await DB().prepare('SELECT kind, call_id FROM todos').all();
+    expect(todos.results).toEqual([{ kind: 'review_result', call_id: 'c1' }]);
+  });
+
+  it('purgeOldTranscripts: 90 days after the due date', async () => {
+    await policy('OLD', 1, { to_date: '2026-09-01' }); await policy('NEW', 2, { to_date: '2026-12-01' });
+    await DB().prepare(`INSERT INTO calls (id, kind, mobile, policy_nos, dialled_number, placed_at, transcript) VALUES
+      ('c1', 'customer', 'x', '["OLD"]', 'x', '2026-08-25T05:00:00Z', 'hello'),
+      ('c2', 'customer', 'x', '["NEW"]', 'x', '2026-11-25T05:00:00Z', 'hello'),
+      ('d1', 'dad_evening', 'x', '[]', 'x', '2026-08-25T13:00:00Z', 'hi dad'),
+      ('d2', 'dad_evening', 'x', '[]', 'x', '2026-12-20T13:00:00Z', 'hi dad')`).run();
+    await purgeOldTranscripts(testEnv, MON_1030);
+    const t = Object.fromEntries((await calls()).map((c) => [c.id, c.transcript]));
+    expect(t).toEqual({ c1: '', c2: 'hello', d1: '', d2: 'hi dad' });
+  });
+});

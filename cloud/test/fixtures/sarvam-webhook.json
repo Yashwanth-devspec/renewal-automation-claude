@@ -1,0 +1,28 @@
+{
+  "_note": "PROVISIONAL: shaped from Sarvam's published webhook fields (attempt_id, final_agent_variables, interaction_transcript). Replace with a real, anonymised payload from the Phase 2 test calls.",
+  "attempt_id": "att_test_0001",
+  "call_status": "completed",
+  "connected": true,
+  "start_time": "2026-12-19T05:01:00Z",
+  "end_time": "2026-12-19T05:02:05Z",
+  "duration_seconds": 65,
+  "final_agent_variables": {
+    "customer_name": "Ramesh K",
+    "disposition": "will_pay",
+    "promised_date_text": "Monday",
+    "callback_at": "",
+    "whatsapp_requested": "true",
+    "questions": "[\"Does it cover my wife?\"]",
+    "summary": "Will pay on Monday; asked whether his wife is covered.",
+    "dnc_requested": "false",
+    "name_confirmed": "true",
+    "language": "kn",
+    "explicit_language_request": "false",
+    "confident": "true"
+  },
+  "interaction_transcript": [
+    { "role": "agent", "text": "Namaskara, I'm the assistant of Shiva sir, your insurance advisor." },
+    { "role": "user", "text": "Haudu, heli." },
+    { "role": "user", "text": "I will pay on Monday." }
+  ]
+}

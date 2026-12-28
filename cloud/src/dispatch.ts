@@ -1,0 +1,214 @@
+import { getSettings, loadPolicyFacts, type PolicyFacts, titleCase, uid } from './db';
+import { webhookUrl } from './http';
+import { bestSlot, callable, differentPeople, factLine, inr, MAX_TRIES, policyLine, totalPremium } from './rules';
+import { type PlaceCall, placeCall } from './sarvam';
+import { addDays, dayLabel, inCallingWindow, istDate, istMonth, slotOf, weekdayLabel } from './time';
+import type { BatchRow, Env, PolicyRow, Settings, Slot } from './types';
+
+export type Placer = (env: Env, s: Settings, req: PlaceCall) => Promise<{ attemptId: string }>;
+
+export const ADVISOR_NAME = 'Shiva';
+const MAX_PER_TICK = 5;
+const DAY_MS = 86_400_000;
+const STALE_BATCH_MS = 3 * DAY_MS;
+const RETRY_SYNC_MS = 7 * DAY_MS;
+const UNKNOWN_AFTER_MS = 2 * 3600_000;
+const SLOT_ORDER: Record<Slot, number> = { morning: 0, lunch: 1, evening: 2 };
+
+/** IST month boundaries as UTC ISO strings. */
+function monthRange(now: Date): [string, string] {
+  const m = istMonth(now);
+  const start = new Date(Date.parse(`${m}-01T00:00:00.000+05:30`));
+  const [y, mo] = m.split('-').map(Number);
+  const next = `${mo === 12 ? y + 1 : y}-${String(mo === 12 ? 1 : mo + 1).padStart(2, '0')}`;
+  return [start.toISOString(), new Date(Date.parse(`${next}-01T00:00:00.000+05:30`)).toISOString()];
+}
+
+/** Estimated spend this IST month: every call's minutes rounded up × cost per minute. */
+export async function monthSpendInr(db: D1Database, now: Date, s: Settings): Promise<number> {
+  const [from, to] = monthRange(now);
+  const mins = await db.prepare(`SELECT COALESCE(SUM((COALESCE(duration_sec, 0) + 59) / 60), 0) AS m FROM calls
+      WHERE placed_at >= ? AND placed_at < ?`).bind(from, to).first<number>('m');
+  return (mins ?? 0) * s.costPerMinuteInr;
+}
+
+async function budgetTodo(db: D1Database, now: Date, s: Settings): Promise<void> {
+  const month = istMonth(now);
+  const detail = `Calling paused: budget reached for ${month} (${inr(s.budgetInr)}). Raise the budget in Settings to continue.`;
+  await db.prepare(`INSERT INTO todos (id, kind, detail, created_at) SELECT ?, 'review_result', ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM todos WHERE kind = 'review_result' AND detail LIKE ?)`)
+    .bind(uid(), detail, now.toISOString(), `%budget reached for ${month}%`).run();
+}
+
+interface Due { f: PolicyFacts; batch: BatchRow; tryNo: number }
+
+function variables(group: Due[], s: Settings, now: Date): Record<string, string> {
+  const c = group[0].f.contact;
+  const ps = group.map((d) => d.f.policy).sort((a, b) => a.to_date.localeCompare(b.to_date) || a.name.localeCompare(b.name));
+  const last = group.map((d) => d.f.last).filter((l) => l).sort((a, b) => (a!.at < b!.at ? 1 : -1))[0];
+  const name = c.display_name || titleCase(ps[0].name);
+  const today = istDate(now);
+  return {
+    name,
+    language: c.preferred_language ?? 'kn',
+    advisor_name: ADVISOR_NAME,
+    today: weekdayLabel(today),
+    policies: ps.map(policyLine).join('\n'),
+    policy_facts: ps.map((p) => factLine(p, !differentPeople([name, p.name]), today)).join('\n'),
+    total_premium: totalPremium(ps),
+    due_date: dayLabel(ps[0].to_date, true),
+    last_outcome: last?.disposition ?? '',
+    benefit_lines: s.benefitLines.join('\n'),
+    family_ok: c.family_ok ? 'yes' : 'no',
+    try_no: String(Math.max(...group.map((d) => d.tryNo))),
+  };
+}
+
+/** One dispatcher pass: place the calls that are due now, at most MAX_PER_TICK, closest due date first. */
+export async function dispatchTick(env: Env, now: Date, place: Placer = placeCall):
+  Promise<{ placed: number; skipped: Record<string, number> }> {
+  const db = env.DB;
+  const s = await getSettings(db);
+  const skipped: Record<string, number> = {};
+  const skip = (k: string) => { skipped[k] = (skipped[k] ?? 0) + 1; };
+  const slot = slotOf(now);
+  if (!slot || !inCallingWindow(now, s.noSundayCalls)) return { placed: 0, skipped: { outside_window: 1 } };
+  if (await monthSpendInr(db, now, s) >= s.budgetInr) {
+    await budgetTodo(db, now, s);
+    return { placed: 0, skipped: { budget: 1 } };
+  }
+
+  const today = istDate(now);
+  const nowMs = now.getTime();
+  const batches = (await db.prepare("SELECT * FROM batches WHERE state IN ('approved', 'calling')").all<BatchRow>()).results;
+  const policies = (await db.prepare(`SELECT p.* FROM policies p JOIN batches b ON b.id = p.batch_id
+      WHERE b.state IN ('approved', 'calling')`).all<PolicyRow>()).results;
+  const facts = await loadPolicyFacts(db, policies);
+  const due: Due[] = [];
+  const finished: string[] = [];
+  const stale: string[] = [];
+
+  for (const b of batches) {
+    const mine = facts.filter((f) => f.policy.batch_id === b.id);
+    if (b.state === 'approved') {
+      const fresh = Math.max(Date.parse(b.data_synced_at) || 0, ...mine.map((f) => Date.parse(f.policy.synced_at) || 0));
+      if (nowMs - fresh > STALE_BATCH_MS) { stale.push(b.id); continue; }
+    }
+    const dadExcluded: Record<string, string> = JSON.parse(b.dad_excluded || '{}');
+    const inBatch = new Set<string>(JSON.parse(b.policy_nos));
+    const createdDay = istDate(new Date(b.created_at));
+    let pending = 0;
+    for (const f of mine) {
+      const p = f.policy;
+      if (!inBatch.has(p.policy_no) || p.policy_no in dadExcluded) continue;
+      const first = p.cycle_attempts === 0;
+      const retry = !first && p.next_try_at !== null && p.cycle_attempts < MAX_TRIES;
+      if (!first && !retry) continue;
+      const reason = callable(p, f.contact, f.ctx, today, s, { allowPastDue: first && p.to_date < createdDay });
+      if (retry && !reason && nowMs - (Date.parse(p.synced_at) || 0) > RETRY_SYNC_MS) { skip('stale_sync'); continue; }
+      const dueNow = first ? SLOT_ORDER[slot] >= SLOT_ORDER[bestSlot(f.contact)] : Date.parse(p.next_try_at ?? '') <= nowMs;
+      if (reason) { if (dueNow) skip(reason); continue; }
+      pending += 1;
+      if (dueNow) due.push({ f, batch: b, tryNo: p.cycle_attempts + 1 });
+    }
+    if (!pending) {
+      const waiting = await db.prepare(`SELECT COUNT(*) AS n FROM calls WHERE batch_id = ? AND result_at IS NULL
+          AND disposition IS NULL`).bind(b.id).first<number>('n');
+      if (!waiting) finished.push(b.id);
+    }
+  }
+  const mark = (ids: string[], state: string) => ids.length
+    ? db.prepare(`UPDATE batches SET state = ? WHERE id IN (SELECT value FROM json_each(?))`).bind(state, JSON.stringify(ids)).run()
+    : null;
+  await mark(stale, 'stale');
+  await mark(finished, 'done');
+
+  const groups = new Map<string, Due[]>();
+  for (const d of due) groups.set(d.f.policy.mobile, [...(groups.get(d.f.policy.mobile) ?? []), d]);
+  const ordered = [...groups.values()].sort((a, b) => {
+    const da = a.map((d) => d.f.policy.to_date).sort()[0];
+    const dbb = b.map((d) => d.f.policy.to_date).sort()[0];
+    return da === dbb ? a[0].f.policy.name.localeCompare(b[0].f.policy.name) : da < dbb ? -1 : 1;
+  });
+
+  let placed = 0;
+  for (const group of ordered) {
+    if (placed >= MAX_PER_TICK) { skip('paced'); continue; }
+    const mobile = group[0].f.policy.mobile;
+    const nos = group.map((d) => d.f.policy.policy_no);
+    const tryNo = Math.max(...group.map((d) => d.tryNo));
+    let attemptId: string;
+    try {
+      ({ attemptId } = await place(env, s, { to: mobile, agent: 'customer', variables: variables(group, s, now),
+        webhookUrl: webhookUrl(env.PUBLIC_URL, env.WEBHOOK_SECRET) }));
+    } catch (e) {
+      console.error('placeCall failed', (e as Error).message);
+      skip('error');
+      continue;
+    }
+    const at = now.toISOString();
+    const batchId = group[0].batch.id;
+    await db.batch([
+      db.prepare(`INSERT INTO calls (id, batch_id, kind, mobile, policy_nos, sarvam_attempt_id, dialled_number, placed_at,
+          slot, try_no) VALUES (?, ?, 'customer', ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(uid(), batchId, mobile, JSON.stringify(nos), attemptId, s.callTestMode ? s.testNumber : mobile, at, slot, tryNo),
+      db.prepare(`UPDATE policies SET cycle_attempts = cycle_attempts + 1, next_try_at = NULL, last_slot = ?
+          WHERE policy_no IN (SELECT value FROM json_each(?))`).bind(slot, JSON.stringify(nos)),
+      db.prepare("UPDATE batches SET state = 'calling' WHERE state = 'approved' AND id IN (SELECT value FROM json_each(?))")
+        .bind(JSON.stringify([...new Set(group.map((d) => d.batch.id))])),
+    ]);
+    placed += 1;
+  }
+  return { placed, skipped };
+}
+
+/** Calls with no result 2 h after placing: flag for review, never re-call automatically. */
+export async function markUnknown(env: Env, now: Date): Promise<number> {
+  const db = env.DB;
+  const cutoff = new Date(now.getTime() - UNKNOWN_AFTER_MS).toISOString();
+  const rows = (await db.prepare(`SELECT c.id, c.mobile, c.policy_nos, COALESCE(k.display_name, '') AS name FROM calls c
+      LEFT JOIN contacts k ON k.mobile = c.mobile
+      WHERE c.kind = 'customer' AND c.result_at IS NULL AND c.disposition IS NULL AND c.placed_at < ?`)
+    .bind(cutoff).all<{ id: string; mobile: string; policy_nos: string; name: string }>()).results;
+  if (!rows.length) return 0;
+  const at = now.toISOString();
+  await db.batch(rows.flatMap((r) => {
+    const nos: string[] = JSON.parse(r.policy_nos || '[]');
+    return [
+      db.prepare("UPDATE calls SET disposition = 'result_unknown', needs_review = 1 WHERE id = ? AND disposition IS NULL").bind(r.id),
+      db.prepare(`INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at)
+          VALUES (?, 'review_result', ?, ?, ?, ?, ?)`)
+        .bind(uid(), r.mobile, nos.length === 1 ? nos[0] : null,
+          `No result came back for the call to ${r.name || 'a customer'}: check it in Sarvam`, r.id, at),
+    ];
+  }));
+  return rows.length;
+}
+
+/** Transcripts are kept until 90 days after the policy's due date (any call, at most 120 days). */
+export async function purgeOldTranscripts(env: Env, now: Date): Promise<void> {
+  const today = istDate(now);
+  const cutoff = addDays(today, -90);
+  const backstop = new Date(Date.parse(`${addDays(today, -120)}T00:00:00.000+05:30`)).toISOString();
+  const dadCutoff = new Date(Date.parse(`${cutoff}T00:00:00.000+05:30`)).toISOString();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE calls SET transcript = '' WHERE kind = 'customer' AND COALESCE(transcript, '') != ''
+        AND (placed_at < ? OR NOT EXISTS (SELECT 1 FROM json_each(calls.policy_nos) j
+          JOIN policies p ON p.policy_no = j.value WHERE p.to_date >= ?))`).bind(backstop, cutoff),
+    env.DB.prepare(`UPDATE calls SET transcript = '' WHERE kind != 'customer' AND COALESCE(transcript, '') != ''
+        AND placed_at < ?`).bind(dadCutoff),
+  ]);
+}
+
+/** Every-5-minute cron: dispatch, flag silent calls, and purge once a day. */
+export async function everyFiveMinutes(env: Env, now: Date): Promise<void> {
+  const r = await dispatchTick(env, now);
+  if (r.placed || Object.keys(r.skipped).some((k) => k !== 'outside_window')) console.log('dispatch', JSON.stringify(r));
+  await markUnknown(env, now);
+  const today = istDate(now);
+  const done = await env.DB.prepare("SELECT value FROM settings WHERE key = '_purged_on'").first<string>('value');
+  if (done !== JSON.stringify(today)) {
+    await purgeOldTranscripts(env, now);
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('_purged_on', ?)").bind(JSON.stringify(today)).run();
+  }
+}

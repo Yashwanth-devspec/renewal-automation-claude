@@ -46,6 +46,7 @@ import backup                      # noqa: E402  encrypted backups of DATA_DIR
 import customers                   # noqa: E402  the customer book (policies, renewals, mobiles)
 import birthday_card               # noqa: E402  birthday wishes: card designs and captions
 import sync                        # noqa: E402  one customer register on every computer (Google Drive)
+import voice                       # noqa: E402  voice calling: the cloud helper's laptop side
 import updater                     # noqa: E402  automatic updates of the desktop install
 from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
 from bundle_utils import generate_print_bundle, get_bundle_filename
@@ -55,12 +56,14 @@ PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
 BIRTHDAY_SCRIPT = os.path.join(BASE_DIR, "phase3_birthdays.py")
 SCHEDULES_SCRIPT = os.path.join(BASE_DIR, "phase4_schedules.py")
+DAD_LINK_SCRIPT = os.path.join(BASE_DIR, "phase5_dad_link.py")
 HEALTH_SCRIPT = os.path.join(BASE_DIR, "health_check.py")
 HEALTH_CHECK_TIME = os.environ.get("HEALTH_CHECK_TIME", "08:00")   # daily, server time (Asia/Kolkata in Docker)
 BACKUP_TIME = os.environ.get("BACKUP_TIME", "02:30")               # nightly encrypted backup, server time
 DASHBOARD_DIR = os.path.join(BASE_DIR, "frontend", "dist")  # built by `npm run build`
 ADVISORS_DIR = os.path.join(config.DATA_DIR, "advisors")
-SCREEN_URLS = {"portal": sites.PORTAL_URL, "whatsapp": sites.WHATSAPP_URL}
+SCREEN_URLS = {"portal": sites.PORTAL_URL, "whatsapp": sites.WHATSAPP_URL,
+               "operator_whatsapp": sites.WHATSAPP_URL}   # the operator's own WhatsApp: sends Dad's call link
 BASE_PORT = 9300                   # advisor in slot N gets ports 9300+2N (portal) and 9301+2N (WhatsApp)
 MAX_LOG_LINES = 2000
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # Windows: no console window flashing up per run
@@ -152,6 +155,8 @@ class Workspace:
     # Chrome: own ports and session folders per advisor
     def port(self, name: str) -> int:
         slot = (accounts.get(self.id) or {}).get("slot") or 0
+        if name == "operator_whatsapp":
+            return BASE_PORT + 100 + slot          # outside the portal/WhatsApp pairs
         return BASE_PORT + 2 * slot + (0 if name == "portal" else 1)
 
     def profile(self, name: str) -> str:
@@ -166,13 +171,16 @@ class Workspace:
         # console encoding can't write them and the script would crash on its first line
         env.update({"DATA_DIR": self.dir, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
                     "PORTAL_PORT": str(self.port("portal")), "WHATSAPP_PORT": str(self.port("whatsapp")),
-                    "PORTAL_PROFILE_DIR": self.profile("portal"), "WHATSAPP_PROFILE_DIR": self.profile("whatsapp")})
+                    "PORTAL_PROFILE_DIR": self.profile("portal"), "WHATSAPP_PROFILE_DIR": self.profile("whatsapp"),
+                    "OPERATOR_WHATSAPP_PORT": str(self.port("operator_whatsapp")),
+                    "OPERATOR_WHATSAPP_PROFILE_DIR": self.profile("operator_whatsapp")})
         env.update({k: str(v) for k, v in extra.items()})
         return env
 
     def uses(self, name: str) -> bool:
         """Is the running phase driving this browser?"""
-        return self.running and ((name == "portal" and self.phase == "scrape") or (name == "whatsapp" and self.phase == "send"))
+        return self.running and ((name == "portal" and self.phase == "scrape") or (name == "whatsapp" and self.phase == "send")
+                                 or (name == "operator_whatsapp" and self.phase == "dadlink"))
 
     def cached(self, key: str, path: str, compute):
         """compute() again only when the file at path changes."""
@@ -1780,6 +1788,23 @@ class ConfigUpdate(BaseModel):
     WHATSAPP_MESSAGE: str = ""
     REMINDER_MESSAGE: str = ""
     BIRTHDAY_SENDER: Optional[bool] = None      # left out by an older screen: keep what's saved
+    # voice calling — left out by an older screen: keep what's saved
+    VOICE_WORKER_URL: Optional[str] = None
+    VOICE_TOKEN: Optional[str] = None
+    CALL_TEST_MODE: Optional[bool] = None
+    CONSENT_REQUIRED: Optional[bool] = None
+    DAD_PHONE: Optional[str] = None
+    DAD_LANG: Optional[str] = None
+    OPERATOR_PHONE: Optional[str] = None
+    NO_SUNDAY_CALLS: Optional[bool] = None
+    CALL_BUDGET_INR: Optional[int] = None
+    CALL_BENEFIT_LINES: Optional[str] = None
+    SARVAM_CUSTOMER_AGENT: Optional[str] = None
+    SARVAM_DAD_AGENT: Optional[str] = None
+    SARVAM_CUSTOMER_VERSION: Optional[str] = None
+    SARVAM_DAD_VERSION: Optional[str] = None
+    SARVAM_CONNECTION_ID: Optional[str] = None
+    SARVAM_AGENT_NUMBER: Optional[str] = None
 
 @app.post("/api/config")
 def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
@@ -1788,8 +1813,14 @@ def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
     try:
         values["TEST_NUMBER"] = ten_digits(values["TEST_NUMBER"], "Test number")
         values["ADVISOR_PHONE"] = ten_digits(values["ADVISOR_PHONE"], "Phone number")
+        for key, label in (("DAD_PHONE", "Dad's phone for calls"), ("OPERATOR_PHONE", "Your own phone")):
+            if key in values:
+                values[key] = ten_digits(values[key], label)
     except HTTPException as e:
         return {"status": "error", "errors": [e.detail]}
+    voice_problems = voice_settings_problems(values)
+    if voice_problems:
+        return {"status": "error", "errors": voice_problems}
     problems = [p for p in (
         template_problem(values.get("WHATSAPP_MESSAGE", settings(ws)["WHATSAPP_MESSAGE"]), "Renewal notice", CAPTION_LIMIT),
         template_problem(values.get("REMINDER_MESSAGE", settings(ws)["REMINDER_MESSAGE"]), "Reminder"),
@@ -1800,9 +1831,35 @@ def update_config(data: ConfigUpdate, ws: Workspace = Depends(workspace_for)):
         return {"status": "error", "errors": ["Test mode needs a test number (10 digits) — or turn test mode off"]}
     try:
         save_settings(ws, values)
-        return {"status": "ok", "errors": []}
     except Exception as e:
         return {"status": "error", "errors": [str(e)]}
+    s = settings(ws)
+    if str(s.get("VOICE_WORKER_URL") or "").strip():
+        try:
+            voice.push_settings(s)      # test mode, budget, consent take effect now, not at the next sync
+        except voice.VoiceError as e:
+            return {"status": "ok", "errors": [],
+                    "warning": f"Saved on this computer, but the voice service didn't get it yet ({e}). "
+                               "Calls keep the old settings until it does — save again or open the Calls tab."}
+    return {"status": "ok", "errors": []}
+
+
+def voice_settings_problems(values: dict) -> list:
+    problems = []
+    url = str(values.get("VOICE_WORKER_URL") or "").strip()
+    if url and not re.match(r"^https://[^\s/]+(/\S*)?$|^http://(localhost|127\.0\.0\.1)(:\d+)?(/\S*)?$", url):
+        problems.append("Voice service address must start with https://")
+    if values.get("DAD_LANG") not in (None, *voice.LANGS):
+        problems.append("Dad's language must be one of: " + ", ".join(voice.LANGS))
+    if values.get("CALL_BUDGET_INR") is not None and values["CALL_BUDGET_INR"] < 0:
+        problems.append("The monthly call budget can't be negative")
+    lines = [ln for ln in str(values.get("CALL_BENEFIT_LINES") or "").splitlines() if ln.strip()]
+    if len(lines) > voice.MAX_BENEFIT_LINES:
+        problems.append(f"At most {voice.MAX_BENEFIT_LINES} benefit lines")
+    for key, label in (("SARVAM_CUSTOMER_VERSION", "Customer agent version"), ("SARVAM_DAD_VERSION", "Dad agent version")):
+        if str(values.get(key) or "").strip() and not voice.agent_version(values[key]):
+            problems.append(f"{label} must be a number like v9 or 9")
+    return problems
 
 
 # ── Runs ─────────────────────────────────────────────────────────────────────
@@ -1869,6 +1926,8 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
         p1_ok = run_script(ws, PHASE1_SCRIPT, env)
         if req.mode == "book":
             book = save_to_book(ws, ws.book_csv)
+            if p1_ok and not ws.stop_requested:
+                voice_sync_quietly(ws, "after the book update")
             if ws.stop_requested:
                 log_append(ws, "🛑 Stopped — customers read so far are saved in the book.", "err")
                 finish(ws, "stopped", f"Stopped — {book['read']} customer(s) read so far are saved in the book.")
@@ -1884,6 +1943,8 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
                 finish(ws, "failed", msg)
             return
         save_to_book(ws, ws.csv)       # every notice / reminder / grace scrape feeds the book too
+        if p1_ok and not ws.stop_requested:
+            voice_sync_quietly(ws, "after the scrape")
         if ws.stop_requested:
             log_append(ws, "🛑 Scrape stopped by user.", "err")
             finish(ws, "stopped", "Scrape stopped — customers scraped so far are kept.")
@@ -1920,6 +1981,164 @@ def start_run(req: RunRequest, ws: Workspace = Depends(workspace_for)):
 # ── Customer book ────────────────────────────────────────────────────────────
 def book_conn(ws: Workspace):
     return customers.connect(ws.book_db)
+
+
+# ── Voice calling: the dashboard's Calls tab talks to the cloud helper through here ──
+def voice_sync_quietly(ws: Workspace, why: str):
+    """Send fresh policies to the cloud helper after a scrape. Never fails the run."""
+    s = settings(ws)
+    if not str(s.get("VOICE_WORKER_URL") or "").strip():
+        return
+    try:
+        conn = book_conn(ws)
+        try:
+            r = voice.sync(s, conn, datetime.now().date())
+        finally:
+            conn.close()
+        log_append(ws, f"📞 Voice calling updated: {r.get('upserted', 0)} policy(ies) sent"
+                       + (f", {r['renewed_now']} newly renewed" if r.get("renewed_now") else ""), "ok")
+    except Exception as e:
+        log_append(ws, f"⚠  Voice calling not updated {why}: {e}", "warn")
+
+
+def voice_relay(ws: Workspace, method: str, path: str, body: dict = None):
+    try:
+        return voice.worker_call(settings(ws), method, path, body)
+    except voice.VoiceError as e:
+        return JSONResponse(status_code=e.status, content=e.payload or {"error": str(e)})
+
+
+def _q(value: str) -> str:
+    from urllib.parse import quote
+    return quote(str(value), safe="")
+
+
+class VoiceBatchRequest(BaseModel):
+    policy_nos: List[str]
+    skip_dad: bool = False
+
+
+class VoiceBatchAction(BaseModel):
+    id: str = ""
+
+
+@app.post("/api/voice/sync")
+def voice_sync(ws: Workspace = Depends(workspace_for)):
+    try:
+        conn = book_conn(ws)
+        try:
+            return voice.sync(settings(ws), conn, datetime.now().date())
+        finally:
+            conn.close()
+    except voice.VoiceError as e:
+        return JSONResponse(status_code=e.status, content=e.payload or {"error": str(e)})
+
+
+@app.get("/api/voice/candidates")
+def voice_candidates(ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", "/api/candidates")
+
+
+@app.post("/api/voice/batches")
+def voice_create_batch(req: VoiceBatchRequest, ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "POST", "/api/batches", {"policy_nos": req.policy_nos, "skip_dad": req.skip_dad})
+
+
+@app.get("/api/voice/batch")
+def voice_current_batch(ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", "/api/batches/current")
+
+
+def _batch_id(ws: Workspace, req: VoiceBatchAction):
+    if req.id:
+        return req.id
+    cur = voice_relay(ws, "GET", "/api/batches/current")
+    if isinstance(cur, JSONResponse):
+        return cur
+    return ((cur or {}).get("batch") or {}).get("id") or JSONResponse(status_code=404, content={"error": "No batch"})
+
+
+@app.post("/api/voice/batch/cancel")
+def voice_cancel_batch(req: VoiceBatchAction = VoiceBatchAction(), ws: Workspace = Depends(workspace_for)):
+    bid = _batch_id(ws, req)
+    return bid if isinstance(bid, JSONResponse) else voice_relay(ws, "POST", f"/api/batches/{_q(bid)}/cancel")
+
+
+@app.post("/api/voice/batch/skip-dad")
+def voice_skip_dad(req: VoiceBatchAction = VoiceBatchAction(), ws: Workspace = Depends(workspace_for)):
+    bid = _batch_id(ws, req)
+    return bid if isinstance(bid, JSONResponse) else voice_relay(ws, "POST", f"/api/batches/{_q(bid)}/skip-dad")
+
+
+@app.get("/api/voice/overview")
+def voice_overview(ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", "/api/overview")
+
+
+@app.patch("/api/voice/contacts/{mobile}")
+def voice_patch_contact(mobile: str, body: dict, ws: Workspace = Depends(workspace_for)):
+    allowed = {"preferred_language", "call_consent", "do_not_call", "family_ok", "wrong_number"}
+    return voice_relay(ws, "PATCH", f"/api/contacts/{_q(mobile)}", {k: v for k, v in body.items() if k in allowed})
+
+
+@app.post("/api/voice/todos/{todo_id}/done")
+def voice_todo_done(todo_id: str, ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "POST", f"/api/todos/{_q(todo_id)}/done")
+
+
+@app.get("/api/voice/calls/{call_id}")
+def voice_call_detail(call_id: str, ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", f"/api/calls/{_q(call_id)}")
+
+
+@app.get("/api/voice/upcoming")
+def voice_upcoming(ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "GET", "/api/upcoming")
+
+
+@app.post("/api/voice/send-dad-link")
+def voice_send_dad_link(ws: Workspace = Depends(workspace_for)):
+    """Send Dad the waiting batch's approval link — or, when the operator approved without him,
+    the FYI — from the operator's own WhatsApp."""
+    cur = voice_relay(ws, "GET", "/api/batches/current")
+    if isinstance(cur, JSONResponse):
+        return cur
+    b = (cur or {}).get("batch") or {}
+    pols = (cur or {}).get("policies") or []
+    if b.get("state") == "awaiting_dad" and b.get("approval_url"):
+        text = voice.dad_link_text(b["approval_url"], len(pols))
+    elif b.get("dad_approval") == "skipped_by_operator" and b.get("state") in ("approved", "calling"):
+        text = voice.fyi_text(list(dict.fromkeys(p.get("name", "") for p in pols if p.get("dad_excluded") is None)))
+    else:
+        return JSONResponse(status_code=409, content={"error": "Nothing to send to Dad — no batch is waiting for him"})
+    job = voice.dad_link_job(settings(ws), text)
+    if not try_begin(ws, "dadlink", "dadlink"):
+        return JSONResponse(status_code=409, content={"error": "Busy — wait for the current run to finish"})
+    path = os.path.join(ws.dir, "dad_link_job.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(job, f, ensure_ascii=False)
+    env = ws.script_env(DAD_LINK_JOB=path)
+    log_append(ws, "▶ Sending Dad the call list from your WhatsApp…")
+
+    def worker():
+        ok = run_script(ws, DAD_LINK_SCRIPT, env)
+        if ws.stop_requested:
+            finish(ws, "stopped", "Stopped — Dad's message may not have gone.")
+        elif ok:
+            finish(ws, "dadlink_done", "Sent to Dad on WhatsApp.")
+        else:
+            msg = (f"Couldn't send it to Dad: {ws.last_error}" if ws.last_error else "Couldn't send it to Dad") \
+                + " — use Copy link and send it yourself."
+            log_append(ws, "❌ " + msg, "err")
+            finish(ws, "failed", msg)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"status": "started", "text": text}
+
+
+@app.post("/api/voice/policies/{policy_no:path}/cancel-retry")
+def voice_cancel_retry(policy_no: str, ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "POST", f"/api/policies/{_q(policy_no)}/cancel-retry")
 
 
 @app.get("/api/customers")
@@ -2217,7 +2436,7 @@ async def screen_shot(name: str, ws: Workspace = Depends(workspace_for)):
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Screen not ready: {e}")
     try:   # note whether WhatsApp is linked / the portal is logged in
-        js = screen.WHATSAPP_STATE_JS if name == "whatsapp" else screen.PORTAL_STATE_JS
+        js = screen.WHATSAPP_STATE_JS if name.endswith("whatsapp") else screen.PORTAL_STATE_JS
         state = await screen.evaluate(port, js)
         expires = ""
         if name == "portal" and state == "logged_in":
@@ -2229,7 +2448,7 @@ async def screen_shot(name: str, ws: Workspace = Depends(workspace_for)):
         if not (name == "portal" and state == "logged_out" and previous != "logged_out"):
             ws.set_connection(name, state, expires)
         # Freshly linked WhatsApp often greets with "What's new" — close it (a run does this itself)
-        if name == "whatsapp" and state == "linked" and not ws.uses(name):
+        if name.endswith("whatsapp") and state == "linked" and not ws.uses(name):
             await screen.evaluate(port, sites.WHATSAPP_DISMISS_POPUP_JS)
     except Exception:
         pass
@@ -2710,6 +2929,7 @@ def fetch_schedules_endpoint(req: ScheduleFetchRequest, ws: Workspace = Depends(
         ok = run_script(ws, SCHEDULES_SCRIPT, env)
         if ok:
             run_sync(ws, "after schedule fetch")
+            voice_sync_quietly(ws, "after the Renewed fetch")
         ws._caches.clear()
         if ws.stop_requested:
             finish(ws, "stopped", "Policy Schedule fetch stopped — schedules downloaded so far are kept.")

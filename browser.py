@@ -17,7 +17,7 @@ import urllib.request
 
 from config import PROFILES_DIR, CHROME_BINARY, HEADLESS, DATA_DIR
 
-DEFAULT_PORTS = {"portal": 9222, "whatsapp": 9223}
+DEFAULT_PORTS = {"portal": 9222, "whatsapp": 9223, "operator_whatsapp": 9224}   # operator_whatsapp: sends Dad's call-approval link
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 

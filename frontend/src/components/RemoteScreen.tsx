@@ -6,10 +6,12 @@ import { useBackend, type ScreenName } from '../utils/backendState'
 const TITLES: Record<ScreenName, string> = {
   portal: 'Star Health portal',
   whatsapp: 'WhatsApp',
+  operator_whatsapp: 'Your WhatsApp (sends Dad the call list)',
 }
 const HINTS: Record<ScreenName, string> = {
   portal: '① Type your User ID in the box at the bottom and press Type it, then Enter (Continue).  ② Type the OTP from your mail or phone the same way, then Enter.  ③ Answer the security question the same way. Text goes into the empty box on the page — to type somewhere else, click that box in the picture first.',
   whatsapp: 'On your phone: WhatsApp → Settings → Linked devices → Link a device, then point the camera at the QR code below. When your chats appear, WhatsApp is linked.',
+  operator_whatsapp: 'On YOUR phone (not Dad\'s): WhatsApp → Settings → Linked devices → Link a device, then scan the QR code below. Dad\'s call list is sent from this WhatsApp.',
 }
 
 interface Props {

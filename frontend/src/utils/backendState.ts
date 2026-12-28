@@ -70,7 +70,7 @@ export interface SyncSummary {
 
 export type ConnectionState = 'linked' | 'unlinked' | 'logged_in' | 'logged_out' | 'not_setup' | 'unknown'
 
-export type ScreenName = 'portal' | 'whatsapp'
+export type ScreenName = 'portal' | 'whatsapp' | 'operator_whatsapp'
 
 export interface UpdateInfo {
   current: string
