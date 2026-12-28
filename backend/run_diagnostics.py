@@ -22,7 +22,6 @@ OPERATIONS = {
     ("send", "notice"): "Renewal notice sending",
     ("send", "reminder"): "Reminder sending",
     ("send", "schedules"): "Policy schedule sending",
-    ("send", "birthday"): "Birthday wishes",
     ("dadlink", "dadlink"): "Call approval WhatsApp",
 }
 HINTS = {
@@ -44,7 +43,7 @@ EXCEPTIONS = {
     "ModuleNotFoundError", "ImportError", "AttributeError", "TypeError", "ValueError",
     "OperationalError", "IntegrityError", "KeyError", "NameError", "AssertionError",
 }
-FILES = {"main.py", "phase1_scraper.py", "phase2_whatsapp.py", "phase3_birthdays.py",
+FILES = {"main.py", "phase1_scraper.py", "phase2_whatsapp.py",
          "phase4_schedules.py", "phase5_dad_link.py", "browser.py", "customers.py",
          "sync.py", "fileutil.py", "updater.py", "health_check.py"}
 RESULT_FIELDS = {

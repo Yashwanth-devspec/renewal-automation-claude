@@ -2,7 +2,7 @@
 sync.py — one customer register on every computer (dad's laptop, your Mac…).
 
 Each computer writes its whole register — policies, insured members, endorsements,
-birthday wishes and the "already sent" list — as ONE encrypted file into a shared
+and the "already sent" list — as ONE encrypted file into a shared
 Google Drive folder ("Star Renewals Sync"), and merges in the files of the other
 computers. One file per computer, so two computers never overwrite each other.
 
@@ -12,7 +12,7 @@ Merge rules (the same register comes out on every computer, in any order):
     (a reminder scrape doesn't erase the members/DOB a notice scrape read)
   • a mobile number from a better source wins (portal > typed > carried from last year)
   • a policy's insured members: the most recently read list wins
-  • sent lists and birthday wishes are combined — so neither computer sends twice
+  • sent lists are combined — so neither computer sends twice
   • each computer's own PDF paths stay its own
 
 Encryption: a passphrase typed once on each computer → scrypt → Fernet (AES + HMAC).
@@ -214,13 +214,12 @@ def snapshot(db_path: str, history_path: str) -> dict:
         policies = [dict(r) for r in conn.execute("SELECT * FROM policies")]
         members = [dict(r) for r in conn.execute("SELECT * FROM members")]
         endorsements = [dict(r) for r in conn.execute("SELECT * FROM endorsements")]
-        wishes = [dict(r) for r in conn.execute("SELECT * FROM wishes")]
     finally:
         conn.close()
     for p in policies:
         p.pop("pdf_path", None)                           # a path on this computer only
     return {"format": FORMAT, "portal_checks": checks, "portal_dates": dates, "policies": policies, "members": members, "endorsements": endorsements,
-            "wishes": wishes, "sent": read_history(history_path)}
+            "sent": read_history(history_path)}
 
 
 def read_history(path: str) -> list:
@@ -261,7 +260,7 @@ def export(ws_dir: str, db_path: str, history_path: str, key: bytes, folder: str
 
 # ── merging another computer's register into this one ───────────────────────
 def merge(db_path: str, history_path: str, data: dict) -> dict:
-    stats = {"added": 0, "updated": 0, "members": 0, "sent": 0, "wishes": 0}
+    stats = {"added": 0, "updated": 0, "members": 0, "sent": 0}
     conn = book.connect(db_path)
     try:
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(policies)")]
@@ -324,10 +323,6 @@ def merge(db_path: str, history_path: str, data: dict) -> dict:
                 conn.execute("INSERT OR IGNORE INTO endorsements (policy_no, endorsement_no, type, date, premium) "
                              "VALUES (?, ?, ?, ?, ?)", (e["policy_no"], e.get("endorsement_no", ""), e.get("type", ""),
                                                         e.get("date", ""), e.get("premium", "")))
-            for w in data.get("wishes", []):
-                cur = conn.execute("INSERT OR IGNORE INTO wishes (person, dob, year, mobile, sent_at) VALUES (?, ?, ?, ?, ?)",
-                                   (w["person"], w["dob"], w["year"], w.get("mobile", ""), w.get("sent_at", "")))
-                stats["wishes"] += cur.rowcount
             if stats["added"] or stats["updated"]:
                 book.link_renewals(conn)
     finally:
@@ -363,7 +358,7 @@ def sync_once(ws_dir: str, db_path: str, history_path: str) -> dict:
     me = computer_id(ws_dir)
     seen = state.setdefault("seen", {})
     others, problems = [], []
-    totals = {"added": 0, "updated": 0, "members": 0, "sent": 0, "wishes": 0}
+    totals = {"added": 0, "updated": 0, "members": 0, "sent": 0}
     for name in sorted(os.listdir(folder)):
         if not name.endswith(EXT) or name.startswith(me):    # ours (also Drive's "name (1)" copies of it)
             continue

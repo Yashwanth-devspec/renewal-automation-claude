@@ -1,2 +1,1 @@
-2026-12-27 — Optional payment_context workflow (advisor transfers, planned transfers, payment assistance, insurer claims), safer intent and greeting-disconnect handling, delayed-result warning (10 min), sticky Plan calls selection toolbar, and enhanced Follow-ups badges.
-
+2026-12-28 — Remove birthday automation; improve voice submission error handling, atomic grouped dispatch and duplicate-call protection; preserve attempts for rejected calls; reserve unresolved estimated costs and clarify queue/usage status. Preserve existing renewal and WhatsApp workflows.

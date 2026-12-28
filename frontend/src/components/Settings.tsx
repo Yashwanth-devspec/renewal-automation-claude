@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { Save, AlertCircle, CheckCircle2, FlaskConical, UserRound, MessageSquareText, Cake, PhoneCall } from 'lucide-react'
+import { Save, AlertCircle, CheckCircle2, FlaskConical, UserRound, MessageSquareText, PhoneCall } from 'lucide-react'
 import { apiFetch } from '../utils/api'
 import PhoneInput from './PhoneInput'
 import UpdatesCard from './UpdatesCard'
@@ -16,7 +16,6 @@ type Config = {
   ADVISOR_PHONE: string
   WHATSAPP_MESSAGE: string
   REMINDER_MESSAGE: string
-  BIRTHDAY_SENDER: boolean
   VOICE_WORKER_URL: string
   VOICE_TOKEN: string
   CALL_TEST_MODE: boolean
@@ -38,7 +37,7 @@ type TemplateKey = 'WHATSAPP_MESSAGE' | 'REMINDER_MESSAGE'
 
 const EMPTY: Config = {
   SAFE_TEST_MODE: true, TEST_NUMBER: '', ADVISOR_NAME: '', ADVISOR_TITLE: '', ADVISOR_COMPANY: '',
-  ADVISOR_PHONE: '', WHATSAPP_MESSAGE: '', REMINDER_MESSAGE: '', BIRTHDAY_SENDER: false,
+  ADVISOR_PHONE: '', WHATSAPP_MESSAGE: '', REMINDER_MESSAGE: '',
   VOICE_WORKER_URL: '', VOICE_TOKEN: '', CALL_TEST_MODE: true, CONSENT_REQUIRED: true, DAD_PHONE: '', DAD_LANG: 'kn',
   OPERATOR_PHONE: '', NO_SUNDAY_CALLS: false, CALL_BUDGET_INR: 3000, CALL_BENEFIT_LINES: '',
   SARVAM_CUSTOMER_AGENT: '', SARVAM_DAD_AGENT: '',
@@ -151,7 +150,6 @@ export default function Settings({ voiceJump = false }: { voiceJump?: boolean })
           ADVISOR_NAME: d.ADVISOR_NAME ?? '', ADVISOR_TITLE: d.ADVISOR_TITLE ?? '', ADVISOR_COMPANY: d.ADVISOR_COMPANY ?? '',
           ADVISOR_PHONE: toTenDigits(d.ADVISOR_PHONE ?? ''),
           WHATSAPP_MESSAGE: d.WHATSAPP_MESSAGE ?? '', REMINDER_MESSAGE: d.REMINDER_MESSAGE ?? '',
-          BIRTHDAY_SENDER: Boolean(d.BIRTHDAY_SENDER),
           VOICE_WORKER_URL: d.VOICE_WORKER_URL ?? '', VOICE_TOKEN: d.VOICE_TOKEN ?? '',
           CALL_TEST_MODE: d.CALL_TEST_MODE !== false, CONSENT_REQUIRED: d.CONSENT_REQUIRED !== false,
           DAD_PHONE: toTenDigits(d.DAD_PHONE ?? ''), DAD_LANG: d.DAD_LANG || 'kn', OPERATOR_PHONE: toTenDigits(d.OPERATOR_PHONE ?? ''),
@@ -168,17 +166,6 @@ export default function Settings({ voiceJump = false }: { voiceJump?: boolean })
   }, [])
 
   const set = <K extends keyof Config>(k: K, v: Config[K]) => { setStatus({ type: '', msg: '' }); setConfig(prev => ({ ...prev, [k]: v })) }
-  const [sampleBusy, setSampleBusy] = useState(false)
-  const [sampleMsg, setSampleMsg] = useState('')
-  const sendSample = async () => {
-    setSampleBusy(true); setSampleMsg('')
-    try {
-      const res = await apiFetch('/api/birthdays/sample', { method: 'POST' })
-      setSampleMsg(res.ok ? '✓ Sending — WhatsApp opens; the card arrives on your test number in a minute.'
-        : (await res.json()).detail || 'Could not send the sample')
-    } catch { setSampleMsg('Could not reach the app.') }
-    finally { setSampleBusy(false) }
-  }
   const dirty = loaded && JSON.stringify(config) !== JSON.stringify(saved)
 
   // Put {placeholder} where the cursor is in the message box last used
@@ -254,7 +241,7 @@ export default function Settings({ voiceJump = false }: { voiceJump?: boolean })
 
       <nav className="task-links" aria-label="Settings sections">
         {Object.entries({'wa-test':'WhatsApp test', profile:'Your details', messages:'Templates', 'voice-settings':'Voice calling',
-          birthday:'Birthdays', maintenance:'Sync & updates'}).map(([id, label]) =>
+          maintenance:'Sync & updates'}).map(([id, label]) =>
           <button key={id} onClick={() => document.getElementById(id)?.scrollIntoView()}>{label}</button>)}
       </nav>
       <section id="wa-test" className="glass-card settings-section">
@@ -460,29 +447,6 @@ export default function Settings({ voiceJump = false }: { voiceJump?: boolean })
 
       </section>
 
-      <section id="birthday" className="glass-card settings-section">
-        <h3><Cake size={18} color="#925006" /> Birthday wishes</h3>
-        <p className="sub">
-          The Dashboard lists customers and family members with a birthday today, each with a greeting card and a short
-          wish. Turn this on for <b>one computer only</b> (usually dad's laptop) — each computer keeps its own list of who
-          was already wished, so two computers could wish the same person twice.
-        </p>
-        <label className="switch">
-          <input type="checkbox" checked={config.BIRTHDAY_SENDER} onChange={e => set('BIRTHDAY_SENDER', e.target.checked)} />
-          <span className="track" />
-          <span style={{ fontWeight: 600 }}>
-            {config.BIRTHDAY_SENDER ? 'On — this computer sends birthday wishes' : 'Off — birthday wishes go from another computer'}
-          </span>
-        </label>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: '1rem' }}>
-          <button className="outline-btn btn-sm" onClick={sendSample} disabled={sampleBusy}>
-            Send a sample card to my test number
-          </button>
-          <span className="desc" style={{ fontSize: '0.85rem', color: sampleMsg.startsWith('✓') ? '#096a49' : undefined }}>
-            {sampleMsg || 'Each sample uses the next card design — see them all on your phone. Never goes to a customer.'}
-          </span>
-        </div>
-      </section>
 
       <div id="maintenance"><SyncCard /></div>
 

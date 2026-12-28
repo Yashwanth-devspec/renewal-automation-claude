@@ -1,8 +1,8 @@
 import { estimatedSarvamBalancePaise, IN_FLIGHT_RESERVE_PAISE, monthSpendSummary, paiseToInr } from './billing';
 import { coverage, portalReason } from './portal';
-import { getSettings, loadPolicyFacts, type PolicyFacts, titleCase, uid } from './db';
+import { customerConfigKey, getSettings, loadPolicyFacts, notRejectedPlacement, type PolicyFacts, submissionPause, titleCase, uid } from './db';
 import { webhookUrl } from './http';
-import { bestSlot, callable, differentPeople, factLine, inr, MAX_TRIES, normMobile, policyLine, totalPremium } from './rules';
+import { bestSlot, callable, differentPeople, factLine, inr, isTestCall, MAX_TRIES, normMobile, policyLine, totalPremium } from './rules';
 import { type PlaceCall, placeCall, SarvamError } from './sarvam';
 import { addDays, dayLabel, inCallingWindow, istDate, istMonth, slotOf, weekdayLabel } from './time';
 import type { BatchRow, Env, PolicyRow, Settings, Slot } from './types';
@@ -11,6 +11,9 @@ export type Placer = (env: Env, s: Settings, req: PlaceCall) => Promise<{ attemp
 
 export const ADVISOR_NAME = 'Shiva';
 const MAX_PER_TICK = 5;
+// Each provider submission can wait up to 15s. Keep the lease longer than a full tick.
+const DISPATCH_LEASE_MS = 120_000;
+const SUBMISSION_COOLDOWN_MS = 15 * 60_000;
 const UNKNOWN_AFTER_MS = 2 * 3600_000;
 const SLOT_ORDER: Record<Slot, number> = { morning: 0, lunch: 1, evening: 2 };
 
@@ -70,6 +73,49 @@ function variables(group: Due[], s: Settings, now: Date): Record<string, string>
   };
 }
 
+/** Journal and consume attempts only when the full group still matches the planned snapshot. */
+export async function claimCustomerCall(db: D1Database, req: {
+  callId: string; batchId: string; mobile: string; policies: PolicyRow[]; dialled: string;
+  at: string; slot: Slot; tryNo: number; test: boolean; lockToken: string; consentRequired: boolean;
+}): Promise<boolean> {
+  const { callId, batchId, mobile, policies, dialled, at, slot, tryNo, test, lockToken, consentRequired } = req;
+  if (!policies.length) return false;
+  const nos = JSON.stringify(policies.map(p => p.policy_no));
+  const expected = JSON.stringify(policies.map(p => ({
+    policy_no: p.policy_no, batch_id: p.batch_id, mobile: p.mobile, mobile_key: normMobile(p.mobile), to_date: p.to_date,
+    synced_at: p.synced_at, portal_run_at: p.portal_run_at, cycle_attempts: p.cycle_attempts,
+    next_try_at: p.next_try_at, last_slot: p.last_slot,
+  })));
+  const insert = db.prepare(`INSERT INTO calls (id, batch_id, kind, mobile, policy_nos, sarvam_attempt_id,
+      dialled_number, placed_at, slot, try_no)
+    SELECT ?, ?, 'customer', ?, ?, NULL, ?, ?, ?, ?
+    WHERE EXISTS (SELECT 1 FROM settings WHERE key='_dispatch_lock'
+      AND json_extract(value, '$.token')=? AND CAST(json_extract(value, '$.until') AS INTEGER)>?)
+    AND NOT EXISTS (SELECT 1 FROM calls c WHERE c.kind='customer'
+      AND c.result_at IS NULL AND c.disposition IS NULL AND (c.mobile=? OR c.dialled_number=?))
+    AND (SELECT COUNT(*) FROM json_each(?) j JOIN policies p ON p.policy_no=json_extract(j.value,'$.policy_no')
+      JOIN batches b ON b.id=p.batch_id
+      WHERE p.batch_id=json_extract(j.value,'$.batch_id') AND b.state IN ('approved','calling')
+      AND p.policy_no IN (SELECT value FROM json_each(b.policy_nos))
+      AND p.policy_no NOT IN (SELECT value FROM json_each(b.portal_skipped))
+      AND NOT EXISTS (SELECT 1 FROM json_each(b.dad_excluded) x WHERE x.key=p.policy_no)
+      AND p.renewed=0
+      AND NOT EXISTS (SELECT 1 FROM contacts k WHERE k.mobile IN (p.mobile,json_extract(j.value,'$.mobile_key'))
+        AND (k.do_not_call=1 OR k.wrong_number=1 OR (?=1 AND k.call_consent!='yes')))
+      AND p.mobile=json_extract(j.value,'$.mobile') AND p.to_date=json_extract(j.value,'$.to_date')
+      AND p.synced_at=json_extract(j.value,'$.synced_at') AND p.portal_run_at IS json_extract(j.value,'$.portal_run_at')
+      AND p.cycle_attempts=json_extract(j.value,'$.cycle_attempts')
+      AND p.next_try_at IS json_extract(j.value,'$.next_try_at')
+      AND p.last_slot IS json_extract(j.value,'$.last_slot'))=?`)
+    .bind(callId,batchId,mobile,nos,dialled,at,slot,tryNo,lockToken,Date.now(),mobile,dialled,expected,consentRequired ? 1 : 0,policies.length);
+  const writes = test ? [insert] : [insert, db.prepare(`UPDATE policies
+    SET cycle_attempts=cycle_attempts+1, next_try_at=NULL, last_slot=?
+    WHERE policy_no IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM calls WHERE id=?)`)
+    .bind(slot,nos,callId)];
+  const results = await db.batch(writes);
+  return results[0].meta.changes === 1;
+}
+
 /** One dispatcher pass: place the calls that are due now, at most MAX_PER_TICK, closest due date first. */
 export async function dispatchTick(env: Env, now: Date, place: Placer = placeCall):
   Promise<{ placed: number; skipped: Record<string, number> }> {
@@ -78,18 +124,18 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
   const wallNow = Date.now();
   const lockRes = await db.prepare(`INSERT INTO settings (key, value) VALUES ('_dispatch_lock', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE CAST(json_extract(value, '$.until') AS INTEGER) <= ?`)
-    .bind(JSON.stringify({ token: lockToken, until: wallNow + 30_000 }), wallNow).run();
+    .bind(JSON.stringify({ token: lockToken, until: wallNow + DISPATCH_LEASE_MS }), wallNow).run();
   if (lockRes.meta.changes !== 1) return { placed: 0, skipped: { locked: 1 } };
 
   try {
-    return await runDispatchTick(env, now, place);
+    return await runDispatchTick(env, now, place, lockToken);
   } finally {
     await db.prepare("DELETE FROM settings WHERE key = '_dispatch_lock' AND json_extract(value, '$.token') = ?")
       .bind(lockToken).run().catch(() => {});
   }
 }
 
-async function runDispatchTick(env: Env, now: Date, place: Placer):
+async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: string):
   Promise<{ placed: number; skipped: Record<string, number> }> {
   const db = env.DB;
   const s = await getSettings(db);
@@ -111,6 +157,8 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
     return { placed: 0, skipped: { insufficient_balance: 1 } };
   }
 
+  if (await submissionPause(db, s, now)) return { placed: 0, skipped: { submission_paused: 1 } };
+
   const today = istDate(now);
   const nowMs = now.getTime();
   const batches = (await db.prepare("SELECT * FROM batches WHERE state IN ('approved', 'calling')").all<BatchRow>()).results;
@@ -122,7 +170,7 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
   // Test mode rehearses each customer once per batch on the test number, and leaves their tries alone.
   const test = s.callTestMode;
   const rehearsed = test ? new Set((await db.prepare(`SELECT c.batch_id || '|' || j.value AS k FROM calls c, json_each(c.policy_nos) j
-      WHERE c.kind = 'customer' AND c.batch_id IN (SELECT id FROM batches WHERE state IN ('approved', 'calling'))`)
+      WHERE c.kind = 'customer' AND ${notRejectedPlacement('c')} AND c.batch_id IN (SELECT id FROM batches WHERE state IN ('approved', 'calling'))`)
     .all<{ k: string }>()).results.map((r) => r.k)) : new Set<string>();
   const finished: string[] = [];
   const stale: string[] = [];
@@ -183,8 +231,13 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
     return da === dbb ? a[0].f.policy.name.localeCompare(b[0].f.policy.name) : da < dbb ? -1 : 1;
   });
 
-  const inFlightMobiles = new Set((await db.prepare(`SELECT DISTINCT mobile FROM calls
-      WHERE kind = 'customer' AND result_at IS NULL AND disposition IS NULL`).all<{ mobile: string }>()).results.map((r) => normMobile(r.mobile) || r.mobile));
+  const inFlight = (await db.prepare(`SELECT mobile, dialled_number FROM calls
+      WHERE kind = 'customer' AND result_at IS NULL AND disposition IS NULL`).all<{ mobile: string; dialled_number: string }>()).results;
+  const inFlightMobiles = new Set(inFlight.map(r => normMobile(r.mobile) || r.mobile));
+  // Every rehearsal rings the SAME destination, even when the selected customers differ.
+  if (test && inFlight.some(r => normMobile(r.dialled_number) === normMobile(s.testNumber))) {
+    return { placed: 0, skipped: { in_flight: 1 } };
+  }
 
   let placed = 0;
   for (const planned of ordered) {
@@ -199,6 +252,14 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
       skip('insufficient_balance');
       break;
     }
+    // Stop this tick if the lease was lost or the operator changed safety/settings.
+    // Next tick will use the fresh configuration (notably test/live mode).
+    const leaseNow = Date.now();
+    const lease = await db.prepare(`UPDATE settings SET value = ? WHERE key = '_dispatch_lock'
+        AND json_extract(value, '$.token') = ? AND CAST(json_extract(value, '$.until') AS INTEGER) > ?`)
+      .bind(JSON.stringify({ token: lockToken, until: leaseNow + DISPATCH_LEASE_MS }), lockToken, leaseNow).run();
+    if (lease.meta.changes !== 1) { skip('locked'); break; }
+    if (JSON.stringify(await getSettings(db)) !== JSON.stringify(s)) { skip('settings_changed'); break; }
     // A sync can arrive between two phone calls. Never reuse a changed group payload.
     const current = (await db.prepare(`SELECT p.* FROM policies p JOIN batches b ON b.id=p.batch_id
       WHERE b.state IN ('approved','calling') AND p.policy_no IN (SELECT value FROM json_each(b.policy_nos))
@@ -230,7 +291,7 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
       // Don't dial any member of a changed group on this tick.
       continue;
     }
-    if (!group.length) continue;
+    if (!group.length || group.length !== planned.length) continue;
     // Recheck consent, wrong-number and advisor holds just before submission, including
     // mutations made while another contact was being dialled. Do not dial a partial group.
     const refreshed = await loadPolicyFacts(db, current.filter(p => group.some(d => d.f.policy.policy_no === p.policy_no)));
@@ -246,7 +307,7 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
       continue;
     }
     if (!test && group.some(d => d.tryNo === 1)) {
-      const sameDay = await db.prepare("SELECT id FROM calls WHERE kind='customer' AND mobile=? AND dialled_number=mobile AND placed_at>=? LIMIT 1")
+      const sameDay = await db.prepare(`SELECT c.id FROM calls c WHERE c.kind='customer' AND c.mobile=? AND c.dialled_number=c.mobile AND c.placed_at>=? AND ${notRejectedPlacement('c')} LIMIT 1`)
         .bind(mobile, new Date(Date.parse(today+'T00:00:00+05:30')).toISOString()).first();
       if (sameDay) { skip('contact_today'); continue; }
     }
@@ -256,70 +317,82 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
     const callId = uid();
     const batchId = group[0].batch.id;
 
-    // Atomically claim policies before dialing so overlapping workers or retries never double-dial.
-    if (!test) {
-      const claimResults = await db.batch(group.map((d) => {
-        const prev = d.f.policy;
-        return db.prepare(`UPDATE policies SET cycle_attempts = cycle_attempts + 1, next_try_at = NULL, last_slot = ?
-            WHERE policy_no = ? AND cycle_attempts = ? AND ((? IS NULL AND next_try_at IS NULL) OR next_try_at = ?)`)
-          .bind(slot, prev.policy_no, prev.cycle_attempts, prev.next_try_at, prev.next_try_at);
-      }));
-      if (claimResults.some((r) => r.meta.changes !== 1)) {
-        skip('changed_before_call');
-        continue;
-      }
+    // The call journal and ALL policy claims are committed in one transaction.
+    // If any policy changed, the insert matches zero rows and no attempts change.
+    if (!await claimCustomerCall(db, {
+      callId, batchId, mobile, policies: group.map(d => d.f.policy), dialled: test ? s.testNumber : mobile,
+      at, slot, tryNo, test, lockToken, consentRequired: s.consentRequired,
+    })) {
+      skip('changed_before_call');
+      continue;
     }
-    await db.prepare(`INSERT INTO calls (id, batch_id, kind, mobile, policy_nos, sarvam_attempt_id, dialled_number, placed_at,
-        slot, try_no) VALUES (?, ?, 'customer', ?, ?, NULL, ?, ?, ?, ?)`)
-      .bind(callId, batchId, mobile, JSON.stringify(nos), test ? s.testNumber : mobile, at, slot, tryNo).run();
     inFlightMobiles.add(mobileKey);
 
     let attemptId: string;
     try {
-      ({ attemptId } = await place(env, s, { to: mobile, agent: 'customer', variables: variables(group, s, now),
+      ({ attemptId } = await place(env, s, { to: mobile, agent: 'customer', variables: variables(group.map(d => ({ ...d, f: refreshed.find(f => f.policy.policy_no === d.f.policy.policy_no)! })), s, now),
         webhookUrl: webhookUrl(env.PUBLIC_URL, env.WEBHOOK_SECRET) }));
     } catch (e) {
       const err = e as Error & Partial<SarvamError>;
-      console.error('placeCall failed', err.message);
+      console.error('placeCall failed', err.code ?? 'provider_error', err.status ?? 0);
       const code = err.code ?? 'provider_error';
-      if (code === 'insufficient_balance') {
+      if (err.ambiguous === false && (code === 'insufficient_balance' || code === 'invalid_config' || err.status === 429)) {
+        const balance = code === 'insufficient_balance';
+        const rateLimited = !balance && err.status === 429;
+        const detail = balance ? 'Sarvam credit balance exhausted (402)'
+          : rateLimited ? 'Sarvam rate limit: call not placed' : 'Sarvam configuration error: call not placed';
+        // The provider explicitly refused the submission. Restore the exact previous
+        // retry state, but never resurrect a cancelled/removed/renewed policy.
+        const restore = test ? [] : group.map(({ f, batch }) => {
+          const p = f.policy;
+          return db.prepare(`UPDATE policies SET cycle_attempts = ?, next_try_at = ?, last_slot = ?
+            WHERE policy_no = ? AND batch_id = ? AND renewed = 0 AND cycle_attempts = ?
+            AND last_slot = ? AND next_try_at IS NULL
+            AND EXISTS (SELECT 1 FROM batches b WHERE b.id = ? AND b.state IN ('approved','calling')
+              AND policies.policy_no IN (SELECT value FROM json_each(b.policy_nos))
+              AND policies.policy_no NOT IN (SELECT value FROM json_each(b.portal_skipped)))`)
+            .bind(p.cycle_attempts, p.next_try_at, p.last_slot, p.policy_no, batch.id, p.cycle_attempts + 1, slot, batch.id);
+        });
         await db.batch([
-          db.prepare("UPDATE calls SET disposition = 'result_unknown', needs_review = 1, summary = ? WHERE id = ?")
-            .bind('Sarvam credit balance exhausted (402)', callId),
-          db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('_sarvam_exhausted_at', ?)").bind(JSON.stringify(at)),
+          db.prepare("UPDATE calls SET disposition = 'result_unknown', connected = 0, result_at = ?, needs_review = 1, summary = ?, extracted = ? WHERE id = ?")
+            .bind(at, detail, JSON.stringify({ placementRejected: true, placementCode: code }), callId),
+          ...restore,
+          balance
+            ? db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('_sarvam_exhausted_at', ?)").bind(JSON.stringify(at))
+            : db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('_sarvam_submission_pause', ?)").bind(JSON.stringify({
+                until: new Date(nowMs + SUBMISSION_COOLDOWN_MS).toISOString(), config: customerConfigKey(s), reason: rateLimited ? 'rate_limit' : 'config',
+              })),
         ]);
-        await balanceTodo(db, now, 'Calling paused: Sarvam credit balance exhausted (402). Top up in Sarvam Billing.');
-        skip('insufficient_balance');
+        if (balance) await balanceTodo(db, now, 'Calling paused: Sarvam credit balance exhausted (402). Top up in Sarvam Billing.');
+        else {
+          const task = rateLimited ? 'Sarvam rate limit: the queue will retry after a short wait.' : 'Check Voice settings: Sarvam rejected the configuration.';
+          await db.prepare(`INSERT INTO todos (id, kind, detail, call_id, created_at)
+             SELECT ?, 'review_result', ?, ?, ? WHERE NOT EXISTS
+             (SELECT 1 FROM todos WHERE kind = 'review_result' AND detail = ? AND done_at IS NULL)`)
+            .bind(uid(), task, callId, at, task).run();
+        }
+        skip(balance ? 'insufficient_balance' : 'error');
         break;
       }
-      if (code === 'permanent_restriction') {
+      if (code === 'permanent_restriction' && err.ambiguous === false) {
         await db.batch([
-          db.prepare("UPDATE calls SET disposition = 'do_not_call', needs_review = 1, summary = ? WHERE id = ?")
-            .bind(`Permanent calling restriction: ${err.message.slice(0, 180)}`, callId),
-          db.prepare("UPDATE contacts SET do_not_call = 1, dnc_reason = 'restricted', dnc_at = COALESCE(dnc_at, ?), updated_at = ? WHERE mobile = ?")
-            .bind(at, at, mobile),
+          db.prepare("UPDATE calls SET disposition = ?, connected = 0, result_at = ?, needs_review = 1, summary = ? WHERE id = ?")
+            .bind(test ? 'result_unknown' : 'do_not_call', at, test ? 'Test number rejected by the provider' : 'Permanent calling restriction', callId),
+          ...(test ? [] : [db.prepare("UPDATE contacts SET do_not_call = 1, dnc_reason = 'restricted', dnc_at = COALESCE(dnc_at, ?), updated_at = ? WHERE mobile = ?")
+            .bind(at, at, mobile)]),
           db.prepare("INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at) VALUES (?, 'review_result', ?, ?, ?, ?, ?)")
-            .bind(uid(), mobile, nos.length === 1 ? nos[0] : null, `Call blocked by permanent restriction: ${err.message.slice(0, 160)}`, callId, at),
+            .bind(uid(), test ? null : mobile, !test && nos.length === 1 ? nos[0] : null, test ? 'Test number rejected: check test number settings.' : 'Call blocked by permanent restriction: check Sarvam Monitor.', callId, at),
         ]);
         skip('permanent_restriction');
+        if (test) break;
         continue;
-      }
-      if (code === 'invalid_config') {
-        await db.batch([
-          db.prepare("UPDATE calls SET disposition = 'result_unknown', needs_review = 1, summary = ? WHERE id = ?")
-            .bind(`Sarvam configuration error: ${err.message.slice(0, 180)}`, callId),
-          db.prepare("INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at) VALUES (?, 'review_result', ?, ?, ?, ?, ?)")
-            .bind(uid(), mobile, nos.length === 1 ? nos[0] : null, `Check Voice settings: ${err.message.slice(0, 160)}`, callId, at),
-        ]);
-        skip('error');
-        break;
       }
       // Ambiguous timeout / 5xx / network error: never blindly redial on the next tick.
       await db.batch([
         db.prepare("UPDATE calls SET disposition = 'result_unknown', needs_review = 1, summary = ? WHERE id = ?")
           .bind(`Call placement timed out or failed (${err.message.slice(0, 140)}) — check Sarvam Monitor before retrying`, callId),
         db.prepare("INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at) VALUES (?, 'review_result', ?, ?, ?, ?, ?)")
-          .bind(uid(), mobile, nos.length === 1 ? nos[0] : null, `Call placement timed out — check Sarvam Monitor before retrying`, callId, at),
+          .bind(uid(), test ? null : mobile, !test && nos.length === 1 ? nos[0] : null, `Call placement timed out — check Sarvam Monitor before retrying`, callId, at),
       ]);
       skip('error');
       continue;
@@ -339,20 +412,21 @@ async function runDispatchTick(env: Env, now: Date, place: Placer):
 export async function markUnknown(env: Env, now: Date): Promise<number> {
   const db = env.DB;
   const cutoff = new Date(now.getTime() - UNKNOWN_AFTER_MS).toISOString();
-  const rows = (await db.prepare(`SELECT c.id, c.mobile, c.policy_nos, COALESCE(k.display_name, '') AS name FROM calls c
+  const rows = (await db.prepare(`SELECT c.id, c.mobile, c.dialled_number, c.policy_nos, COALESCE(k.display_name, '') AS name FROM calls c
       LEFT JOIN contacts k ON k.mobile = c.mobile
       WHERE c.kind = 'customer' AND c.result_at IS NULL AND c.disposition IS NULL AND c.placed_at < ?`)
-    .bind(cutoff).all<{ id: string; mobile: string; policy_nos: string; name: string }>()).results;
+    .bind(cutoff).all<{ id: string; mobile: string; dialled_number: string; policy_nos: string; name: string }>()).results;
   if (!rows.length) return 0;
   const at = now.toISOString();
   await db.batch(rows.flatMap((r) => {
     const nos: string[] = JSON.parse(r.policy_nos || '[]');
+    const test = isTestCall(r);
     return [
       db.prepare("UPDATE calls SET disposition = 'result_unknown', needs_review = 1 WHERE id = ? AND disposition IS NULL").bind(r.id),
       db.prepare(`INSERT INTO todos (id, kind, mobile, policy_no, detail, call_id, created_at)
           VALUES (?, 'review_result', ?, ?, ?, ?, ?)`)
-        .bind(uid(), r.mobile, nos.length === 1 ? nos[0] : null,
-          `No result came back for the call to ${r.name || 'a customer'}: check it in Sarvam`, r.id, at),
+        .bind(uid(), test ? null : r.mobile, !test && nos.length === 1 ? nos[0] : null,
+          test ? 'No result came back for a test call: check it in Sarvam' : `No result came back for the call to ${r.name || 'a customer'}: check it in Sarvam`, r.id, at),
     ];
   }));
   return rows.length;

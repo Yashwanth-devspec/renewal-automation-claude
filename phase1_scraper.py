@@ -722,7 +722,7 @@ def _process_all_cards(page, ctx, df: pd.DataFrame, seen_ids: Optional[set] = No
             # ── Insured members — notice / book mode ─────────────────
             # View Insured Details lists every member (Adult 1, 2…, Child 1…) with
             # relation and DOB. The CSV's dob is the SELF member's (Adult 1 isn't
-            # always the proposer); every member goes to the customer book for birthdays.
+            # always the proposer); every member goes to the customer book.
             if not SKIP_DOB:
                 members = _read_members(page, policy_no)
                 if members:

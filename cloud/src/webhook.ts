@@ -1,5 +1,5 @@
 import { checkWebhook } from './auth';
-import { policiesByNo, uid } from './db';
+import { notRejectedPlacement, policiesByNo, uid } from './db';
 import { json } from './http';
 import { applyResult, isTestCall, normMobile } from './rules';
 import { parseResult } from './sarvam';
@@ -60,7 +60,7 @@ export async function sarvamWebhook(req: Request, env: Env): Promise<Response> {
   const slot: Slot = (c.slot as Slot | null) ?? slotOf(placedAt) ?? 'morning';
   const earliestDue = policies.map((p) => p.to_date).sort()[0] ?? istDate(placedAt);
   const tried = (await db.prepare(`SELECT DISTINCT c.id, c.slot, c.placed_at FROM calls c, json_each(c.policy_nos) j
-      WHERE c.kind = 'customer' AND c.id != ? AND j.value IN (SELECT value FROM json_each(?))
+      WHERE c.kind = 'customer' AND c.dialled_number = c.mobile AND ${notRejectedPlacement('c')} AND c.id != ? AND j.value IN (SELECT value FROM json_each(?))
       AND c.placed_at < ? AND c.placed_at >= ? AND c.slot IS NOT NULL ORDER BY c.placed_at`)
     .bind(c.id, c.policy_nos, c.placed_at, `${addDays(earliestDue, -30)}T00:00:00.000Z`)
     .all<{ slot: Slot }>()).results.map((x) => x.slot);

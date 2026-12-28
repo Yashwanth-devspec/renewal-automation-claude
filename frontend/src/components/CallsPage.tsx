@@ -57,7 +57,7 @@ type Todo = {
 type RecentCall = {
   id: string, kind: string, name: string, placed_at: string, connected: number | null,
   duration_sec: number | null, disposition: string | null, summary: string | null, language: string | null,
-  needs_review: number, try_no: number | null, test?: boolean,
+  placement_rejected?: boolean, needs_review: number, try_no: number | null, test?: boolean,
   batch_id?: string | null, policy_nos?: string,
   cost_paise?: number, cost_inr?: number, cost_status?: 'confirmed' | 'unconnected' | 'in_flight' | 'unknown_duration',
   payment_context?: string | null, greeting_disconnect?: boolean, elapsed_sec?: number | null, result_delayed?: boolean,
@@ -72,11 +72,11 @@ type Overview = {
   payments_due: Payment[], insurer_claims?: InsurerClaim[], call_back: Todo[], todos: Todo[], recent_calls: RecentCall[],
   month_spend_inr: number, in_flight_spend_inr?: number, pending_calls_est_inr?: number,
   budget_inr: number, cost_per_minute_inr?: number, reserve_per_call_inr?: number, rented_number_monthly_inr?: number,
-  unknown_duration_calls?: number, analytics?: CallAnalytics,
+  unknown_duration_calls?: number, unknown_duration_reserve_inr?: number, analytics?: CallAnalytics,
   sarvam_balance_inr?: number | null, sarvam_balance_entered_inr?: number | null,
   sarvam_balance_at?: string | null, sarvam_low_balance_inr?: number, sarvam_exhausted_at?: string | null,
   customer_agent_version?: number, dad_agent_version?: number,
-  missing_voice_config?: string[],
+  missing_voice_config?: string[], submission_pause?: string | null,
   test_mode: boolean, last_scrape_at: string | null,
 }
 type CallsTab = 'overview' | 'plan' | 'queue' | 'followups' | 'history'
@@ -173,7 +173,7 @@ const when = (iso: string | null) => iso ? new Date(iso).toLocaleString('en-IN',
 const todayYmd = () => new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Kolkata', year:'numeric', month:'2-digit',day:'2-digit'}).format(new Date()) // IST
 const daysLeft = (ymd: string) => Math.round((new Date(`${ymd}T00:00:00`).getTime() - new Date(`${todayYmd()}T00:00:00`).getTime()) / 86400000)
 const ago = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 10 ? 'just now' : s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago` }
-const testOutcome = (d: string) => d === 'test_waiting' ? 'ringing / waiting for result' : d === 'test_done' ? 'done' : OUTCOME[d] ?? d
+const testOutcome = (d: string) => d === 'test_waiting' ? 'awaiting result' : d === 'test_done' ? 'done' : OUTCOME[d] ?? d
 const outcome = (o: Outcome) => (o?.disposition ? `${OUTCOME[o.disposition] ?? o.disposition} (${day(o.at.slice(0, 10))})` : '')
 
 function Section({ id, icon, title, sub, children, right }: { id?: string, icon: React.ReactNode, title: string, sub?: string, children: React.ReactNode, right?: React.ReactNode }) {
@@ -477,7 +477,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const estSelectedCostInr = selectedGroups.length * typicalPerCallInr
   const estReservedSelectionInr = selectedGroups.length * reservePerCallInr
   const estRemainingBalanceInr = ov?.sarvam_balance_inr != null ? Math.max(0, ov.sarvam_balance_inr - estSelectedCostInr) : null
-  const budgetRemainingInr = ov ? Math.max(0, (ov.budget_inr ?? 0) - (ov.month_spend_inr ?? 0) - (ov.in_flight_spend_inr ?? 0)) : null
+  const budgetRemainingInr = ov ? Math.max(0, (ov.budget_inr ?? 0) - (ov.month_spend_inr ?? 0) - (ov.in_flight_spend_inr ?? 0) - (ov.unknown_duration_reserve_inr ?? 0)) : null
   const dates = cands.map(c => c.portal_seen_at).filter(Boolean).sort()
   const oldest = dates.length === cands.length ? dates[0] : null
   const planRestrictions = [
@@ -712,6 +712,9 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
           </span>
         </div>
       )}
+      {ov?.submission_pause && (
+        <div className="banner banner-warn"><AlertCircle size={16} /> Calls temporarily paused. {ov.submission_pause}. The queue will retry after a short wait; no customer attempts have been used by this rejection.</div>
+      )}
       {ov?.missing_voice_config && ov.missing_voice_config.length > 0 && (
         <div className="banner banner-warn">
           <AlertCircle size={16} /> Missing Sarvam settings on Worker: {ov.missing_voice_config.join(', ')}.{' '}
@@ -724,7 +727,8 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
           <span><Clock size={14} /> Last scrape: <b>{ov?.last_scrape_at ? when(ov.last_scrape_at) : 'No verified scrape'}</b></span>
           <span>
             <Wallet size={14} /> Est. monthly usage: <b>{rupeesExact(ov?.month_spend_inr ?? 0)}</b> confirmed
-            {(ov?.in_flight_spend_inr ?? 0) > 0 && <> + ~{rupeesExact(ov?.in_flight_spend_inr ?? 0)} reserved</>}
+            {(ov?.in_flight_spend_inr ?? 0) > 0 && <> + ~{rupeesExact(ov?.in_flight_spend_inr ?? 0)} pending</>}
+            {(ov?.unknown_duration_reserve_inr ?? 0) > 0 && <> + ~{rupeesExact(ov?.unknown_duration_reserve_inr ?? 0)} unresolved reserve</>}
             {' '}of <b>{rupees(ov?.budget_inr ?? 0)}</b>
             {(ov?.pending_calls_est_inr ?? 0) > 0 && <span className="desc"> · est. queued {rupeesExact(ov?.pending_calls_est_inr ?? 0)}</span>}
           </span>
@@ -854,7 +858,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
               </div>
               {(ov?.unknown_duration_calls ?? 0) > 0 && (
                 <p className="desc" style={{ marginTop: 8 }}>
-                  {ov?.unknown_duration_calls} call{ov?.unknown_duration_calls === 1 ? '' : 's'} had missing duration from Sarvam and {ov?.unknown_duration_calls === 1 ? 'is' : 'are'} excluded from average cost until reconciled.
+                  {ov?.unknown_duration_calls} call{ov?.unknown_duration_calls === 1 ? '' : 's'} had missing duration from Sarvam and {ov?.unknown_duration_calls === 1 ? 'is' : 'are'} excluded from average cost until reconciled.{(ov?.unknown_duration_reserve_inr ?? 0) > 0 ? ` A conservative ${rupeesExact(ov?.unknown_duration_reserve_inr ?? 0)} is reserved against the budget and estimated balance, not charged as actual usage.` : ''}
                 </p>
               )}
             </Section>
@@ -1195,7 +1199,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                           : c.try_no && c.kind === 'customer' ? <span className="desc"> · try {c.try_no}</span> : null}</td>
                       <td className="nowrap">{when(c.placed_at)}{c.duration_sec != null && <div className="row-sub">{c.duration_sec}s</div>}</td>
                       <td>{c.language ? LANGS[c.language] ?? c.language : ''}</td>
-                      <td>{c.disposition ? OUTCOME[c.disposition] ?? c.disposition : c.connected === null
+                      <td>{c.placement_rejected ? <span className="badge badge-amber">Call not placed</span> : c.disposition ? OUTCOME[c.disposition] ?? c.disposition : c.connected === null
                         ? (() => {
                             const sec = c.elapsed_sec ?? Math.max(0, Math.floor((Date.now() - Date.parse(c.placed_at)) / 1000))
                             const delayed = c.result_delayed || sec >= (ov?.delayed_result_sec ?? 600)

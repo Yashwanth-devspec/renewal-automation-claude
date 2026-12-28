@@ -1,7 +1,7 @@
 import { callCostPaise, estimatedSarvamBalancePaise, IN_FLIGHT_RESERVE_PAISE, monthRange, monthSpendSummary, paiseToInr, RENTED_NUMBER_MONTHLY_INR, TYPICAL_CALL_EST_PAISE } from './billing';
 import { coverage, evidence, lastRun, portalReason, portalTime, staleAtApproval, type PortalReason } from './portal';
-import { DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPolicyFacts, nowIso, policiesByNo,
-  putSettings, titleCase, uid } from './db';
+import { DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPolicyFacts, nowIso, notRejectedPlacement, policiesByNo,
+  putSettings, submissionPause, titleCase, uid } from './db';
 import { body, json, webhookUrl } from './http';
 import { bestSlot, callable, type Exclusion, FIRST_CALL_DAYS, isTestCall, MAX_TRIES, normMobile } from './rules';
 import { placeCall } from './sarvam';
@@ -134,8 +134,8 @@ interface CandidateOut extends PolicyRow {
 
 /** A planned contact must not be redialled in a new batch on the same day, while its retry is pending, or while reserved in another open batch. */
 async function contactHolds(db: D1Database, today: string): Promise<Map<string, 'contact_today' | 'retry_scheduled' | 'in_active_batch'>> {
-  const rows = (await db.prepare(`SELECT DISTINCT mobile, placed_at, result_at FROM calls WHERE kind='customer'
-    AND dialled_number=mobile AND ((result_at IS NULL AND disposition IS NULL) OR placed_at >= ?)`)
+  const rows = (await db.prepare(`SELECT DISTINCT c.mobile, c.placed_at, c.result_at FROM calls c WHERE c.kind='customer'
+    AND c.dialled_number=c.mobile AND ${notRejectedPlacement('c')} AND ((c.result_at IS NULL AND c.disposition IS NULL) OR c.placed_at >= ?)`)
     .bind(new Date(Date.parse(today+'T00:00:00+05:30')).toISOString())
     .all<{mobile:string; placed_at:string; result_at:string|null}>()).results;
   const holds = new Map<string, 'contact_today' | 'retry_scheduled' | 'in_active_batch'>(rows.map(r => [normMobile(r.mobile), 'contact_today']));
@@ -470,15 +470,23 @@ function elapsedSecSince(placedAt: string | null | undefined, nowMs: number): nu
   return Math.max(0, Math.floor((nowMs - ms) / 1000));
 }
 
+async function queuePauseReason(db: D1Database, s: Settings, now: Date, reservedPaise: number): Promise<string | null> {
+  if (reservedPaise + IN_FLIGHT_RESERVE_PAISE > Math.round(s.budgetInr * 100)) return 'Monthly calling budget reached';
+  const balance = await estimatedSarvamBalancePaise(db, s);
+  const exhausted = await db.prepare("SELECT value FROM settings WHERE key = '_sarvam_exhausted_at'").first();
+  if (exhausted || (balance !== null && balance < IN_FLIGHT_RESERVE_PAISE)) return 'Sarvam credit balance too low';
+  return submissionPause(db, s, now);
+}
+
 async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings: Settings, latest: Map<string, string>,
-  budgetBlocked: boolean, now: Date) {
+  pauseReason: string | null, now: Date) {
   const nos: string[] = JSON.parse(b.policy_nos);
   const excluded: Record<string, string> = JSON.parse(b.dad_excluded);
   const skipped = new Set<string>(JSON.parse(b.portal_skipped || '[]'));
   const facts = await loadPolicyFacts(db, await policiesByNo(db, nos));
   const tested = new Map((await db.prepare(`SELECT j.value AS policy_no, COALESCE(c.disposition,
         CASE WHEN c.result_at IS NULL THEN 'test_waiting' ELSE 'test_done' END) AS d
-      FROM calls c, json_each(c.policy_nos) j WHERE c.batch_id = ? AND c.kind = 'customer' AND c.dialled_number != c.mobile
+      FROM calls c, json_each(c.policy_nos) j WHERE c.batch_id = ? AND c.kind = 'customer' AND c.dialled_number != c.mobile AND ${notRejectedPlacement('c')}
       ORDER BY c.placed_at`).bind(b.id).all<{ policy_no: string; d: string }>()).results.map((r) => [r.policy_no, r.d]));
   const active = ['approved', 'calling'].includes(b.state);
   const activeCalls = active ? (await db.prepare(`SELECT COUNT(*) AS n FROM calls WHERE batch_id = ? AND kind = 'customer'
@@ -486,7 +494,7 @@ async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings:
 
   const attempted = new Map((await db.prepare(`SELECT j.value AS policy_no, c.disposition, c.placed_at, c.result_at, c.needs_review, c.extracted
       FROM calls c, json_each(c.policy_nos) j WHERE c.batch_id=? AND c.kind='customer'
-      AND c.dialled_number=c.mobile ORDER BY c.placed_at`).bind(b.id)
+      AND c.dialled_number=c.mobile AND ${notRejectedPlacement('c')} ORDER BY c.placed_at`).bind(b.id)
       .all<{policy_no:string; disposition:Disposition|null; placed_at:string; result_at:string|null; needs_review:number; extracted:string|null}>()).results.map(r => [r.policy_no,r]));
   const states = new Map<string, string[]>();
   const pendingMobiles = new Set<string>();
@@ -505,7 +513,7 @@ async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings:
       if (!active || !f || p.batch_id !== b.id || p.renewed || skipped.has(no) || no in excluded || tested.has(no)) return {};
       const first = settings.callTestMode || !p.cycle_attempts;
       if (!first && (!p.next_try_at || p.cycle_attempts >= MAX_TRIES)) return {};
-      if (budgetBlocked) return { call_hold: 'Monthly budget reached' };
+      if (pauseReason) return { call_hold: pauseReason };
       const check = nextCallCheck(now, settings.noSundayCalls, bestSlot(f.contact), first ? null : p.next_try_at);
       const day = istDate(check);
       if (portalReason(p, latest, day)) return { call_hold: 'Fresh scrape needed before calling' };
@@ -564,8 +572,8 @@ async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings:
   if (b.state === 'awaiting_dad') {
     etaReason = 'Waiting for Dad’s approval before scheduling calls';
   } else if (active) {
-    if (budgetBlocked) {
-      etaReason = 'Paused: monthly calling budget reached';
+    if (pauseReason) {
+      etaReason = `Paused: ${pauseReason}`;
     } else if (!earliestTimes.length) {
       etaReason = activeCalls > 0 ? 'Waiting for in-progress calls to finish' : pendingCount > 0 ? 'Waiting on portal check or eligibility' : 'All calls in this batch are finished';
     } else {
@@ -618,8 +626,8 @@ export async function getBatchById(_req: Request, env: Env, params: Record<strin
   if (!b) return json({ error: 'unknown batch' }, 404);
   const now = new Date();
   const [settings, latest, spend] = await Promise.all([getSettings(db), coverage(db), monthSpendSummary(db, now)]);
-  const budgetBlocked = spend.totalReservedPaise >= Math.round(settings.budgetInr * 100);
-  return json(await buildBatchDetail(db, b, env, settings, latest, budgetBlocked, now));
+  const pauseReason = await queuePauseReason(db, settings, now, spend.totalReservedPaise);
+  return json(await buildBatchDetail(db, b, env, settings, latest, pauseReason, now));
 }
 
 export async function listBatches(_req: Request, env: Env): Promise<Response> {
@@ -632,8 +640,8 @@ export async function listBatches(_req: Request, env: Env): Promise<Response> {
   if (!rows.length) return json({ batches: [] });
   const now = new Date();
   const [settings, latest, spend] = await Promise.all([getSettings(db), coverage(db), monthSpendSummary(db, now)]);
-  const budgetBlocked = spend.totalReservedPaise >= Math.round(settings.budgetInr * 100);
-  const batches = await Promise.all(rows.map((b) => buildBatchDetail(db, b, env, settings, latest, budgetBlocked, now)));
+  const pauseReason = await queuePauseReason(db, settings, now, spend.totalReservedPaise);
+  const batches = await Promise.all(rows.map((b) => buildBatchDetail(db, b, env, settings, latest, pauseReason, now)));
   return json({ batches });
 }
 
@@ -644,10 +652,10 @@ export async function currentBatch(_req: Request, env: Env): Promise<Response> {
   if (!b) return json({ batch: null, policies: [], batches: [] });
   const now = new Date();
   const [settings, latest, spend] = await Promise.all([getSettings(db), coverage(db), monthSpendSummary(db, now)]);
-  const budgetBlocked = spend.totalReservedPaise >= Math.round(settings.budgetInr * 100);
-  const primary = await buildBatchDetail(db, b, env, settings, latest, budgetBlocked, now);
+  const pauseReason = await queuePauseReason(db, settings, now, spend.totalReservedPaise);
+  const primary = await buildBatchDetail(db, b, env, settings, latest, pauseReason, now);
   const otherOpen = openRows.slice(1);
-  const others = await Promise.all(otherOpen.map((row) => buildBatchDetail(db, row, env, settings, latest, budgetBlocked, now)));
+  const others = await Promise.all(otherOpen.map((row) => buildBatchDetail(db, row, env, settings, latest, pauseReason, now)));
   return json({ ...primary, batches: [primary, ...others] });
 }
 
@@ -786,6 +794,7 @@ export async function overview(req: Request, env: Env): Promise<Response> {
         cost_paise: est.paise,
         cost_inr: paiseToInr(est.paise),
         cost_status: est.status,
+        placement_rejected: ex.placementRejected === true,
         payment_context: policyPaymentContext(ex, null),
         greeting_disconnect: ex.greetingDisconnect === true,
         elapsed_sec: elapsedSec,
@@ -796,7 +805,7 @@ export async function overview(req: Request, env: Env): Promise<Response> {
 
   const [mFrom, mTo] = monthRange(now);
   const monthCalls = (await db.prepare(`SELECT kind, mobile, dialled_number, connected, duration_sec, disposition, result_at
-      FROM calls WHERE placed_at >= ? AND placed_at < ?`).bind(mFrom, mTo)
+      FROM calls c WHERE placed_at >= ? AND placed_at < ? AND ${notRejectedPlacement('c')}`).bind(mFrom, mTo)
     .all<{ kind: string; mobile: string; dialled_number: string; connected: number | null; duration_sec: number | null; disposition: string | null; result_at: string | null }>()).results;
   const realConnectedDurs: number[] = [];
   let realConnectedPaise = 0;
@@ -890,6 +899,7 @@ export async function overview(req: Request, env: Env): Promise<Response> {
     in_flight_spend_inr: spend.inFlightInr,
     pending_calls_est_inr: paiseToInr(pendingContacts * TYPICAL_CALL_EST_PAISE),
     unknown_duration_calls: spend.unknownDurationCalls,
+    unknown_duration_reserve_inr: spend.unknownDurationReserveInr,
     rented_number_monthly_inr: RENTED_NUMBER_MONTHLY_INR,
     budget_inr: s.budgetInr,
     cost_per_minute_inr: paiseToInr(TYPICAL_CALL_EST_PAISE),
@@ -909,6 +919,7 @@ export async function overview(req: Request, env: Env): Promise<Response> {
     sarvam_balance_at: s.sarvamBalanceAt,
     sarvam_low_balance_inr: s.sarvamLowBalanceInr,
     sarvam_exhausted_at: sarvamExhaustedAt,
+    submission_pause: await submissionPause(db, s, now),
     customer_agent_version: s.customerAgentVersion,
     dad_agent_version: s.dadAgentVersion,
     customer_agent_id: s.customerAgentId,

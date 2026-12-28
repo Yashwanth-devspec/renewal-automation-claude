@@ -63,7 +63,7 @@ class CustomerBook(unittest.TestCase):
         self.assertEqual(cards[0]["policies"], 2)
         self.assertEqual(cards[0]["next_status"]["key"], "due", "the sooner policy decides the card")
 
-    def test_every_insured_member_is_kept_for_birthdays(self):
+    def test_every_insured_member_is_kept(self):
         self.scrape([{"name": "G N V RAVI KUMAR", "policy_no": "1111000000000009", "mobile": "9000000001",
                       "expiry_date": IN_10_DAYS, "dob": "27/05/1983"}])
         path = os.path.join(self.dir, "scrape_members.csv")

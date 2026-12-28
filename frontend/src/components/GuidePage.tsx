@@ -105,14 +105,9 @@ export default function GuidePage({ onOpenSettings, onOpenDashboard }: Props) {
           "Read from portal" fills it (nothing is sent); uploading the portal's premium report links renewed policies to
           last year's. Every notice/reminder run also updates it.
         </Para>
-        <Para title="Birthday wishes">
-          Every insured member's date of birth is read from the portal (View Insured Details). On the day, the Dashboard
-          shows "Birthdays today" — check the list, then Send wishes: a greeting card and a short wish, never any renewal
-          content, once a year per person. Turn it on in Settings for <b>one computer only</b>.
-        </Para>
         <Para title="Sync between computers">
-          With sync on (Settings), every computer keeps the same customer book, the same "already sent" list and the same
-          "already wished" list — through your Google Drive, encrypted. So a notice sent from one laptop is known on the
+          With sync on (Settings), every computer keeps the same customer book and the same
+          "already sent" list — through your Google Drive, encrypted. So a notice sent from one laptop is known on the
           other before it sends anything. Google Drive must be running on each computer. PDFs stay on the computer that
           downloaded them (Dashboard → Open PDFs folder).
         </Para>
@@ -171,7 +166,7 @@ export default function GuidePage({ onOpenSettings, onOpenDashboard }: Props) {
         </Faq>
         <Faq q="Where is my data kept?">
           On this computer, in the Star Renewals data folder — installing an update never touches it. With sync on, the
-          customer book and the sent/wished lists are also shared (encrypted) with your other computers through Google
+          customer book and the send history are also shared (encrypted) with your other computers through Google
           Drive. Renewal PDFs: Dashboard → Open PDFs folder.
         </Faq>
       </Section>

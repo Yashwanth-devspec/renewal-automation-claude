@@ -50,8 +50,15 @@ export class SarvamError extends Error {
   }
 }
 
-const PERMANENT_RESTRICTION_RE = /\b(ndnc|dnd|trai|blacklist\w*|blocked|restricted|invalid|unallocated|not in service)\b/i;
-const INVALID_NUMBER_RE = /\b(invalid|unallocated|not in service)\b/i;
+// Only explicit recipient-number errors may flag a contact. Words such as
+// "invalid" or "blocked" also describe an API key, version or connection.
+const INVALID_NUMBER_RE = /\b(?:invalid|unallocated)\s+(?:(?:user|recipient|destination|customer|mobile|phone|telephone)\s+)*(?:number|user_phone_number)\b|\b(?:user_phone_number|(?:recipient|destination|customer|mobile|phone|telephone)\s+number)\b.{0,30}\b(?:invalid|unallocated|not in service)\b/i;
+const PERMANENT_RESTRICTION_RE = /\b(?:ndnc|dnd|do not call)\b|\b(?:recipient|destination|customer|mobile|phone|telephone)\s+number\b.{0,35}\b(?:blacklisted|blocked|restricted)\b/i;
+const CONFIG_FAILURE_RE = /\b(?:app[_ ](?:id|version)|agent[_ ](?:id|version|phone(?:[_ ]number)?)|connection[_ ]id|api[_ ]key|configuration|authentication|authorization)\b/i;
+function numberFailure(reason: string): 'wrong_number' | 'do_not_call' | null {
+  if (CONFIG_FAILURE_RE.test(reason)) return null;
+  return INVALID_NUMBER_RE.test(reason) ? 'wrong_number' : PERMANENT_RESTRICTION_RE.test(reason) ? 'do_not_call' : null;
+}
 
 /** Sarvam's instant outbound call (docs: voice-agents/api/instant-outbound/create). */
 export async function placeCall(env: Env, s: Settings, req: PlaceCall): Promise<{ attemptId: string }> {
@@ -104,7 +111,7 @@ export async function placeCall(env: Env, s: Settings, req: PlaceCall): Promise<
     if (res.status >= 500 || res.status === 429) {
       throw new SarvamError(msg, res.status, 'provider_error', res.status >= 500);
     }
-    if (PERMANENT_RESTRICTION_RE.test(detail)) {
+    if (numberFailure(detail)) {
       throw new SarvamError(msg, res.status, 'permanent_restriction', false);
     }
     throw new SarvamError(msg, res.status, 'invalid_config', false);
@@ -193,6 +200,7 @@ function transcriptText(v: unknown): string {
   if (Array.isArray(v)) {
     return v.map((t) => {
       if (typeof t === 'string') return t;
+      if (!t || typeof t !== 'object') return '';
       const o = t as Record<string, unknown>;
       return `${o.role ?? o.speaker ?? ''}: ${o.en_text ?? o.text ?? o.content ?? o.message ?? ''}`;
     }).join('\n');
@@ -249,14 +257,18 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
   if (!connected) {
     const why = text(p.failure_reason);
     if (why && !r.summary) r.summary = `Call could not be placed: ${why}`;
-    if (why && PERMANENT_RESTRICTION_RE.test(why)) {
-      if (INVALID_NUMBER_RE.test(why)) {
+    const restriction = why ? numberFailure(why) : null;
+    if (restriction) {
+      if (restriction === 'wrong_number') {
         r.disposition = 'wrong_number';
       } else {
         r.disposition = 'do_not_call';
         r.dncRequested = true;
       }
       r.confident = true;
+    } else if (why && CONFIG_FAILURE_RE.test(why)) {
+      r.disposition = 'result_unknown';
+      r.confident = false;
     } else if (knownMiss || p.connected !== undefined) {
       r.disposition = knownMiss ? NOT_CONNECTED[status] : 'no_answer';
       r.confident = true;

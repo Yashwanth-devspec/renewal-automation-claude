@@ -192,9 +192,6 @@ TEST_NUMBER    = ""
 # settings survive redeploys. Values there override the defaults above.
 import json as _json
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
-# Birthday wishes go from ONE computer only (dad's laptop), so nobody is wished twice
-# from two computers — each computer's "already wished" list is its own.
-BIRTHDAY_SENDER = False
 
 # ─────────────────────────────────────────────
 # VOICE CALLING (the cloud helper in cloud/ places the calls)
@@ -220,7 +217,7 @@ SARVAM_CONNECTION_ID    = ""  # Sarvam → Deploy → Phone Numbers: the connect
 SARVAM_AGENT_NUMBER     = ""  # the rented number, e.g. 080…
 
 EDITABLE_SETTINGS = ("SAFE_TEST_MODE", "TEST_NUMBER", "ADVISOR_NAME", "ADVISOR_TITLE", "ADVISOR_COMPANY",
-                     "ADVISOR_PHONE", "WHATSAPP_MESSAGE", "REMINDER_MESSAGE", "BIRTHDAY_SENDER",
+                     "ADVISOR_PHONE", "WHATSAPP_MESSAGE", "REMINDER_MESSAGE",
                      "VOICE_WORKER_URL", "VOICE_TOKEN", "CALL_TEST_MODE", "CONSENT_REQUIRED", "DAD_PHONE", "DAD_LANG",
                      "OPERATOR_PHONE", "NO_SUNDAY_CALLS", "CALL_BUDGET_INR", "CALL_BENEFIT_LINES",
                      "SARVAM_CUSTOMER_AGENT", "SARVAM_DAD_AGENT", "SARVAM_CUSTOMER_VERSION", "SARVAM_DAD_VERSION",

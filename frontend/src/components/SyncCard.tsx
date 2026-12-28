@@ -62,7 +62,7 @@ export default function SyncCard() {
       <h3><RefreshCw size={18} color="#005e56" /> Sync between computers</h3>
       <p className="sub">
         Keeps <b>one customer register</b> on every computer (dad's laptop, your Mac): customers, family members and
-        birthdays, send history and birthday wishes. Wait for both computers to sync before switching devices. It goes through a shared
+        send history. Wait for both computers to sync before switching devices. It goes through a shared
         Google Drive folder, <b>encrypted with your passphrase</b>: Google only ever sees scrambled files.
       </p>
 

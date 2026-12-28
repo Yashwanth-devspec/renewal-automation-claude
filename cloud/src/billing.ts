@@ -27,7 +27,7 @@ export interface CallCostEstimate {
  * - Confirmed unconnected calls cost 0 paise.
  * - Connected calls (or calls with valid positive duration) cost:
  *     ceil(duration / 60) * 350 + ceil(duration / 30) * 20
- * - In-flight calls (no result yet and no disposition) reserve 390 paise.
+ * - In-flight calls (no result yet and no disposition) reserve 780 paise.
  * - Connected or ambiguous calls with missing/invalid duration are flagged `unknown_duration`
  *   rather than silently treated as confirmed zero-cost.
  */
@@ -74,6 +74,7 @@ export interface MonthSpendSummary {
   inFlightInr: number;
   totalReservedPaise: number;
   unknownDurationCalls: number;
+  unknownDurationReserveInr: number;
 }
 
 export async function monthSpendSummary(db: D1Database, now: Date): Promise<MonthSpendSummary> {
@@ -96,8 +97,9 @@ export async function monthSpendSummary(db: D1Database, now: Date): Promise<Mont
     inFlightPaise,
     confirmedInr: paiseToInr(confirmedPaise),
     inFlightInr: paiseToInr(inFlightPaise),
-    totalReservedPaise: confirmedPaise + inFlightPaise,
+    totalReservedPaise: confirmedPaise + inFlightPaise + unknownDurationCalls * IN_FLIGHT_RESERVE_PAISE,
     unknownDurationCalls,
+    unknownDurationReserveInr: paiseToInr(unknownDurationCalls * IN_FLIGHT_RESERVE_PAISE),
   };
 }
 
@@ -110,6 +112,7 @@ export async function estimatedSarvamBalancePaise(db: D1Database, s: Settings): 
   for (const r of rows) {
     const est = callCostPaise(r);
     if (est.status === 'confirmed' || est.status === 'in_flight') usedPaise += est.paise;
+    else if (est.status === 'unknown_duration') usedPaise += IN_FLIGHT_RESERVE_PAISE;
   }
   return Math.max(0, Math.round(s.sarvamBalanceInr * 100) - usedPaise);
 }

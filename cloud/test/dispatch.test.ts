@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { dispatchTick, markUnknown, purgeOldTranscripts } from '../src/dispatch';
+import { claimCustomerCall, dispatchTick, markUnknown, purgeOldTranscripts } from '../src/dispatch';
+import type { PolicyRow } from '../src/types';
 import { policyFacts } from '../src/rules';
 import { type PlaceCall, SarvamError } from '../src/sarvam';
-import { fakeMobile, policyRow, reset, testEnv } from './helpers';
+import { call, fakeMobile, policyRow, reset, testEnv } from './helpers';
 
 const DB = () => testEnv.DB;
 const MON_1030 = new Date('2026-12-21T05:00:00.000Z'); // Monday 10:30 IST, morning slot
@@ -304,6 +305,28 @@ describe('dispatchTick — test mode is a rehearsal that leaves customers untouc
     expect(await batchState()).toBe('calling');
   });
 
+  it('waits for a previous rehearsal to finish even for another selected customer', async () => {
+    await contact(1); await contact(2); await policy('A', 1); await policy('B', 2); await batch(['A', 'B']);
+    expect((await tick()).placed).toBe(1);
+    expect((await tick(new Date(MON_1030.getTime() + 5 * 60e3))).placed).toBe(0);
+    expect(placed).toHaveLength(1);
+    await DB().prepare("UPDATE calls SET result_at = ?, disposition = 'no_answer'").bind(MON_1030.toISOString()).run();
+    expect((await tick(new Date(MON_1030.getTime() + 10 * 60e3))).placed).toBe(1);
+    expect(placed).toHaveLength(2);
+  });
+
+  it('never marks the real customer as restricted when the test number is blocked', async () => {
+    await contact(1); await policy('A', 1); await batch(['A']);
+    const result = await dispatchTick(testEnv, MON_1030, async () => {
+      throw new SarvamError('Test number registered under NDNC', 403, 'permanent_restriction', false);
+    });
+    expect(result.skipped.permanent_restriction).toBe(1);
+    expect(await DB().prepare('SELECT do_not_call FROM contacts').first('do_not_call')).toBe(0);
+    expect(await pol('A')).toMatchObject({ cycle_attempts: 0, next_try_at: null });
+    expect((await calls())[0]).toMatchObject({ connected: 0, disposition: 'result_unknown' });
+    expect(await DB().prepare('SELECT mobile FROM todos').first('mobile')).toBeNull();
+  });
+
   it('each customer is rehearsed once per batch; the batch then finishes', async () => {
     await contact(1); await policy('A', 1); await batch(['A']);
     await tick();
@@ -400,6 +423,14 @@ describe('dispatchTick — reliability and balance protection', () => {
     const r2 = await tick(new Date(MON_1030.getTime() + 5 * 60e3));
     expect(r2.placed).toBe(0);
     expect(r2.skipped.insufficient_balance).toBe(1);
+    expect(await pol('P1')).toMatchObject({ cycle_attempts: 0, next_try_at: null });
+    expect((await calls())[0]).toMatchObject({ connected: 0, result_at: MON_1030.toISOString() });
+    // A real top-up through the settings endpoint clears the hold and the same
+    // approved contact remains eligible for its original first attempt.
+    await call('/api/settings', { method: 'PUT', body: JSON.stringify({ sarvamBalanceInr: 100 }) });
+    expect((await tick(new Date(MON_1030.getTime() + 10 * 60e3))).placed).toBe(2);
+    expect(placed.map(r => r.to)).toContain(fakeMobile(1));
+    expect((await pol('P1'))?.cycle_attempts).toBe(1);
   });
 
   it('halts tick on 422 invalid agent version/config and records a review todo', async () => {
@@ -415,6 +446,39 @@ describe('dispatchTick — reliability and balance protection', () => {
     expect(r1.skipped.error).toBe(1);
     const todo = await DB().prepare("SELECT detail FROM todos WHERE kind = 'review_result'").first<string>('detail');
     expect(todo).toContain('Voice settings');
+    expect((await pol('P1'))?.cycle_attempts).toBe(0);
+    const later = new Date(MON_1030.getTime() + 5 * 60e3);
+    expect((await tick(later)).skipped.submission_paused).toBe(1);
+    // Correcting the version allows resumption immediately.
+    await setting('customerAgentVersion', 2);
+    expect((await tick(later)).placed).toBe(2);
+    expect((await pol('P1'))?.cycle_attempts).toBe(1);
+  });
+
+  it('restores every policy in a grouped retry when rate limited', async () => {
+    await contact(1);
+    const next = hoursBefore(MON_1030, 1);
+    await policy('A', 1, { cycle_attempts: 1, last_slot: 'lunch', next_try_at: next });
+    await policy('B', 1, { cycle_attempts: 1, last_slot: 'evening', next_try_at: next });
+    await batch(['A', 'B'], { state: 'calling' });
+    const res = await dispatchTick(testEnv, MON_1030, async () => {
+      throw new SarvamError('rate limit', 429, 'provider_error', false);
+    });
+    expect(res.placed).toBe(0);
+    expect(await pol('A')).toMatchObject({ cycle_attempts: 1, last_slot: 'lunch', next_try_at: next });
+    expect(await pol('B')).toMatchObject({ cycle_attempts: 1, last_slot: 'evening', next_try_at: next });
+    expect((await tick(new Date(MON_1030.getTime() + 5 * 60e3))).skipped.submission_paused).toBe(1);
+    expect((await tick(new Date(MON_1030.getTime() + 15 * 60e3))).placed).toBe(1);
+    expect((await pol('B'))?.cycle_attempts).toBe(2);
+  });
+
+  it('keeps ambiguous timeouts on advisor review even on the next day', async () => {
+    await contact(1); await policy('A', 1); await batch(['A']);
+    await dispatchTick(testEnv, MON_1030, async () => { throw new SarvamError('timeout', 0, 'timeout', true); });
+    const tomorrow = new Date(MON_1030.getTime() + 24 * 3600e3);
+    await DB().prepare("UPDATE policies SET cycle_attempts=0, portal_run_at=?, synced_at=?").bind(tomorrow.toISOString(), tomorrow.toISOString()).run();
+    expect((await tick(tomorrow)).placed).toBe(0);
+    expect(placed).toHaveLength(0);
   });
 
   it('prevents dialing the same mobile while a call is already in flight', async () => {
@@ -435,5 +499,42 @@ describe('dispatchTick — reliability and balance protection', () => {
     const [r1, r2] = await Promise.all([tick(), tick()]);
     expect(r1.placed + r2.placed).toBe(1);
     expect(r1.skipped.locked || r2.skipped.locked).toBe(1);
+  });
+});
+
+describe('atomic group claims and settings changes', () => {
+  it('never consumes any member when one policy changed after planning', async () => {
+    await contact(1); await policy('A', 1); await policy('B', 1); await batch(['A','B']);
+    const snapshot = (await DB().prepare('SELECT * FROM policies ORDER BY policy_no').all<PolicyRow>()).results;
+    await setting('_dispatch_lock', { token: 'test-lock', until: Date.now() + 120000 });
+    await DB().prepare("UPDATE policies SET renewed=1 WHERE policy_no='B'").run();
+    const claimed = await claimCustomerCall(DB(), {
+      callId: 'claim', batchId: 'b1', mobile: fakeMobile(1), policies: snapshot,
+      dialled: fakeMobile(1), at: MON_1030.toISOString(), slot: 'morning', tryNo: 1,
+      test: false, lockToken: 'test-lock', consentRequired: true,
+    });
+    expect(claimed).toBe(false);
+    expect((await pol('A'))?.cycle_attempts).toBe(0);
+    expect((await pol('B'))?.cycle_attempts).toBe(0);
+    expect(await calls()).toHaveLength(0);
+  });
+  it('does not start the next live call after test mode is enabled during a tick', async () => {
+    await contact(1); await contact(2); await policy('A', 1); await policy('B', 2); await batch(['A','B']);
+    const result = await dispatchTick(testEnv, MON_1030, async (env, s, req) => {
+      await setting('callTestMode', true);
+      return fakePlace(env,s,req);
+    });
+    expect(result.placed).toBe(1);
+    expect(result.skipped.settings_changed).toBe(1);
+    expect((await pol('B'))?.cycle_attempts).toBe(0);
+  });
+  it('keeps a missing rehearsal result out of live customer review holds', async () => {
+    await setting('callTestMode', true); await setting('testNumber', fakeMobile(99));
+    await contact(1); await policy('A', 1); await batch(['A']);
+    await tick();
+    await markUnknown(testEnv, new Date(MON_1030.getTime() + 3*3600e3));
+    const todos = await DB().prepare('SELECT mobile, policy_no FROM todos').all();
+    expect(todos.results).toEqual([{mobile:null, policy_no:null}]);
+    expect((await pol('A'))?.cycle_attempts).toBe(0);
   });
 });

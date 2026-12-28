@@ -3,7 +3,6 @@ from datetime import date, timedelta
 import unittest
 from unittest.mock import patch
 import config
-import birthday_card
 import phase2_whatsapp as wa
 import phase4_schedules as schedules
 
@@ -52,8 +51,3 @@ class Messages(unittest.TestCase):
         self.assertIn("₹5,10,000", captions[0])
         self.assertIn("Ravi", captions[1])
         self.assertIn("Asha", captions[1])
-
-    def test_birthday(self):
-        text = birthday_card.caption([row()], 0, "Shiva", "Example")
-        self.assertTrue(text.startswith("🎂 *Happy Birthday, Asha!*"))
-        self.assertTrue(text.endswith("💐\n\n*Shiva*"))

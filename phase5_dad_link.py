@@ -6,7 +6,7 @@ approved the calls without him — from the operator's own WhatsApp (its own Chr
 profile, "operator_whatsapp", separate from Dad's WhatsApp session).
 
 The dashboard writes DAD_LINK_JOB (JSON): {"to": "<10-digit mobile>", "text": "..."}.
-Same safety steps as the birthday wishes: WhatsApp must load, pass the self-check, and
+WhatsApp must load, pass the self-check, and
 the message must show as Sent. Test mode (SAFE_TEST_MODE) sends to the test number.
 """
 import json

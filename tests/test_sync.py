@@ -111,16 +111,6 @@ class TwoComputers(unittest.TestCase):
         self.assertEqual((again["added"], again["updated"], again["sent"]), (0, 0, 0))
         self.assertFalse(again["exported"], "nothing changed: nothing re-uploaded")
 
-    def test_birthday_wishes_are_shared(self):
-        self.dad.scrape([{"name": "RAVI", "policy_no": PNO, "mobile": "9000000001", "expiry_date": "23-10-2026"}])
-        conn = book.connect(self.dad.db)
-        book.record_wish(conn, "RAVI", "1980-10-19", "9000000001", 2026)
-        conn.close()
-        self.dad.sync()
-        self.mac.sync()
-        conn = book.connect(self.mac.db)
-        self.assertEqual(conn.execute("SELECT COUNT(*) FROM wishes").fetchone()[0], 1)
-        conn.close()
 
     def test_a_different_passphrase_is_refused_and_files_are_unreadable_without_it(self):
         self.dad.scrape([{"name": "RAVI", "policy_no": PNO, "mobile": "9000000001", "expiry_date": "23-10-2026"}])

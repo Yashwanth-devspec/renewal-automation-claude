@@ -1,4 +1,4 @@
-import { getSettings, uid } from './db';
+import { getSettings, notRejectedPlacement, uid } from './db';
 import type { Placer } from './dispatch';
 import { webhookUrl } from './http';
 import { normMobile } from './rules';
@@ -93,7 +93,7 @@ export async function eveningCall(env: Env, now: Date, place: Placer = placeCall
   const prev = await db.prepare(`SELECT MAX(placed_at) AS at FROM calls WHERE kind = 'dad_evening' AND try_no = 1
       AND placed_at < ?`).bind(startOfToday).first<{ at: string | null }>();
   const from = prev?.at ?? startOfToday;
-  const calls = (await db.prepare(`SELECT * FROM calls WHERE kind = 'customer' AND placed_at < ?
+  const calls = (await db.prepare(`SELECT * FROM calls c WHERE kind = 'customer' AND ${notRejectedPlacement('c')} AND placed_at < ?
       AND (placed_at >= ? OR result_at >= ?)`).bind(to, from, from).all<CallRow>()).results;
   const todos = (await db.prepare(`SELECT * FROM todos WHERE kind = 'call_back_dad' AND done_at IS NULL
       AND created_at >= ? AND created_at < ? ORDER BY created_at`).bind(from, to).all<TodoRow>()).results;

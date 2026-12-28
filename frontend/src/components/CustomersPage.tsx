@@ -268,7 +268,7 @@ function PolicyBlock({ p, needsMobile, onMobileSet }: { p: Policy, needsMobile: 
             <span key={m.label}>
               {m.name ? m.name.replace(/\b\w+/g, w => w[0] + w.slice(1).toLowerCase()) : m.label}
               <span style={{ color: 'var(--text-muted)' }}> · {m.relation ? m.relation[0] + m.relation.slice(1).toLowerCase() : '—'}
-                {' · '}{m.dob ? `🎂 ${nice(m.dob)}` : 'no date of birth'}</span>
+                {' · '}{m.dob ? `DOB ${nice(m.dob)}` : 'no date of birth'}</span>
             </span>
           ))}
         </div>

@@ -213,3 +213,19 @@ describe('non-blocking multiple batch management', () => {
     expect(r.status).toBe(409);
   });
 });
+
+it('shows a provider refusal as paused and still queued, not a completed customer attempt', async () => {
+  await seed('approved', ['A']);
+  const now = new Date().toISOString();
+  await DB().batch([
+    DB().prepare("INSERT INTO settings (key,value) VALUES ('_sarvam_exhausted_at', ?)").bind(JSON.stringify(now)),
+    DB().prepare("INSERT INTO calls (id,batch_id,kind,mobile,dialled_number,policy_nos,placed_at,result_at,connected,disposition,extracted) VALUES ('rejected','b1','customer',?,?,'[\"A\"]',?,?,0,'result_unknown',?)")
+      .bind(fakeMobile(1), fakeMobile(1), now, now, JSON.stringify({ placementRejected:true })),
+  ]);
+  const r = await (await call('/api/batches/b1')).json<{batch:{progress:unknown;eta_reason:string},policies:{last_outcome:unknown;batch_status:string;call_hold:string}[]}>();
+  expect(r.batch.progress).toMatchObject({ pending: 1, completed: 0 });
+  expect(r.batch.eta_reason).toContain('Sarvam credit balance');
+  expect(r.policies[0]).toMatchObject({last_outcome: null, batch_status:'pending', call_hold:'Sarvam credit balance too low'});
+  const ov = await (await call('/api/overview')).json<{recent_calls:{id:string;placement_rejected:boolean;cost_paise:number}[]}>();
+  expect(ov.recent_calls.find(c => c.id === 'rejected')).toMatchObject({placement_rejected:true,cost_paise:0});
+});

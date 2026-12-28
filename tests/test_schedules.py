@@ -69,11 +69,12 @@ class TestRenewedSchedules(unittest.TestCase):
         self.assertEqual(r["cumulative_bonus"], "5,00,000")
         self.assertTrue(r["has_schedule_pdf"])
         self.assertEqual(r["schedule_sent_at"], "")
-        self.assertIn("RENEWAL CONFIRMED · Star Health", r["preview_message"])
-        self.assertIn("4750112106015071", r["preview_message"])
+        self.assertIn("✅ *Star Health | Renewal Successful*", r["preview_message"])
+        self.assertIn("Star Comprehensive", r["preview_message"])
+        self.assertNotIn("4750112106015071", r["preview_message"])
         self.assertIn("10,00,000", r["preview_message"])
         self.assertIn("49,433", r["preview_message"])
-        self.assertIn("Paid:", r["preview_message"])
+        self.assertIn("Premium paid:", r["preview_message"])
 
         # Mark sent and verify timestamp propagates
         customers.mark_schedule_sent(conn, "6103112105081747", "2026-12-15 20:50")
@@ -98,7 +99,7 @@ class TestRenewedSchedules(unittest.TestCase):
         self.assertIn("RENEWED &amp; ACTIVE PROTECTION PORTFOLIO", html)
         self.assertIn("Annual Premium Paid", html)
         self.assertIn("4750112106015071", html)
-        self.assertIn("6103112105081747", html)
+        self.assertNotIn("6103112105081747", html)  # customer portfolio only shows the current number
         self.assertIn("Key Benefits Included In Your Plan", html)
         self.assertIn("Zero room rent capping", html)
         self.assertIn("10,00,000", html)

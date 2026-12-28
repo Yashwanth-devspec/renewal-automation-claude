@@ -40,6 +40,25 @@ export async function putSettings(db: D1Database, values: Partial<Settings>): Pr
   if (stmts.length) await db.batch(stmts);
 }
 
+/** A definite provider refusal before dialing is retained for diagnostics, not counted as a customer attempt. */
+export const notRejectedPlacement = (alias: string) =>
+  `json_extract(CASE WHEN json_valid(${alias}.extracted) THEN ${alias}.extracted ELSE '{}' END, '$.placementRejected') IS NOT 1`;
+
+export function customerConfigKey(s: Settings): string {
+  return JSON.stringify([s.customerAgentId, s.customerAgentVersion, s.connectionId, s.agentNumber, s.callTestMode, s.testNumber]);
+}
+
+/** Short cooldown after a definite rejection, lifted immediately when voice configuration changes. */
+export async function submissionPause(db: D1Database, s: Settings, now: Date): Promise<string | null> {
+  const raw = await db.prepare("SELECT value FROM settings WHERE key = '_sarvam_submission_pause'").first<string>('value');
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    return v.config === customerConfigKey(s) && Date.parse(v.until) > now.getTime()
+      ? (v.reason === 'rate_limit' ? 'Sarvam rate limit: waiting before retry' : 'Sarvam configuration rejected: check Voice settings') : null;
+  } catch { return null; }
+}
+
 export const uid = (): string => crypto.randomUUID();
 export const nowIso = (now: Date = new Date()): string => now.toISOString();
 
@@ -90,6 +109,7 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
       c.placed_at, c.result_at
       FROM calls c, json_each(c.policy_nos) j WHERE c.kind = 'customer'
       AND c.dialled_number = c.mobile -- test-mode calls rang the test number: not the customer's answer
+      AND ${notRejectedPlacement('c')}
       AND j.value IN (SELECT value FROM json_each(?)) ORDER BY c.placed_at DESC`)
     .bind(nos).all<{ policy_no: string; disposition: Disposition | null; raw_disposition: Disposition | null; payment_context: string | null; placed_at: string; result_at: string | null }>()).results;
   const promises = (await db.prepare(`SELECT policy_no, promised_date FROM promises WHERE state = 'open'
@@ -100,10 +120,10 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
   const contacts = new Map((await db.prepare('SELECT * FROM contacts WHERE mobile IN (SELECT value FROM json_each(?))')
     .bind(mobiles).all<ContactRow>()).results.map((c) => [normMobile(c.mobile) || c.mobile, c]));
   // Existing review tasks from low-confidence webhooks also hold the contact.
-  const holds = (await db.prepare(`SELECT t.mobile, t.kind, c.disposition FROM todos t
+  const holds = (await db.prepare(`SELECT t.mobile, t.kind, c.disposition, c.result_at FROM todos t
     LEFT JOIN calls c ON c.id=t.call_id WHERE t.done_at IS NULL
     AND t.mobile IN (SELECT value FROM json_each(?))`).bind(mobiles)
-    .all<{ mobile: string; kind: string; disposition: Disposition | null }>()).results;
+    .all<{ mobile: string; kind: string; disposition: Disposition | null; result_at: string | null }>()).results;
   const namesOn = new Map<string, string[]>();
   for (const r of (await db.prepare('SELECT mobile, name FROM policies WHERE mobile IN (SELECT value FROM json_each(?))')
     .bind(mobiles).all<{ mobile: string; name: string }>()).results) {
@@ -126,7 +146,7 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
         lastSyncAt: p.synced_at,
         sharedMobile: differentPeople(namesOn.get(mk) ?? [p.name]),
         advisorPending: holds.some(h => (normMobile(h.mobile ?? '') || h.mobile) === mk && (h.kind === 'call_back_dad' ||
-          (h.kind === 'review_result' && ['question_for_advisor', 'wants_human', 'needs_human'].includes(h.disposition ?? '')))),
+          (h.kind === 'review_result' && (['question_for_advisor', 'wants_human', 'needs_human'].includes(h.disposition ?? '') || (h.disposition === 'result_unknown' && !h.result_at))))),
         wrongNumberPending: holds.some(h => (normMobile(h.mobile ?? '') || h.mobile) === mk && h.kind === 'review_result' && h.disposition === 'wrong_number'),
       },
       last: last ? { disposition: last.disposition ?? (last.result_at ? (['question_for_advisor', 'wants_human', 'needs_human', 'wrong_number'].includes(last.raw_disposition ?? '') ? last.raw_disposition : 'result_unknown') : null), at: last.result_at ?? last.placed_at } : null,

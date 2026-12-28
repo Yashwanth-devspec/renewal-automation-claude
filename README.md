@@ -22,10 +22,9 @@ StarRenewals reduces repetitive work while keeping the advisor in control of cus
 | Renewal notices | Prepares WhatsApp messages with the relevant notice PDFs, with recipient review and send-status tracking. |
 | Follow-up reminders | Re-checks upcoming renewals and prepares short text-only reminders for the policies still shown as pending in the selected range. |
 | Renewed schedules | Finds renewed policies, links previous/current terms, downloads full policy schedule PDFs, and sends the selected documents with confirmation messages. |
-| Customer book | Searchable policy/customer records, insured members, birthdays, renewal relationships, imports and manual status management. |
+| Customer book | Searchable policy/customer records, insured members, renewal relationships, imports and manual status management. |
 | Monthly register | Review policies by expiry month, export CSV and PDF bundles, print and prepare customer portfolios. |
 | Portfolio statements | Consolidated individual/family policy presentations, including available coverage and premium information; output in HTML/PDF. Policy-specific statements must be reviewed against the actual policy. |
-| Birthday wishes | Generates personalized cards and optional WhatsApp wishes, with yearly send history. |
 | Grace-period register | Scrapes the separate Grace tab for review/export. Automated grace-period messaging/calling is not part of the current live follow-up workflow. |
 | AI voice calls | Sarvam-powered outbound renewal conversations in Kannada, Telugu, Hindi and English, grouped by eligible contact, scheduled and tracked in the cloud. |
 | Follow-up management | Payment promises, payment assistance, advisor callback requests, reported payments requiring verification, retries and call history. |
@@ -84,7 +83,7 @@ Renewed Schedules is separate from the upcoming-renewal pipeline. It starts from
 
 A successful download is checked before replacing a saved PDF. Selected schedules can be reviewed and delivered by WhatsApp, with shared-number document grouping and independent send records. A missing card or failed/partial scrape is not proof of payment or a complete result.
 
-The customer book retains policy history over time, supports premium-report imports, tracks upcoming renewals and birthdays, and links records across renewal terms. Monthly Register and Renewed Schedules can also generate consolidated portfolio statements for selected policies. Always verify that every recipient is authorized to receive any policy details or documents grouped to their number.
+The customer book retains policy history over time, supports premium-report imports, tracks upcoming renewals and and links records across renewal terms. Monthly Register and Renewed Schedules can also generate consolidated portfolio statements for selected policies. Always verify that every recipient is authorized to receive any policy details or documents grouped to their number.
 
 ### 3. AI voice calling — Sarvam + Cloudflare
 
@@ -158,7 +157,6 @@ These links deliberately point to the integrated branch even when viewing this R
 | --- | --- |
 | [phase1_scraper.py](https://github.com/Yashwanth-devspec/renewal-automation-claude/blob/redesign/renewal-dashboard/phase1_scraper.py) | Portal navigation, renewal extraction and notices |
 | [phase2_whatsapp.py](https://github.com/Yashwanth-devspec/renewal-automation-claude/blob/redesign/renewal-dashboard/phase2_whatsapp.py) | WhatsApp automation, grouped messages and delivery checks |
-| [phase3_birthdays.py](https://github.com/Yashwanth-devspec/renewal-automation-claude/blob/redesign/renewal-dashboard/phase3_birthdays.py) / [birthday_card.py](https://github.com/Yashwanth-devspec/renewal-automation-claude/blob/redesign/renewal-dashboard/birthday_card.py) | Greeting card generation and delivery |
 | [phase4_schedules.py](https://github.com/Yashwanth-devspec/renewal-automation-claude/blob/redesign/renewal-dashboard/phase4_schedules.py) | Post-renewal schedule extraction and sending |
 | [phase5_dad_link.py](https://github.com/Yashwanth-devspec/renewal-automation-claude/blob/redesign/renewal-dashboard/phase5_dad_link.py) | Advisor approval and FYI WhatsApp flow |
 | [customers.py](https://github.com/Yashwanth-devspec/renewal-automation-claude/blob/redesign/renewal-dashboard/customers.py) / [portfolio_generator.py](https://github.com/Yashwanth-devspec/renewal-automation-claude/blob/redesign/renewal-dashboard/portfolio_generator.py) | Register, renewal history and portfolio generation |

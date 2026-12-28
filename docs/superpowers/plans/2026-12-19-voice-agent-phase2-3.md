@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Branch `claude/voice-agent`, based on `feature/windows-laptop`. Do not modify `sync.py`, `customers.py` schema, `phase1_scraper.py`, `phase4_schedules.py` logic.
-- Python tests: `python3 -m unittest discover tests` (unittest style, like `tests/test_birthdays.py`). Install `httpx` in the test environment (`pip install httpx`) — `tests/test_backend.py` needs it.
+- Python tests: `python3 -m unittest discover tests` (unittest style, like `tests/test_customers.py`). Install `httpx` in the test environment (`pip install httpx`) — `tests/test_backend.py` needs it.
 - Worker tests: `cd cloud && npx vitest run`.
 - All times stored as ISO-8601 UTC; all rules evaluated in IST (UTC+05:30). Cron Triggers run in UTC.
 - Calling window: 10:00–19:00 IST **every day** (Sundays and festivals included); optional `noSundayCalls` setting, default off.
@@ -406,7 +406,7 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
   `config.EDITABLE_SETTINGS` gains: `VOICE_WORKER_URL` (default `""`), `VOICE_TOKEN` (`""`), `CALL_TEST_MODE` (`True`), `CONSENT_REQUIRED` (`True`), `DAD_PHONE` (`""`), `DAD_LANG` (`"kn"`), `OPERATOR_PHONE` (`""`), `NO_SUNDAY_CALLS` (`False`), `CALL_BUDGET_INR` (`3000`), `CALL_BENEFIT_LINES` (`""`, one line per approved sentence, max 3).
   Backend endpoints (workspace-scoped, same auth as existing ones): `POST /api/voice/sync`, `GET /api/voice/candidates`, `POST /api/voice/batches`, `GET /api/voice/batch`, `POST /api/voice/batch/cancel`, `GET /api/voice/overview`, `PATCH /api/voice/contacts/{mobile}`, `POST /api/voice/todos/{id}/done`, `GET /api/voice/upcoming`, `POST /api/voice/policies/{policy_no}/cancel-retry`, `POST /api/voice/send-dad-link` (Task 11). Each returns `{"error": "..."}` with 503 when `VOICE_WORKER_URL` is empty or the Worker is unreachable; existing endpoints are unaffected.
 
-- [ ] **Step 1: Failing tests** `tests/test_voice.py` (temp `customers.db` via `customers._upsert`, as in `test_birthdays.py`):
+- [ ] **Step 1: Failing tests** `tests/test_voice.py` (temp `customers.db` via `customers._upsert`, as in `test_customers.py`):
   - `policies_payload` includes only policies with `to_date` from 30 days ago to `horizon_days` ahead and a 10-digit mobile; keys exactly `policy_no, mobile, name, product, premium, sum_insured, cumulative_bonus, addon_premium, members, to_date, renewed`; `members` = relations from the `members` table in portal order (e.g. `["SELF","SPOUSE"]`), **no** member names or `dob`; `addon_premium` empty when `exclude_addon == '1'`; `renewed` true when `renewed_by` set or `manual_status == 'renewed'`.
   - `worker_call` sends `Authorization: Bearer <VOICE_TOKEN>` (patch `urllib.request.urlopen`), raises `VoiceError` on non-2xx and on connection errors, times out after 15 s.
   - `settings_payload` maps the config keys to Worker `Settings` names; `ownNumbers` = `[ADVISOR_PHONE, OPERATOR_PHONE]` non-empty; `noSundayCalls` from `NO_SUNDAY_CALLS`; `testNumber` from `TEST_NUMBER`.
@@ -425,7 +425,7 @@ Phase 2 of the roadmap. Sarvam's docs could not be read while writing the spec, 
 - Produces: `browser.DEFAULT_PORTS["operator_whatsapp"] = 9224`; workspace port for it = `BASE_PORT + 100 + slot` (outside the existing `2 * slot` range); profile `profiles/operator_whatsapp`. `phase5_dad_link.py` reads env `DAD_LINK_JOB` (JSON file `{"to": "...", "text": "..."}`) and sends one text message. `dad_link_text(approval_url: str, count: int) -> str` and `fyi_text(names: list[str]) -> str` in `voice.py`.
 
 - [ ] **Step 1: Failing tests** `tests/test_dad_link.py`: `dad_link_text('https://x/a/T', 8)` == `"📞 8 calls planned today. Tap to review and approve:\nhttps://x/a/T"`; `fyi_text(['Ramesh K', 'Lakshmi P'])` == `"FYI — the assistant is now calling: Ramesh K, Lakshmi P"`; job file building redirects `to` to `TEST_NUMBER` when `SAFE_TEST_MODE` is on; the script refuses (`exit 1`) when the destination is not a valid Indian mobile.
-- [ ] **Step 2: Run** — FAIL. **Step 3: Implement** the script (one message, same self-check as birthdays, 3 attempts max) and `POST /api/voice/send-dad-link` (runs the script via `run_script` with `phase = "dadlink"`; a one-time "Link operator's WhatsApp" step uses the existing remote-screen QR flow with the `operator_whatsapp` browser). **Step 4: Run** — PASS. **Step 5: Manual check:** in test mode, create a batch and confirm the message arrives on the test number from the operator's WhatsApp. **Step 6: Commit.**
+- [ ] **Step 2: Run** — FAIL. **Step 3: Implement** the script (one message, WhatsApp self-check, 3 attempts max) and `POST /api/voice/send-dad-link` (runs the script via `run_script` with `phase = "dadlink"`; a one-time "Link operator's WhatsApp" step uses the existing remote-screen QR flow with the `operator_whatsapp` browser). **Step 4: Run** — PASS. **Step 5: Manual check:** in test mode, create a batch and confirm the message arrives on the test number from the operator's WhatsApp. **Step 6: Commit.**
 
 ---
 

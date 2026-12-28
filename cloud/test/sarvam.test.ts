@@ -56,6 +56,23 @@ describe('parseResult', () => {
     expect(r.summary).toBe('Call could not be placed: exotel: Phone number is registered under TRAI NDNC');
   });
 
+  it.each(['invalid app_version', 'invalid connection_id', 'API key blocked', 'agent_phone_number invalid'])('does not mark a customer restricted for provider failure %s', (failure_reason) => {
+    const r = parseResult({ ...documentedFailed, failure_reason }, '2026-12-19');
+    expect(r.disposition).toBe('result_unknown');
+    expect(r.confident).toBe(false);
+    expect(r.dncRequested).toBe(false);
+  });
+
+  it('recognises a confirmed invalid recipient number', () => {
+    const r = parseResult({ ...documentedFailed, failure_reason: 'invalid user_phone_number' }, '2026-12-19');
+    expect(r.disposition).toBe('wrong_number');
+    expect(r.confident).toBe(true);
+  });
+
+  it('handles empty or malformed transcript turns', () => {
+    expect(parseResult({ ...documentedConnected, interaction_transcript: [null, 42, { role: 'user', text: 'Yes' }] }, '2026-12-19').transcript).toContain('user: Yes');
+  });
+
   it('a transient failed attempt is treated as switched_off for retry', () => {
     const r = parseResult({ ...documentedFailed, failure_reason: 'carrier temporary timeout' }, '2026-12-19');
     expect(r.connected).toBe(false);
@@ -260,6 +277,20 @@ describe('placeCall', () => {
         { to: '9876543210', agent: 'customer', variables: {}, webhookUrl: 'https://w/h' })).rejects.toThrow('Sarvam not set up');
     }
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it.each(['invalid app_version', 'invalid connection_id', 'API key blocked'])('classifies %s as a configuration issue', async (detail) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ detail }, { status: 422 }));
+    await expect(placeCall(env, settings({ callTestMode: false }),
+      { to: '9999999999', agent: 'customer', variables: {}, webhookUrl: 'https://w/h' }))
+      .rejects.toMatchObject({ code: 'invalid_config', ambiguous: false });
+  });
+
+  it('classifies explicit recipient DND as a permanent restriction', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ detail: 'Phone number registered under TRAI NDNC' }, { status: 403 }));
+    await expect(placeCall(env, settings({ callTestMode: false }),
+      { to: '9999999999', agent: 'customer', variables: {}, webhookUrl: 'https://w/h' }))
+      .rejects.toMatchObject({ code: 'permanent_restriction', ambiguous: false });
   });
 
   it('dials the real number with test mode off', async () => {

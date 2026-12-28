@@ -1,7 +1,6 @@
 import RunIssues from './RunIssues'
 import { useLiveRead } from '../utils/useLiveRead'
 import { useState, useEffect, useRef } from 'react'
-import BirthdaysCard from './BirthdaysCard'
 import type { CustomerFilter } from './CustomersPage'
 import { motion } from 'framer-motion'
 import {
@@ -750,7 +749,6 @@ export default function Dashboard({ onOpenSettings, onOpenCustomers, onOpenMonth
             <SendLog />
           )}
         </section>
-        <BirthdaysCard />
       </motion.div>
     </>
   )

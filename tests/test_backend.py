@@ -406,41 +406,6 @@ class BackendRules(unittest.TestCase):
         self.assertEqual(main.missing_family_policies(ws, listed, listed, "reminder")[0], "",
                          "in a reminder run the missing one has most likely been paid")
 
-    def test_birthdays_today_with_card_and_caption_only_from_the_chosen_computer(self):
-        import csv as _csv
-        from datetime import date as _date
-        ws = main.get_workspace("uncle")
-
-        def tidy():
-            c = main.customers.connect(ws.book_db)
-            with c:
-                c.execute("DELETE FROM policies WHERE policy_no='2222000000000001'")
-                c.execute("DELETE FROM members WHERE policy_no='2222000000000001'")
-            c.close()
-        self.addCleanup(tidy)
-        conn = main.customers.connect(ws.book_db)
-        with conn:
-            main.customers._upsert(conn, "2222000000000001", {"proposer_name": "RAVI KUMAR", "to_date": "2099-01-01"},
-                                   "scrape", "9000000011", "portal")
-        conn.close()
-        today = _date.today()
-        path = os.path.join(ws.dir, "bday_members.csv")
-        with open(path, "w", newline="") as f:
-            w = _csv.writer(f)
-            w.writerow(["policy_no", "n", "label", "name", "relation", "dob"])
-            w.writerow(["2222000000000001", 1, "Adult 1", "RAVI KUMAR", "SELF", f"{today.day:02d}/{today.month:02d}/1980"])
-        conn = main.customers.connect(ws.book_db)
-        main.customers.ingest_members(conn, path)
-        conn.close()
-        d = self.uncle.get("/api/birthdays").json()
-        self.assertFalse(d["enabled"])
-        g = d["groups"][0]
-        self.assertEqual(g["mobile"], "9000000011")
-        self.assertIn(g["design"], main.birthday_card.ROTATION)
-        self.assertIn("Ravi Kumar", g["caption"])
-        r = self.uncle.post("/api/birthdays/send", json={"keys": [g["key"]]})
-        self.assertEqual(r.status_code, 400, "not the birthday computer: nothing is sent")
-        self.assertIn("one computer", r.json()["detail"])
 
     def test_dashboard_page_is_never_served_stale_after_an_update(self):
         r = TestClient(main.app).get("/")

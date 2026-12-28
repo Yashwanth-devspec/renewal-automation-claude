@@ -12,7 +12,7 @@ export type Mode = 'notice' | 'reminder' | 'grace' | 'book'
 
 export interface LastEvent {
   id: number
-  type: 'scrape_done' | 'grace_done' | 'book_done' | 'send_done' | 'birthday_done' | 'schedules_done' | 'schedules_send_done' | 'dadlink_done' | 'failed' | 'partial' | 'stopped'
+  type: 'scrape_done' | 'grace_done' | 'book_done' | 'send_done' | 'schedules_done' | 'schedules_send_done' | 'dadlink_done' | 'failed' | 'partial' | 'stopped'
   mode: Mode
   phase: 'scrape' | 'send' | 'dadlink'
   message: string

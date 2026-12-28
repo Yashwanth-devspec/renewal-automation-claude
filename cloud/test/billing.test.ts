@@ -94,15 +94,22 @@ describe('Sarvam Pay-as-you-go call billing (integer paise)', () => {
     const spend = await monthSpendSummary(DB(), now);
     expect(spend.confirmedPaise).toBe(760);
     expect(spend.inFlightPaise).toBe(780);
-    expect(spend.totalReservedPaise).toBe(1540);
+    expect(spend.totalReservedPaise).toBe(2320);
+    expect(spend.unknownDurationReserveInr).toBe(7.8);
     expect(spend.unknownDurationCalls).toBe(1);
 
-    // Manual Sarvam balance deducts confirmed + 2-minute in-flight reserve since sarvamBalanceAt
+    // Manual Sarvam balance deducts confirmed + 2-minute reserves for in-flight and unresolved calls since sarvamBalanceAt
     const bal = await estimatedSarvamBalancePaise(DB(), {
       ...DEFAULT_SETTINGS,
       sarvamBalanceInr: 100,
       sarvamBalanceAt: '2026-12-20T04:00:00.000Z',
     });
-    expect(bal).toBe(10000 - 1540);
+    expect(bal).toBe(10000 - 2320);
+    // A late duration reconciles the estimate without charging the reserve twice.
+    await DB().prepare("UPDATE calls SET duration_sec=30 WHERE id='c-unknown'").run();
+    const corrected = await monthSpendSummary(DB(), now);
+    expect(corrected.unknownDurationCalls).toBe(0);
+    expect(corrected.unknownDurationReserveInr).toBe(0);
+    expect(corrected.totalReservedPaise).toBe(1910);
   });
 });

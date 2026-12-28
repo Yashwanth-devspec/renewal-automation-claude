@@ -44,7 +44,6 @@ import screen                      # noqa: E402  remote screen (portal OTP, What
 import sites                       # noqa: E402  everything specific to the two websites
 import backup                      # noqa: E402  encrypted backups of DATA_DIR
 import customers                   # noqa: E402  the customer book (policies, renewals, mobiles)
-import birthday_card               # noqa: E402  birthday wishes: card designs and captions
 import sync                        # noqa: E402  one customer register on every computer (Google Drive)
 import voice                       # noqa: E402  voice calling: the cloud helper's laptop side
 import updater                     # noqa: E402  automatic updates of the desktop install
@@ -55,7 +54,6 @@ from portfolio_generator import generate_portfolio_html, render_portfolio_pdf, g
 
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
-BIRTHDAY_SCRIPT = os.path.join(BASE_DIR, "phase3_birthdays.py")
 SCHEDULES_SCRIPT = os.path.join(BASE_DIR, "phase4_schedules.py")
 DAD_LINK_SCRIPT = os.path.join(BASE_DIR, "phase5_dad_link.py")
 HEALTH_SCRIPT = os.path.join(BASE_DIR, "health_check.py")
@@ -1875,7 +1873,6 @@ class ConfigUpdate(BaseModel):
     ADVISOR_PHONE: str
     WHATSAPP_MESSAGE: str = ""
     REMINDER_MESSAGE: str = ""
-    BIRTHDAY_SENDER: Optional[bool] = None      # left out by an older screen: keep what's saved
     # voice calling — left out by an older screen: keep what's saved
     VOICE_WORKER_URL: Optional[str] = None
     VOICE_TOKEN: Optional[str] = None
@@ -2801,7 +2798,7 @@ def run_sync(ws: Workspace, why: str = "") -> dict:
         if problems and why:
             log_append(ws, f"⚠  Sync {why}: couldn't read {'; '.join(problems)}", "warn")
         got = [f"{result[k]} {label}" for k, label in (("added", "new customer(s)"), ("updated", "updated"),
-                                                        ("sent", "sent record(s)"), ("wishes", "birthday wish(es)"))
+                                                        ("sent", "sent record(s)"))
                if result.get(k)]
         if got:
             log_append(ws, f"🔄 Synced with {', '.join(c['name'] for c in result['computers']) or 'the other computer'}: "
@@ -2901,119 +2898,6 @@ def sync_off(ws: Workspace = Depends(workspace_for)):
     sync.turn_off(ws.dir)
     ws._caches.pop("sync_status", None)
     return sync_view(ws)
-
-
-# ── Birthday wishes ─────────────────────────────────────────────────────────
-def birthday_list(ws: Workspace) -> list:
-    """Today's (and the last 2 days') birthdays, each number with its card design and caption
-    already chosen — so the preview dad sees is exactly what goes out."""
-    if not os.path.exists(ws.book_db):
-        return []
-    conn = customers.connect(ws.book_db)
-    try:
-        groups = customers.birthdays(conn)
-    finally:
-        conn.close()
-    s = settings(ws)
-    own = re.sub(r"\D", "", str(s["ADVISOR_PHONE"]))[-10:]
-    groups = [g for g in groups if g["mobile"] != own]     # the portal had the advisor's own number
-    used_captions, used_designs = set(), set()
-    for g in groups:
-        g["design"] = birthday_card.pick_design(g["people"], used=None if g["wished"] else used_designs)
-        g["caption"] = birthday_card.caption(g["people"], g["days_ago"], s["ADVISOR_NAME"], s["ADVISOR_COMPANY"],
-                                             used=None if g["wished"] else used_captions)
-    return groups
-
-
-@app.get("/api/birthdays")
-def get_birthdays(ws: Workspace = Depends(workspace_for)):
-    return {"enabled": bool(settings(ws)["BIRTHDAY_SENDER"]), "groups": birthday_list(ws)}
-
-
-@app.get("/api/birthdays/card/{key}")
-async def birthday_card_preview(key: str, ws: Workspace = Depends(workspace_for)):
-    """The card exactly as it will be sent (drawn by Chrome, cached until it changes)."""
-    group = next((g for g in birthday_list(ws) if g["key"] == key), None)
-    if not group:
-        raise HTTPException(status_code=404, detail="No birthday with that key today")
-    s = settings(ws)
-    page = birthday_card.card_html(group["people"], group["days_ago"], s["ADVISOR_NAME"], s["ADVISOR_COMPANY"],
-                                   group["design"])
-    path = os.path.join(ws.dir, "birthday_cards", "preview",
-                        hashlib.sha256(page.encode()).hexdigest()[:20] + ".png")
-    if not os.path.exists(path):
-        try:
-            await asyncio.to_thread(birthday_card.render, page, path, chrome.find_chrome())
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Couldn't draw the card: {e}")
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
-
-
-class BirthdaySend(BaseModel):
-    keys: list
-
-
-@app.post("/api/birthdays/send")
-def send_birthdays(req: BirthdaySend, ws: Workspace = Depends(workspace_for)):
-    s = settings(ws)
-    if not s["BIRTHDAY_SENDER"]:
-        raise HTTPException(status_code=400, detail="Birthday wishes are sent from one computer only — "
-                                                    "turn it on in Settings on that computer")
-    if s["SAFE_TEST_MODE"] and not _show_phone(s["TEST_NUMBER"]):
-        raise HTTPException(status_code=400, detail="Test mode is on but there's no test number — add it in Settings")
-    jobs = [g for g in birthday_list(ws) if g["key"] in set(req.keys) and not g["wished"]]
-    if not jobs:
-        raise HTTPException(status_code=400, detail="Nothing to send — everyone ticked was already wished")
-    return start_birthday_run(ws, jobs, s)
-
-
-@app.post("/api/birthdays/sample")
-def send_birthday_sample(ws: Workspace = Depends(workspace_for)):
-    """A sample card + caption to the advisor's own test number — to see what customers get.
-    Works on any computer; never goes to a customer and is never recorded."""
-    s = settings(ws)
-    test = _show_phone(s["TEST_NUMBER"])
-    if not test:
-        raise HTTPException(status_code=400, detail="Add your test number in Settings first")
-    people = [{"name": "Ravi Kumar", "relation": "SELF", "dob": "1980-01-01", "age": 46}]
-    ws.sample_turn = getattr(ws, "sample_turn", -1) + 1           # each sample shows the next design
-    job = {"key": "sample", "mobile": re.sub(r"\D", "", test)[-10:], "days_ago": 0, "people": people, "sample": True,
-           "design": birthday_card.ROTATION[ws.sample_turn % len(birthday_card.ROTATION)],
-           "caption": birthday_card.caption(people, 0, s["ADVISOR_NAME"], s["ADVISOR_COMPANY"])}
-    return start_birthday_run(ws, [job], s)
-
-
-def start_birthday_run(ws: Workspace, jobs: list, s: dict):
-    if not try_begin(ws, "send", "birthday"):
-        raise HTTPException(status_code=409, detail="The daily check is running — try again in a minute."
-                            if ws.checking else "Something is already running — wait for it to finish")
-    path = os.path.join(ws.dir, "birthday_jobs.json")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(jobs, f, ensure_ascii=False)
-    env = ws.script_env(BIRTHDAY_JOBS=path, BOOK_DB=ws.book_db)
-    log_append(ws, f"▶ Sending {len(jobs)} birthday wish(es)…")
-
-    def worker():
-        run_sync(ws, "before sending")
-        ok = run_script(ws, BIRTHDAY_SCRIPT, env)
-        left = [g for g in birthday_list(ws) if g["key"] in {j["key"] for j in jobs} and not g["wished"]]
-        sent = len(jobs) - len(left)
-        if ws.stop_requested:
-            finish(ws, "stopped", f"Birthday wishes stopped — {sent} sent.")
-        elif ok:
-            msg = (f"Sample card sent to {_show_phone(s['TEST_NUMBER'])} — check your phone."
-                   if jobs[0].get("sample") else
-                   f"Birthday wishes sent: {sent} of {len(jobs)}." if not s["SAFE_TEST_MODE"]
-                   else f"Test birthday wishes sent to {_show_phone(s['TEST_NUMBER'])} (nothing recorded as wished).")
-            log_append(ws, "🎂 " + msg, "ok")
-            finish(ws, "birthday_done", msg)
-        else:
-            msg = f"Birthday wishes failed: {ws.last_error}" if ws.last_error else "Birthday wishes failed — see the log."
-            log_append(ws, "❌ " + msg, "err")
-            finish(ws, "failed", msg)
-
-    launch_worker(ws, worker)
-    return {"status": "started", "count": len(jobs)}
 
 
 # ── Post-Payment Renewed Schedules (isolated from Notice / Reminder flows) ───
