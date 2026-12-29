@@ -52,7 +52,7 @@ phone. Consent, portal freshness, advisor and budget holds still apply.
 For a call with missing/unclear result, first verify its terminal status in Sarvam
 Monitor. Missing history or a delayed webhook alone is not proof of non-dial.
 If Sarvam confirms no dial occurred, remove the contact from any open batch,
-expand that row in Call history and choose **Confirm never dialled**. This records
+and choose **Never dialled** for that call. This records
 the verification, releases the unresolved-placement hold and restores only
 attributable attempt counts. Legacy ambiguous counts and counts affected by newer
 calls stay unchanged rather than resetting the cycle limit. Plan and approve the
@@ -60,6 +60,21 @@ contact in a new batch separately; verification does not place a call.
 A contradictory late webhook creates an advisor-review task and stops further
 automated calls until reviewed. Definite provider refusals continue to be handled
 automatically. Never use this action for busy, no-answer or connected calls.
+
+If Sarvam shows the customer was rung but the result is lost, choose **It was
+dialled** instead. The attempt stays used and the hold ends. A result that still
+arrives later is applied normally, including opt-outs. Both choices are under
+**Follow-ups → Calls to verify**, which lists every unresolved call for the current
+renewal, however old. A lost result from more than 30 days before the due date belongs
+to an earlier renewal and does not hold the contact.
+
+### Releasing the Worker and the app together
+
+The release workflow type-checks and tests the Worker, but does not deploy it. Deploy
+the Worker first (`npx wrangler deploy` in `cloud/`), then request the desktop release.
+When the dashboard needs something new from the Worker, raise `WORKER_VERSION` in
+`cloud/src/api.ts` and `REQUIRED_WORKER_VERSION` in `CallsPage.tsx` together. A test keeps
+them equal, and the Calls page warns when the live Worker is older than the app.
 
 ### Call now and reminder delivery
 
@@ -73,4 +88,4 @@ Publish that agent version, save the matching customer version in Voice settings
 
 Plan calls → Call now requires operator confirmation and skips Dad's approval link for this one contact. It uses an internal single-contact batch for history and normal retries. In an approved queue, Call now can bring forward a pending call or a busy/no-answer retry on a later eligible day. A manual call cannot bypass an opt-out, missing consent, today's prior attempt, unresolved submission, calling hours, budget or attempt limit. If a request times out, check Call history and Sarvam before trying again. A stranded approved manual batch is ignored by the scheduler. Review it and remove it before re-planning.
 
-Not reached lists candidates and selected review or queue holds without confirmed delivery. Review past conversations before following up. A delivery badge does not override eligibility rules.
+Not reached lists candidates and selected review or queue holds without confirmed delivery. Customers who answered about their renewal, but without `reminder_delivered`, are listed separately as **Spoke to the agent**. Review past conversations before following up. A delivery badge does not override eligibility rules.

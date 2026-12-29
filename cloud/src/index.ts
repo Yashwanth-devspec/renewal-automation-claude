@@ -1,5 +1,5 @@
 import { callNow } from './manual';
-import { confirmNotDialled, callDetail, cancelBatch, cancelRetry, candidates, createBatch, currentBatch, getBatchById, getSettingsApi, listBatches, overview, patchContact,
+import { confirmDialled, confirmNotDialled, callDetail, cancelBatch, cancelRetry, candidates, createBatch, currentBatch, getBatchById, getSettingsApi, listBatches, overview, patchContact,
   putSettingsApi, removeFromBatch, skipDad, syncPolicies, testCall, todoDone, upcoming } from './api';
 import { eveningCall, eveningRetry } from './dadcalls';
 import { approvalPage, approvalSubmit } from './approval';
@@ -41,6 +41,7 @@ route('POST', '/api/todos/:id/done', todoDone);
 route('GET', '/api/upcoming', upcoming);
 route('GET', '/api/calls/:id', callDetail);
 route('POST', '/api/calls/:id/confirm-not-dialled', confirmNotDialled);
+route('POST', '/api/calls/:id/confirm-dialled', confirmDialled);
 route('POST', '/api/policies/:policy_no/cancel-retry', cancelRetry);
 
 export default {

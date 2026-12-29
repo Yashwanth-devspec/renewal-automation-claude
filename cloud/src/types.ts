@@ -15,6 +15,11 @@ export const DISPOSITIONS: readonly Disposition[] = [
   'needs_human', 'wrong_number', 'do_not_call', 'not_policyholder', 'result_unknown',
 ];
 
+/** Answers that show the customer talked about the renewal. They do not prove the full reminder was delivered. */
+export const SPOKE_DISPOSITIONS: ReadonlySet<string> = new Set<Disposition>([
+  'will_pay', 'already_paid', 'send_notice', 'question_for_advisor', 'wants_human', 'not_renewing', 'complaint',
+]);
+
 export type PaymentContext =
   | 'advisor_transfer_reported'
   | 'advisor_transfer_planned'

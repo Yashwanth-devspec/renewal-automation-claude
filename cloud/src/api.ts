@@ -1,12 +1,12 @@
 import { callCostPaise, estimatedSarvamBalancePaise, IN_FLIGHT_RESERVE_PAISE, monthRange, monthSpendSummary, paiseToInr, RENTED_NUMBER_MONTHLY_INR, TYPICAL_CALL_EST_PAISE } from './billing';
 import { coverage, evidence, lastRun, portalReason, portalTime, staleAtApproval, type PortalReason } from './portal';
-import { batchCallKey, batchCallRecords, DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPolicyFacts, nowIso, notRejectedPlacement, policiesByNo,
+import { batchCallKey, batchCallRecords, CYCLE_DAYS, DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPolicyFacts, nowIso, notRejectedPlacement, policiesByNo,
   putSettings, submissionPause, titleCase, uid } from './db';
 import { body, json, webhookUrl } from './http';
 import { batchWork, bestSlot, callable, type Exclusion, FIRST_CALL_DAYS, isTestCall, MAX_TRIES, normMobile } from './rules';
 import { placeCall } from './sarvam';
 import { addDays, inCallingWindow, istDate, nextCallCheck, slotOf } from './time';
-import { type BatchRow, type CallRow, type Disposition, type Env, type Lang, LANGS, type PolicyRow, type Settings } from './types';
+import { type BatchRow, type CallRow, type Disposition, type Env, type Lang, LANGS, type PolicyRow, type Settings, SPOKE_DISPOSITIONS } from './types';
 
 /** Proof-of-concept call: always goes to the test number, whatever the test-mode setting. */
 export async function testCall(req: Request, env: Env): Promise<Response> {
@@ -202,13 +202,21 @@ export async function candidates(req: Request, env: Env): Promise<Response> {
   // Judge by the date, not the first reason found: an expired policy "not agreed to calls" would
   // otherwise vanish the moment it is marked as agreed.
   out.excluded = out.excluded.filter((e) => e.to_date >= today);
-  const delivered = (await env.DB.prepare(`SELECT DISTINCT j.value AS no FROM calls c, json_each(c.policy_nos) j
+  const talked = (await env.DB.prepare(`SELECT j.value AS no, c.disposition, c.extracted FROM calls c, json_each(c.policy_nos) j
     JOIN policies p ON p.policy_no=j.value WHERE c.kind='customer' AND c.mobile=c.dialled_number
     AND c.mobile=p.mobile AND c.connected=1 AND c.result_at IS NOT NULL
     AND date(c.placed_at,'+330 minutes') BETWEEN date(p.to_date,'-'||?||' days') AND p.to_date
-    AND json_extract(CASE WHEN json_valid(c.extracted) THEN c.extracted ELSE '{}' END,'$.reminderDelivered')=1
-    AND p.to_date BETWEEN ? AND ?`).bind(FIRST_CALL_DAYS,today,addDays(today,FIRST_CALL_DAYS)).all<{no:string}>()).results;
-  return json({...out, delivered:delivered.map(x=>x.no)});
+    AND p.to_date BETWEEN ? AND ?`).bind(FIRST_CALL_DAYS,today,addDays(today,FIRST_CALL_DAYS))
+    .all<{ no: string; disposition: string | null; extracted: string | null }>()).results;
+  const delivered = new Set<string>();
+  const spoke = new Set<string>();
+  for (const t of talked) {
+    const ex = parseExtracted(t.extracted);
+    const perPolicy = (ex.policyDispositions ?? {}) as Record<string, string>;
+    if (ex.reminderDelivered === true) delivered.add(t.no);
+    else if (SPOKE_DISPOSITIONS.has(perPolicy[t.no.replace(/\s+/g, '')] ?? t.disposition ?? '')) spoke.add(t.no);
+  }
+  return json({ ...out, delivered: [...delivered], spoke: [...spoke].filter((no) => !delivered.has(no)) });
 }
 
 export async function getSettingsApi(_req: Request, env: Env): Promise<Response> {
@@ -445,6 +453,10 @@ export async function removeFromBatch(req: Request, env: Env, params: Record<str
   return json({ id: b.id, state, policy_nos: left });
 }
 
+/** Raise this together with REQUIRED_WORKER_VERSION in frontend/src/components/CallsPage.tsx whenever the dashboard
+ * needs something new from the Worker, so an older Worker is reported instead of its features silently missing. */
+export const WORKER_VERSION = 2;
+
 export const DELAYED_RESULT_SEC = 600; // 10 minutes without a final-result webhook
 
 function parseExtracted(raw: unknown): Record<string, unknown> {
@@ -672,6 +684,27 @@ export async function currentBatch(_req: Request, env: Env): Promise<Response> {
 
 const nameSql = "COALESCE(NULLIF(c.display_name, ''), p.name)";
 
+const CALL_LIST_SQL = `SELECT cl.id, cl.batch_id, cl.kind, cl.mobile, COALESCE(c.display_name, '') AS name, cl.policy_nos,
+      cl.placed_at, cl.result_at, cl.connected, cl.duration_sec, cl.disposition, cl.summary, cl.language, cl.needs_review,
+      cl.try_no, cl.dialled_number, cl.extracted, cl.sarvam_attempt_id FROM calls cl LEFT JOIN contacts c ON c.mobile = cl.mobile`;
+
+interface CallListRow {
+  id: string; batch_id: string | null; kind: string; mobile: string; name: string; policy_nos: string;
+  placed_at: string; result_at: string | null; connected: number | null; duration_sec: number | null;
+  disposition: string | null; summary: string | null; language: string | null; needs_review: number;
+  try_no: number | null; dialled_number: string; extracted: string | null; sarvam_attempt_id: string | null;
+}
+
+/** A real customer call with no usable result, old enough that the result is overdue: only the operator can settle it. */
+function canReconcile(c: Pick<CallListRow, 'kind' | 'mobile' | 'dialled_number' | 'placed_at' | 'result_at' | 'connected' | 'duration_sec' | 'disposition'>,
+  ex: Record<string, unknown>, now: Date): boolean {
+  return c.kind === 'customer' && c.dialled_number === c.mobile
+    && (c.disposition === null ? c.result_at === null : c.disposition === 'result_unknown')
+    && c.connected !== 1 && !((c.duration_sec ?? 0) > 0)
+    && ex.placementRejected !== true && ex.placementCode !== 'operator_verified_dialled'
+    && (elapsedSecSince(c.placed_at, now.getTime()) ?? 0) >= DELAYED_RESULT_SEC;
+}
+
 export async function overview(req: Request, env: Env): Promise<Response> {
   const db = env.DB;
   const q = new URL(req.url).searchParams.get('today');
@@ -786,14 +819,7 @@ export async function overview(req: Request, env: Env): Promise<Response> {
       reported_action: 'Reported direct insurer payment (unverified)',
       next_action: 'Confirm via next portal scrape before marking renewed',
     }));
-  const recent = (await db.prepare(`SELECT cl.id, cl.batch_id, cl.kind, cl.mobile, COALESCE(c.display_name, '') AS name, cl.policy_nos,
-      cl.placed_at, cl.result_at, cl.connected, cl.duration_sec, cl.disposition, cl.summary, cl.language, cl.needs_review,
-      cl.try_no, cl.dialled_number, cl.extracted, cl.sarvam_attempt_id FROM calls cl LEFT JOIN contacts c ON c.mobile = cl.mobile ORDER BY cl.placed_at DESC LIMIT 50`)
-    .all<{ id: string; batch_id: string | null; kind: string; mobile: string; name: string; policy_nos: string;
-      placed_at: string; result_at: string | null; connected: number | null; duration_sec: number | null;
-      disposition: string | null; summary: string | null; language: string | null; needs_review: number;
-      try_no: number | null; dialled_number: string; extracted: string | null; sarvam_attempt_id: string | null }>()).results
-    .map(({ dialled_number, extracted, sarvam_attempt_id, ...r }) => {
+  const describeCall = ({ dialled_number, extracted, sarvam_attempt_id, ...r }: CallListRow) => {
       const est = callCostPaise(r);
       const ex = parseExtracted(extracted);
       const awaiting = r.result_at === null && r.disposition === null;
@@ -805,16 +831,21 @@ export async function overview(req: Request, env: Env): Promise<Response> {
         cost_status: est.status,
         placement_rejected: ex.placementRejected === true,
         provider_accepted: Boolean(sarvam_attempt_id),
-        can_confirm_not_dialled: r.kind === 'customer' && dialled_number === r.mobile && (!r.result_at || r.disposition === 'result_unknown')
-          && (!r.disposition || r.disposition === 'result_unknown') && r.connected !== 1 && !(r.duration_sec && r.duration_sec > 0)
-          && ex.placementRejected !== true && (elapsedSecSince(r.placed_at, now.getTime()) ?? 0) >= DELAYED_RESULT_SEC,
+        can_confirm_dialled: r.result_at === null && canReconcile({ ...r, dialled_number }, ex, now),
+        can_confirm_not_dialled: canReconcile({ ...r, dialled_number }, ex, now),
         payment_context: policyPaymentContext(ex, null),
         reminder_delivered: ex.reminderDelivered === true, greeting_disconnect: ex.greetingDisconnect === true,
         elapsed_sec: elapsedSec,
         result_delayed: elapsedSec !== null && elapsedSec >= DELAYED_RESULT_SEC,
         test: r.kind === 'customer' && isTestCall({ mobile: String(r.mobile ?? ''), dialled_number: String(dialled_number ?? '') }),
       };
-    });
+  };
+  const recent = (await db.prepare(`${CALL_LIST_SQL} ORDER BY cl.placed_at DESC LIMIT 50`).all<CallListRow>()).results.map(describeCall);
+  // Every lost result holding up this renewal, however old: the recent list alone can hide one.
+  const unverified = (await db.prepare(`${CALL_LIST_SQL} WHERE cl.kind = 'customer' AND cl.dialled_number = cl.mobile AND cl.result_at IS NULL
+      AND EXISTS (SELECT 1 FROM policies p WHERE substr(p.mobile, -10) = substr(cl.mobile, -10) AND p.renewed = 0 AND p.to_date >= ?
+        AND date(cl.placed_at, '+330 minutes') >= date(p.to_date, '-${CYCLE_DAYS} days'))
+      ORDER BY cl.placed_at`).bind(today).all<CallListRow>()).results.map(describeCall).filter((c) => c.can_confirm_dialled);
 
   const [mFrom, mTo] = monthRange(now);
   const monthCalls = (await db.prepare(`SELECT kind, mobile, dialled_number, connected, duration_sec, disposition, result_at
@@ -892,6 +923,7 @@ export async function overview(req: Request, env: Env): Promise<Response> {
 
   return json({
     contact_workflow_version: 1,
+    worker_version: WORKER_VERSION,
     delayed_result_sec: DELAYED_RESULT_SEC,
     payments_due: payments,
     insurer_claims: insurerClaims,
@@ -914,6 +946,7 @@ export async function overview(req: Request, env: Env): Promise<Response> {
       };
     }),
     recent_calls: recent,
+    unverified_calls: unverified,
     month_spend_inr: spend.confirmedInr,
     in_flight_spend_inr: spend.inFlightInr,
     pending_calls_est_inr: paiseToInr(pendingContacts * TYPICAL_CALL_EST_PAISE),
@@ -997,9 +1030,7 @@ export async function confirmNotDialled(req: Request, env: Env, params: Record<s
   if (!c) return json({ error: 'Unknown call' }, 404);
   const ex = parseExtracted(c.extracted);
   const now = new Date();
-  if (c.kind !== 'customer' || isTestCall(c) || (c.result_at && c.disposition !== 'result_unknown') || (c.disposition && c.disposition !== 'result_unknown')
-    || c.connected === 1 || (c.duration_sec ?? 0) > 0 || c.transcript?.trim()
-    || ex.placementRejected === true || (elapsedSecSince(c.placed_at,now.getTime()) ?? 0) < DELAYED_RESULT_SEC)
+  if (!canReconcile(c, ex, now) || c.transcript?.trim())
     return json({ error: 'This call is not eligible for non-dial reconciliation. Check Sarvam Monitor.' }, 409);
   const mobile = normMobile(c.mobile);
   const noActive = `NOT EXISTS (SELECT 1 FROM policies p JOIN batches b ON b.id=p.batch_id
@@ -1045,4 +1076,30 @@ export async function confirmNotDialled(req: Request, env: Env, params: Record<s
   if (won[0].meta.changes!==1) return json({ error: 'Remove this contact from any open batch first, or refresh if the call result changed meanwhile.' },409);
   const restored = won.slice(1,-1).reduce((sum,r) => sum+r.meta.changes,0);
   return json({ ok:true, restored_policies:restored, total_policies:policies.length });
+}
+
+/** The operator checked Sarvam and the customer's phone was rung, but the result is lost for good. The attempt stays
+ * used and nothing is called: this only ends the hold, so the contact can be planned again like any other. */
+export async function confirmDialled(req: Request, env: Env, params: Record<string, string>): Promise<Response> {
+  const db = env.DB;
+  if ((await body<{ confirmed?: boolean }>(req)).confirmed !== true)
+    return json({ error: 'Confirm in Sarvam Monitor that this call was dialled.' }, 400);
+  const c = await db.prepare('SELECT * FROM calls WHERE id=?').bind(params.id).first<CallRow>();
+  if (!c) return json({ error: 'Unknown call' }, 404);
+  const ex = parseExtracted(c.extracted);
+  const now = new Date();
+  if (!canReconcile(c, ex, now) || c.result_at)
+    return json({ error: 'This call already has a result, or the result may still arrive. Refresh and check again.' }, 409);
+  const stamp = now.toISOString();
+  const [won] = await db.batch([
+    db.prepare(`UPDATE calls SET result_at=?, disposition='result_unknown', needs_review=0, extracted=?,
+      summary='Operator verified in Sarvam that the call was dialled; no result was received'
+      WHERE id=? AND result_at IS NULL AND disposition IS ?`)
+      .bind(stamp, JSON.stringify({ ...ex, placementCode: 'operator_verified_dialled', verifiedAt: stamp, previousSummary: c.summary }),
+        c.id, c.disposition),
+    db.prepare(`UPDATE todos SET done_at=? WHERE call_id=? AND kind='review_result' AND done_at IS NULL
+      AND EXISTS (SELECT 1 FROM calls WHERE id=? AND result_at=?)`).bind(stamp, c.id, c.id, stamp),
+  ]);
+  if (won.meta.changes !== 1) return json({ error: 'The call result changed meanwhile. Refresh and check again.' }, 409);
+  return json({ ok: true });
 }

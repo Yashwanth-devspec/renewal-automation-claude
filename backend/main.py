@@ -2273,6 +2273,12 @@ def voice_confirm_not_dialled(call_id: str, body: dict, ws: Workspace = Depends(
                        {"confirmed": body.get("confirmed") is True})
 
 
+@app.post("/api/voice/calls/{call_id}/confirm-dialled")
+def voice_confirm_dialled(call_id: str, body: dict, ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "POST", f"/api/calls/{_q(call_id)}/confirm-dialled",
+                       {"confirmed": body.get("confirmed") is True})
+
+
 @app.get("/api/voice/upcoming")
 def voice_upcoming(ws: Workspace = Depends(workspace_for)):
     return voice_relay(ws, "GET", "/api/upcoming")

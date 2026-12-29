@@ -1,5 +1,5 @@
 import { checkWebhook } from './auth';
-import { notRejectedPlacement, policiesByNo, uid } from './db';
+import { CYCLE_DAYS, notRejectedPlacement, policiesByNo, uid } from './db';
 import { json } from './http';
 import { applyResult, isTestCall, normMobile } from './rules';
 import { parseResult } from './sarvam';
@@ -42,12 +42,17 @@ export async function sarvamWebhook(req: Request, env: Env): Promise<Response> {
     console.log('webhook: unknown attempt', attemptId.slice(0, 64));
     return OK();
   }
-  if (c.result_at) {
+  let verification = '';
+  try { verification = JSON.parse(c.extracted || '{}')?.placementCode ?? ''; } catch { /* old row */ }
+  if (c.result_at && verification === 'operator_verified_dialled') {
+    // The operator only knew that the call happened. This is the real result: reopen the call and apply it below,
+    // so an opt-out, a promise or a payment is never lost.
+    await db.prepare(`UPDATE calls SET result_at = NULL WHERE id = ? AND result_at = ?
+        AND json_extract(extracted, '$.placementCode') = 'operator_verified_dialled'`).bind(c.id, c.result_at).run();
+  } else if (c.result_at) {
     // A late webhook after an explicit non-dial verification is contradictory.
     // Keep the reconciliation audit and pause future calls for advisor review.
-    let verified = false;
-    try { verified = JSON.parse(c.extracted || '{}')?.placementCode === 'operator_verified_not_dialled'; } catch { /* old row */ }
-    if (verified) {
+    if (verification === 'operator_verified_not_dialled') {
       await db.prepare(`INSERT INTO todos (id,kind,mobile,detail,call_id,created_at)
         SELECT ?, 'call_back_dad', ?, 'Late Sarvam result after non-dial verification — review before any further calls', ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM todos WHERE call_id=? AND kind='call_back_dad' AND detail LIKE 'Late Sarvam result%')`)
@@ -74,7 +79,7 @@ export async function sarvamWebhook(req: Request, env: Env): Promise<Response> {
   const tried = (await db.prepare(`SELECT DISTINCT c.id, c.slot, c.placed_at FROM calls c, json_each(c.policy_nos) j
       WHERE c.kind = 'customer' AND c.dialled_number = c.mobile AND ${notRejectedPlacement('c')} AND c.id != ? AND j.value IN (SELECT value FROM json_each(?))
       AND c.placed_at < ? AND c.placed_at >= ? AND c.slot IS NOT NULL ORDER BY c.placed_at`)
-    .bind(c.id, c.policy_nos, c.placed_at, `${addDays(earliestDue, -30)}T00:00:00.000Z`)
+    .bind(c.id, c.policy_nos, c.placed_at, `${addDays(earliestDue, -CYCLE_DAYS)}T00:00:00.000Z`)
     .all<{ slot: Slot }>()).results.map((x) => x.slot);
 
   const { transcript, ...extracted } = r;

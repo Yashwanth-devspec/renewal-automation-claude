@@ -59,7 +59,7 @@ type RecentCall = {
   reminder_delivered?: boolean
   id: string, kind: string, name: string, placed_at: string, connected: number | null,
   duration_sec: number | null, result_at?: string | null, disposition: string | null, summary: string | null, language: string | null,
-  placement_rejected?: boolean, provider_accepted?: boolean, can_confirm_not_dialled?: boolean, needs_review: number, try_no: number | null, test?: boolean,
+  placement_rejected?: boolean, provider_accepted?: boolean, can_confirm_not_dialled?: boolean, can_confirm_dialled?: boolean, needs_review: number, try_no: number | null, test?: boolean,
   batch_id?: string | null, policy_nos?: string,
   cost_paise?: number, cost_inr?: number, cost_status?: 'confirmed' | 'unconnected' | 'in_flight' | 'unknown_duration',
   payment_context?: string | null, greeting_disconnect?: boolean, elapsed_sec?: number | null, result_delayed?: boolean,
@@ -71,7 +71,7 @@ type CallAnalytics = {
 }
 type Overview = {
   manual_calls?: boolean
-  contact_workflow_version?: number, delayed_result_sec?: number,
+  contact_workflow_version?: number, worker_version?: number, unverified_calls?: RecentCall[], delayed_result_sec?: number,
   payments_due: Payment[], insurer_claims?: InsurerClaim[], call_back: Todo[], todos: Todo[], recent_calls: RecentCall[],
   month_spend_inr: number, in_flight_spend_inr?: number, pending_calls_est_inr?: number,
   budget_inr: number, cost_per_minute_inr?: number, reserve_per_call_inr?: number, rented_number_monthly_inr?: number,
@@ -82,6 +82,9 @@ type Overview = {
   missing_voice_config?: string[], submission_pause?: string | null,
   test_mode: boolean, last_scrape_at: string | null,
 }
+/** The Worker version this app needs. Raise it together with WORKER_VERSION in cloud/src/api.ts. */
+const REQUIRED_WORKER_VERSION = 2
+const VERIFY_HELP = 'Find this call in Sarvam Monitor first. If the customer was rung, choose “It was dialled”: the attempt stays used. If Sarvam shows it ended without ringing, remove the contact from any open batch, then choose “Never dialled”. Neither button places a call.'
 type CallsTab = 'unreached' | 'overview' | 'plan' | 'queue' | 'followups' | 'history'
 type Upcoming = { mobile?: string, product?: string, policy_no: string, name: string, try_no: number, next_try_at: string, slot: string }
 
@@ -132,7 +135,7 @@ const REASON_HELP: [string, string][] = [
   ['wrong_number', 'A call reached the wrong person. Correct the mobile on the portal, then mark it fixed.'],
   ['invalid_mobile', 'The portal has no usable 10-digit mobile for this customer.'],
   ['do_not_call', 'The customer asked not to be called.'],
-  ['call_status_unknown', 'Check Sarvam Monitor. If the call was confirmed never dialled, remove the contact from the open batch and verify it in Call history.'],
+  ['call_status_unknown', 'No result came back for an earlier call. Settle it under Follow-ups → Calls to verify.'],
   ['in_active_batch', 'Already assigned to an open batch — finish or stop that batch before scheduling again.'],
   ['attempts', 'Called 3 times this renewal without a result — a personal call from Dad works best now.'],
   ['retry_scheduled', 'Another try is already booked — see Upcoming tries.'],
@@ -222,6 +225,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const [range, setRange] = useState<[string, string] | null>(null)
   const [cands, setCands] = useState<Candidate[]>([])
   const [delivered, setDelivered] = useState(new Set<string>())
+  const [spoke, setSpoke] = useState(new Set<string>())
   const [excluded, setExcluded] = useState<Excluded[]>([])
   const [ticked, setTicked] = useState<Set<string>>(new Set())
   const [showExcluded, setShowExcluded] = useState<boolean | null>(null)   // null: open it when nobody can be called
@@ -246,6 +250,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const [planDetailsOpen, setPlanDetailsOpen] = useState(false)
   const offline = !connected || readFailed || listFailed
   const workerReady = ov?.contact_workflow_version === 1
+  const workerOutdated = workerReady && (ov?.worker_version ?? 1) < REQUIRED_WORKER_VERSION
   const actionsBlocked = offline || !workerReady
 
   const say = (ok: boolean, text: string) => setMessage({ ok, text })
@@ -287,12 +292,13 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
 
   const loadCandidates = useCallback(async () => {
     const id = ++candidateId.current
-    const c = await voice<{ delivered?: string[], candidates: Candidate[], excluded: Excluded[], reminder_range?: [string, string] }>('/candidates')
+    const c = await voice<{ delivered?: string[], spoke?: string[], candidates: Candidate[], excluded: Excluded[], reminder_range?: [string, string] }>('/candidates')
     if (id !== candidateId.current) return c
     setListFailed(!c.ok)
     if (!c.ok) return c
     setRange(c.data.reminder_range ?? null)
     setDelivered(new Set(c.data.delivered ?? []))
+    setSpoke(new Set(c.data.spoke ?? []))
     setCands(c.data.candidates || [])
     setExcluded(c.data.excluded || [])
     // Keep opt-outs. A newly eligible policy must be selected deliberately.
@@ -499,8 +505,26 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const displayBatches = openBatches.length > 0 ? openBatches : batches.slice(0, 1)
   const pendingReminder = contactGroups([...cands, ...excluded.filter(e =>
     ['attempts','retry_scheduled','call_status_unknown','contact_today','in_active_batch','advisor_pending'].includes(e.reason))]
-    .filter(p => !delivered.has(p.policy_no)))
+    .filter(p => !delivered.has(p.policy_no) && !spoke.has(p.policy_no)))
     .sort((a,b) => (a[0].to_date ?? '').localeCompare(b[0].to_date ?? ''))
+  const spokenTo = contactGroups([...cands, ...excluded].filter(p => spoke.has(p.policy_no)))
+  const unverified = ov?.unverified_calls ?? []
+  const settleCall = async (c: RecentCall, dialled: boolean) => {
+    if (!window.confirm(dialled
+      ? 'Have you checked in Sarvam Monitor that this call rang the customer? The attempt stays used. The contact can then go in a new batch if still eligible.'
+      : 'Have you verified in Sarvam Monitor that this attempt was never dialled? A missing result alone is not proof. This releases the hold; plan and approve a new batch separately.')) return
+    setBusy(true)
+    try {
+      const r = await act(`/calls/${encodeURIComponent(c.id)}/${dialled ? 'confirm-dialled' : 'confirm-not-dialled'}`, 'POST', { confirmed: true })
+      if (r.ok) say(true, dialled
+        ? 'Recorded as dialled, without a result. The contact can be planned again if still eligible.'
+        : 'Verified as not dialled. Eligible contacts can be selected in a new batch. Only safely verifiable attempt counters were restored.')
+    } finally { setBusy(false) }
+  }
+  const verifyButtons = (c: RecentCall) => <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+    {c.can_confirm_dialled && <button className="outline-btn btn-sm" disabled={actionsBlocked || busy} onClick={() => settleCall(c, true)}>It was dialled</button>}
+    {c.can_confirm_not_dialled && <button className="outline-btn btn-sm" disabled={actionsBlocked || busy} onClick={() => settleCall(c, false)}>Never dialled</button>}
+  </div>
   const manualButton = (rows: (Candidate | BatchPolicy)[], batch = '') => {
     const first = rows[0]
     if (!ov?.manual_calls || !first?.mobile) return null
@@ -711,7 +735,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     )
   }
 
-  const followUpCount = payments.length + insurerClaims.length + (ov?.call_back.length ?? 0) + (ov?.todos.length ?? 0)
+  const followUpCount = (ov?.unverified_calls?.length ?? 0) + payments.length + insurerClaims.length + (ov?.call_back.length ?? 0) + (ov?.todos.length ?? 0)
   const tabs: { id: CallsTab, label: string, count?: number }[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'plan', label: 'Plan calls', count: grouped.length },
@@ -726,6 +750,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
       <RunIssues mode="dadlink" />
       {offline && <div role="alert" className="banner banner-err"><AlertCircle size={16} /> Connection unavailable. Showing last loaded data. Cloud calls may continue; refresh before taking action.</div>}
       {!offline && ov && !workerReady && <div role="alert" className="banner banner-warn"><AlertCircle size={16} /> Voice Worker update required. You can review calls and stop an existing batch, but new call planning and contact actions are disabled until the Worker is updated. Existing scheduled calls may continue.</div>}
+      {!offline && ov && workerOutdated && <div role="alert" className="banner banner-warn"><AlertCircle size={16} /> Voice Worker is older than this app. Calls continue, but recent calling fixes are not active and some buttons are missing. Ask your administrator to deploy the Worker.</div>}
       {ov?.test_mode && (status?.test_number ? (
         <div className="banner banner-warn"><FlaskConical size={16} /> Test calls ring only {status.test_number}. Turning off call test mode stops test batches.</div>
       ) : (
@@ -951,7 +976,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
       {tab === 'unreached' && (
         <Section id="unreached" icon={<PhoneCall size={18}/>} title="Not reached"
           sub="Due contacts without confirmed reminder delivery. Older calls may lack delivery data. Review history before calling again.">
-          <div className="desc">{delivered.size} policies with confirmed delivery · {pendingReminder.length} contacts to check</div>
+          <div className="desc">{delivered.size} policies with confirmed delivery · {spokenTo.length} contacts spoke to the agent · {pendingReminder.length} contacts to check</div>
           {pendingReminder.length ? <div className="call-table"><table><thead><tr><th>Contact</th><th>Due</th><th>Last outcome or hold</th><th>Next step</th></tr></thead>
           <tbody>{pendingReminder.map(g=>{
             const p=g[0]
@@ -964,6 +989,15 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                 <button className="link-btn" onClick={()=>setTab('queue')}>Review queue</button> :
                 <button className="link-btn" onClick={()=>setTab('history')}>Check history</button>}</td></tr>
           })}</tbody></table></div> : <Empty text="No outstanding reminders in this view."/>}
+        </Section>
+      )}
+      {tab === 'unreached' && spokenTo.length > 0 && (
+        <Section id="spoke" icon={<PhoneIncoming size={18}/>} title={`Spoke to the agent (${spokenTo.length})`}
+          sub="These customers answered about their renewal, but full reminder delivery is not confirmed. Check the call before following up.">
+          <div className="call-table"><table><thead><tr><th>Contact</th><th>Due</th><th>Status</th><th>Next step</th></tr></thead>
+          <tbody>{spokenTo.map(g => <tr key={g[0].policy_no}><td>{groupName(g)}</td><td>{g[0].to_date && day(g[0].to_date)}</td>
+            <td><span className="badge badge-blue">Spoke · delivery not confirmed</span></td>
+            <td><button className="link-btn" onClick={() => setTab('history')}>Check history</button></td></tr>)}</tbody></table></div>
         </Section>
       )}
       {tab === 'plan' && (
@@ -1105,6 +1139,24 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
 
       {tab === 'followups' && (
         <div className="stack" style={{ gap: '1rem' }}>
+          {unverified.length > 0 && (
+            <Section id="verify-calls" icon={<AlertCircle size={18} color="#925006" />} title={`Calls to verify (${unverified.length})`}
+              sub="No result came back for these calls. The customers are not called again until you settle them.">
+              <p className="desc">{VERIFY_HELP}</p>
+              <div className="call-table"><table>
+                <thead><tr><th>Customer / policy</th><th>Call time</th><th>What happened?</th></tr></thead>
+                <tbody>
+                  {unverified.map(c => (
+                    <tr key={c.id}>
+                      <td><b>{c.name || 'Customer'}</b>{c.policy_nos && <div className="row-sub">{c.policy_nos}</div>}</td>
+                      <td className="nowrap">{when(c.placed_at)}</td>
+                      <td>{verifyButtons(c)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            </Section>
+          )}
           <Section id="callback" icon={<PhoneIncoming size={18} color="#ad3340" />} title={`Advisor follow-ups (${ov?.call_back.length ?? 0})`}
             sub={ov?.call_back.length ? 'Payment verifications, payment assistance, and advisor callbacks prioritized by due date. Mark Done after resolving.' : undefined}>
             {ov?.call_back.length ? (
@@ -1281,16 +1333,9 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                   if (openCall === c.id) {
                     rows.push(<tr key={`${c.id}-t`}><td /><td colSpan={6}>
                       <pre className="transcript">{transcripts[c.id] ?? 'Loading…'}</pre>
-                      {c.can_confirm_not_dialled && <div className="row-sub">
-                        <p>Check Sarvam Monitor first. Only confirm if Sarvam shows this attempt ended without dialling the customer. Remove the contact from any open batch before confirming. No call is placed by this action.</p>
-                        <button className="outline-btn btn-sm" disabled={actionsBlocked || busy} onClick={async () => {
-                          if (!window.confirm('Have you verified in Sarvam Monitor that this attempt was never dialled? A missing webhook alone is not proof. This will release the hold; plan and approve a new batch separately.')) return
-                          setBusy(true)
-                          try {
-                            const r = await act(`/calls/${encodeURIComponent(c.id)}/confirm-not-dialled`, 'POST', { confirmed: true })
-                            if (r.ok) say(true, 'Verified as not dialled. Eligible contacts can be selected in a new batch. Only safely verifiable attempt counters were restored.')
-                          } finally { setBusy(false) }
-                        }}>Confirm never dialled</button>
+                      {(c.can_confirm_dialled || c.can_confirm_not_dialled) && <div className="row-sub">
+                        <p>{VERIFY_HELP}</p>
+                        {verifyButtons(c)}
                       </div>}
                     </td></tr>)
                   }

@@ -1,4 +1,5 @@
 import { differentPeople, normMobile, type CallableCtx } from './rules';
+import { addDays, istDate } from './time';
 import type { CallRow, ContactRow, Disposition, PolicyRow, Settings } from './types';
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -67,6 +68,10 @@ export const unresolvedPlacement = (alias: string) =>
   `${alias}.kind='customer' AND ${alias}.dialled_number=${alias}.mobile
     AND ${alias}.result_at IS NULL AND ${alias}.disposition='result_unknown'
     AND ${notRejectedPlacement(alias)}`;
+
+/** A renewal's calls all happen within this many days of its due date. An older lost result is about an
+ * earlier renewal, so it says nothing about whether this one may be called. */
+export const CYCLE_DAYS = 30;
 
 export function customerConfigKey(s: Settings): string {
   return JSON.stringify([s.customerAgentId, s.customerAgentVersion, s.connectionId, s.agentNumber, s.callTestMode, s.testNumber]);
@@ -148,9 +153,9 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
     LEFT JOIN calls c ON c.id=t.call_id WHERE t.done_at IS NULL
     AND t.mobile IN (SELECT value FROM json_each(?))`).bind(mobiles)
     .all<{ mobile: string; kind: string; disposition: Disposition | null; result_at: string | null }>()).results;
-  const unresolved = new Set((await db.prepare(`SELECT DISTINCT c.mobile FROM calls c
-      WHERE ${unresolvedPlacement('c')} AND substr(c.mobile,-10) IN (SELECT value FROM json_each(?))`).bind(mobiles)
-    .all<{mobile:string}>()).results.map(r => normMobile(r.mobile) || r.mobile));
+  const unresolved = (await db.prepare(`SELECT c.mobile, MAX(c.placed_at) AS placed_at FROM calls c
+      WHERE ${unresolvedPlacement('c')} AND substr(c.mobile,-10) IN (SELECT value FROM json_each(?)) GROUP BY c.mobile`).bind(mobiles)
+    .all<{ mobile: string; placed_at: string }>()).results;
   const namesOn = new Map<string, string[]>();
   for (const r of (await db.prepare('SELECT mobile, name FROM policies WHERE mobile IN (SELECT value FROM json_each(?))')
     .bind(mobiles).all<{ mobile: string; name: string }>()).results) {
@@ -172,7 +177,8 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
         claimsPaidAt: paid ? paid.result_at ?? paid.placed_at : null,
         lastSyncAt: p.synced_at,
         sharedMobile: differentPeople(namesOn.get(mk) ?? [p.name]),
-        unresolvedCall: unresolved.has(mk),
+        unresolvedCall: unresolved.some((r) => (normMobile(r.mobile) || r.mobile) === mk
+          && istDate(new Date(r.placed_at)) >= addDays(p.to_date, -CYCLE_DAYS)),
         advisorPending: holds.some(h => (normMobile(h.mobile ?? '') || h.mobile) === mk && (h.kind === 'call_back_dad' ||
           (h.kind === 'review_result' && (['question_for_advisor', 'wants_human', 'needs_human'].includes(h.disposition ?? '') || (h.disposition === 'result_unknown' && !h.result_at))))),
         wrongNumberPending: holds.some(h => (normMobile(h.mobile ?? '') || h.mobile) === mk && h.kind === 'review_result' && h.disposition === 'wrong_number'),

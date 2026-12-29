@@ -29,7 +29,9 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: |
+            frontend/package-lock.json
+            cloud/package-lock.json
       - name: Run updater and recovery tests
         env:
           DATA_DIR: ${{ runner.temp }}/star-renewals-test-data
@@ -38,8 +40,14 @@ jobs:
           python -m unittest discover -s tests -p test_updater.py
           python -m unittest discover -s tests -p test_mac_installer.py
           python -m unittest discover -s tests -p test_run_diagnostics.py
+          python -m unittest discover -s tests -p test_worker_version.py
           python -m playwright install --with-deps chromium
           REQUIRE_BROWSER_FIXTURES=1 python -m unittest discover -s tests -p test_renewed_navigation.py
+      - name: Test the Voice Worker
+        run: |
+          npm --prefix cloud ci
+          npm --prefix cloud run typecheck
+          npm --prefix cloud test
       - name: Verify the dashboard in Chromium
         run: |
           npm --prefix frontend ci

@@ -40,7 +40,7 @@ data = {
         dict(policy_no="3a", name="Older", reason="portal_old", portal_seen_at="2026-12-03T05:00:00Z", portal_age_days=16),
         dict(policy_no="3b", name="Missing", reason="portal_missing", portal_seen_at="2026-12-18T04:00:00Z", portal_age_days=1)]),
     "/api/voice/overview": dict(
-        contact_workflow_version=1, delayed_result_sec=600,
+        contact_workflow_version=1, worker_version=2, manual_calls=True, delayed_result_sec=600,
         last_scrape_at="2026-12-19T03:00:00Z",
         cost_per_minute_inr=3.9, reserve_per_call_inr=7.8,
         budget_inr=500, month_spend_inr=11.7, in_flight_spend_inr=7.8,
@@ -270,6 +270,15 @@ with sync_playwright() as pw:
     data["/api/voice/overview"]["contact_workflow_version"] = 1
     click("Refresh")
     expect(p.get_by_role("alert").filter(has_text="Voice Worker update required")).not_to_be_visible()
+    # A Worker that runs but predates this app is named, and calling still works.
+    old_worker = p.get_by_role("alert").filter(has_text="Voice Worker is older than this app")
+    expect(old_worker).not_to_be_visible()
+    data["/api/voice/overview"].pop("worker_version")
+    click("Refresh")
+    expect(old_worker).to_be_visible()
+    data["/api/voice/overview"]["worker_version"] = 2
+    click("Refresh")
+    expect(old_worker).not_to_be_visible()
     p.get_by_role("tab", name="Call queue").click()
     expect(p.get_by_role("button", name="Remove contact")).to_be_enabled()
     status.update(running=True, phase="dadlink")
@@ -319,6 +328,39 @@ with sync_playwright() as pw:
         p.set_viewport_size(dict(width=1440, height=900))
         p.locator(".calls-page").evaluate("el => el.style.opacity = '1'")
         p.screenshot(path=os.path.join(os.getenv("SHOT_DIR"), "calls_followups.png"), full_page=True, animations="disabled")
+    # A lost result is settled from Follow-ups, whether or not the call happened.
+    expect(p.locator("#verify-calls")).not_to_be_visible()
+    data["/api/voice/overview"]["unverified_calls"] = [dict(id="lost/1", kind="customer", name="Asha", placed_at="2026-12-10T04:00:00Z",
+        connected=None, duration_sec=None, disposition="result_unknown", summary="", language=None, needs_review=1, try_no=1,
+        can_confirm_dialled=True, can_confirm_not_dialled=True)]
+    click("Refresh")
+    expect(p.locator("#verify-calls")).to_contain_text("Asha")
+    expect(p.get_by_role("tab", name="Follow-ups")).to_contain_text("5")
+    if os.getenv("SHOT_DIR"):
+        p.locator(".calls-page").evaluate("el => el.style.opacity = '1'")
+        p.screenshot(path=os.path.join(os.getenv("SHOT_DIR"), "calls_verify.png"), full_page=True, animations="disabled")
+    before = len(writes)
+    p.once("dialog", lambda d: d.dismiss())
+    p.locator("#verify-calls").get_by_role("button", name="It was dialled").click()
+    assert len(writes) == before, writes[before:]
+    for label, action in [("It was dialled", "confirm-dialled"), ("Never dialled", "confirm-not-dialled")]:
+        p.once("dialog", lambda d: d.accept())
+        p.locator("#verify-calls").get_by_role("button", name=label).click()
+        expect(p.locator(".banner-ok").first).to_be_visible()
+        assert writes[-1] == (f"/api/voice/calls/lost%2F1/{action}", dict(confirmed=True)), writes[-1]
+    data["/api/voice/overview"]["unverified_calls"] = []
+    # Someone who spoke to the agent is not "not reached", and is not claimed as a confirmed delivery.
+    data["/api/voice/candidates"].update(delivered=[], spoke=["1"])
+    page("Dashboard")
+    page("Calls")
+    p.get_by_role("tab", name="Not reached").click()
+    expect(p.locator("#unreached")).to_contain_text("Kiran")
+    expect(p.locator("#unreached")).not_to_contain_text("Asha")
+    expect(p.locator("#spoke")).to_contain_text("Asha")
+    expect(p.locator("#spoke")).to_contain_text("delivery not confirmed")
+    if os.getenv("SHOT_DIR"):
+        p.locator(".calls-page").evaluate("el => el.style.opacity = '1'")
+        p.screenshot(path=os.path.join(os.getenv("SHOT_DIR"), "calls_unreached.png"), full_page=True, animations="disabled")
     p.get_by_role("tab", name="Plan calls").click()
     expect(p.locator("#plan .premium-btn")).to_be_disabled()
     expect(p.get_by_role("button", name="Approve without Dad")).to_be_enabled()
@@ -392,6 +434,7 @@ with sync_playwright() as pw:
     expect(p.get_by_text("Installing the new version", exact=False)).to_be_visible()
     assert len([w for w in writes if w[0] == "/api/update/install"]) == 2
     assert not errors, errors
-    assert not [w for w in writes if w[0].startswith("/api/voice/") and w[0] not in ("/api/voice/sync", "/api/voice/send-dad-link")]
+    assert not [w for w in writes if w[0].startswith("/api/voice/") and w[0] not in ("/api/voice/sync", "/api/voice/send-dad-link")
+                and not w[0].startswith("/api/voice/calls/lost%2F1/")]
     print("Dashboard smoke checks passed. All network traffic mocked.")
     browser.close()
