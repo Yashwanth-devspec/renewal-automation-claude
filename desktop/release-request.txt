@@ -1,1 +1,1 @@
-2026-12-29 — Fix approved re-plans and queue status. Add Call now, Not reached, verified non-dial recovery and reminder delivery tracking. Requires matching Voice Worker for new call controls.
+2026-12-29 — Settle lost call results from Follow-ups, show who spoke to the agent, and warn when the Voice Worker is older than the app. Requires Voice Worker version 2 (deployed).
