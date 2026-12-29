@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyResult, bestSlot, nextTry } from '../src/rules';
+import { applyResult, bestSlot, heldToday, nextTry, sameDayReadyAt } from '../src/rules';
 import type { CallResult, Slot } from '../src/types';
 import { contactRow, policyRow } from './helpers';
 
@@ -64,12 +64,12 @@ describe('retry schedule', () => {
   const unreached = { connected: false, disposition: 'no_answer' as const, language: null };
   it('try 1 morning → try 2 next day evening → try 3 three days later lunch → give up', () => {
     const e1 = apply(unreached, contact, at('2026-12-15T05:00:00.000Z', 'morning', 1));
-    expect(e1.nextTry).toEqual({ at: '2026-12-16T11:00:00.000Z', slot: 'evening' });
+    expect(e1.nextTry).toEqual({ at: '2026-12-16T12:00:00.000Z', slot: 'evening' });
     const e2 = apply(unreached, contact, at('2026-12-16T11:00:00.000Z', 'evening', 2, ['morning']));
     expect(e2.nextTry).toEqual({ at: '2026-12-19T07:00:00.000Z', slot: 'lunch' });
     const e3 = apply(unreached, contact, at('2026-12-19T07:00:00.000Z', 'lunch', 3, ['morning', 'evening']));
     expect(e3.nextTry).toBeNull();
-    expect(kinds(e3)).toEqual(['send_notice', 'call_back_dad']);
+    expect(kinds(e3)).toEqual(['send_notice', 'not_reached']);
     expect(e3.todos[1].detail).toBe("Couldn't reach Ramesh K after 3 tries");
     expect(e3.contact).toEqual({});
   });
@@ -81,8 +81,8 @@ describe('retry schedule', () => {
   });
   it('busy and switched off go to the next day, a different slot', () => {
     const c = at('2026-12-15T05:00:00.000Z', 'morning', 1);
-    expect(nextTry('busy', c, DUE)).toEqual({ at: '2026-12-16T11:00:00.000Z', slot: 'evening' });
-    expect(nextTry('switched_off', c, DUE)).toEqual({ at: '2026-12-16T11:00:00.000Z', slot: 'evening' });
+    expect(nextTry('busy', c, DUE)).toEqual({ at: '2026-12-16T12:00:00.000Z', slot: 'evening' });
+    expect(nextTry('switched_off', c, DUE)).toEqual({ at: '2026-12-16T12:00:00.000Z', slot: 'evening' });
   });
   it('dropped: same day +1 h before 18:00, else the no-answer rule', () => {
     expect(nextTry('dropped', at('2026-12-15T05:30:00.000Z', 'morning', 1), DUE))
@@ -91,15 +91,43 @@ describe('retry schedule', () => {
       .toEqual({ at: '2026-12-16T07:00:00.000Z', slot: 'lunch' });
   });
   it('never after the due date: moves to the day before, or gives up', () => {
-    expect(nextTry('no_answer', at('2026-12-24T05:00:00.000Z', 'morning', 1), DUE))
-      .toEqual({ at: '2026-12-25T11:00:00.000Z', slot: 'evening' });
+    expect(nextTry('no_answer', at('2026-12-24T13:00:00.000Z', 'evening', 1), DUE))
+      .toEqual({ at: '2026-12-25T07:00:00.000Z', slot: 'lunch' });
     expect(nextTry('no_answer', at('2026-12-23T07:00:00.000Z', 'lunch', 2, ['morning']), DUE))
-      .toEqual({ at: '2026-12-24T11:00:00.000Z', slot: 'evening' });
-    expect(nextTry('no_answer', at('2026-12-24T11:00:00.000Z', 'evening', 2, ['morning']), DUE)).toBeNull();
-    const last = apply(unreached, contact, at('2026-12-25T05:00:00.000Z', 'morning', 1));
+      .toEqual({ at: '2026-12-24T12:00:00.000Z', slot: 'evening' });
+    expect(nextTry('no_answer', at('2026-12-24T13:00:00.000Z', 'evening', 2, ['morning']), DUE)).toBeNull();
+    const last = apply(unreached, contact, at('2026-12-25T12:30:00.000Z', 'evening', 1));
     expect(last.nextTry).toBeNull();
-    expect(kinds(last)).toEqual(['send_notice', 'call_back_dad']);
+    expect(kinds(last)).toEqual(['send_notice', 'not_reached']);
     expect(last.todos[1].detail).toBe("Couldn't reach Ramesh K after 1 try");
+  });
+});
+
+describe('second try on the same day', () => {
+  const missed = (iso: string, slot: Slot, tryNo = 1, earlierToday = 0) => ({ ...at(iso, slot, tryNo), earlierToday });
+  it('due tomorrow or today: 17:30, or 3 hours later when that is later', () => {
+    expect(nextTry('busy', missed('2026-12-24T05:00:00.000Z', 'morning'), DUE)).toEqual({ at: '2026-12-24T12:00:00.000Z', slot: 'evening' });
+    expect(nextTry('no_answer', missed('2026-12-25T05:00:00.000Z', 'morning'), DUE)).toEqual({ at: '2026-12-25T12:00:00.000Z', slot: 'evening' });
+    // 15:20 → 18:20
+    expect(sameDayReadyAt(new Date('2026-12-24T09:50:00.000Z'), DUE)?.toISOString()).toBe('2026-12-24T12:50:00.000Z');
+  });
+  it('not when due later, already past due, or too late in the evening', () => {
+    expect(sameDayReadyAt(new Date('2026-12-23T05:00:00.000Z'), DUE)).toBeNull();
+    expect(sameDayReadyAt(new Date('2026-12-26T05:00:00.000Z'), DUE)).toBeNull();
+    expect(sameDayReadyAt(new Date('2026-12-24T10:30:00.000Z'), DUE)).toBeNull();   // 16:00 + 3 h = 19:00
+  });
+  it('after it, the third try is the next day, not lost', () => {
+    expect(nextTry('no_answer', { ...missed('2026-12-24T12:00:00.000Z', 'evening', 2, 1), tried: ['morning'] }, DUE))
+      .toEqual({ at: '2026-12-25T07:00:00.000Z', slot: 'lunch' });
+  });
+  it('is held until ready, and never a third call in a day', () => {
+    const first = { placed_at: '2026-12-24T05:00:00.000Z', missed: true };
+    expect(heldToday([], DUE, new Date('2026-12-24T06:00:00.000Z'))).toBeNull();
+    expect(heldToday([first], DUE, new Date('2026-12-24T11:59:00.000Z'))?.readyAt?.toISOString()).toBe('2026-12-24T12:00:00.000Z');
+    expect(heldToday([first], DUE, new Date('2026-12-24T12:00:00.000Z'))).toBeNull();
+    expect(heldToday([first], '2026-12-29', new Date('2026-12-24T12:00:00.000Z'))).toEqual({ readyAt: null });
+    expect(heldToday([{ ...first, missed: false }], DUE, new Date('2026-12-24T12:30:00.000Z'))).toEqual({ readyAt: null });
+    expect(heldToday([first, first], DUE, new Date('2026-12-24T13:00:00.000Z'))).toEqual({ readyAt: null });
   });
 });
 
@@ -152,7 +180,7 @@ describe('escalations', () => {
     expect(apply({ disposition: 'callback_requested', callbackAt: '2026-12-20T02:00:00.000Z' }).nextTry)
       .toEqual({ at: '2026-12-20T04:30:00.000Z', slot: 'morning' });
     expect(apply({ disposition: 'callback_requested' }).nextTry)
-      .toEqual({ at: '2026-12-20T11:00:00.000Z', slot: 'evening' });
+      .toEqual({ at: '2026-12-20T12:00:00.000Z', slot: 'evening' });
   });
   it('a callback time without a zone is IST; a bare time is that time on the call day (I5)', () => {
     // call at 10:30 IST on 19 Dec; "5 pm today" = 11:30Z

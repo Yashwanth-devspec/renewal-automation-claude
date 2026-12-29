@@ -39,7 +39,7 @@ describe('slots', () => {
     expect(slotOf(at('2026-12-21T04:29:00Z'))).toBeNull(); // 09:59
   });
   it('starts a slot 30 minutes in', () => {
-    expect(slotStart('2026-12-16', 'evening').toISOString()).toBe('2026-12-16T11:00:00.000Z');
+    expect(slotStart('2026-12-16', 'evening').toISOString()).toBe('2026-12-16T12:00:00.000Z');
     expect(slotStart('2026-12-16', 'morning').toISOString()).toBe('2026-12-16T05:00:00.000Z');
     expect(slotStart('2026-12-16', 'lunch').toISOString()).toBe('2026-12-16T07:00:00.000Z');
   });

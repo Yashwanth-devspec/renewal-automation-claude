@@ -22,10 +22,10 @@ export async function callNow(req: Request, env: Env, now = new Date(), place?: 
   let batch = typeof input.batch==='string' ? input.batch : '';
   const fresh = !batch;
   if (fresh) {
-    const {candidates} = await loadCandidates(env,istDate(now),s,0);
-    const eligible = candidates.filter(p=>normMobile(p.mobile)===mobile);
+    const {candidates,call_again} = await loadCandidates(env,now,s,0);
+    const eligible = [...candidates,...(input.extra===true ? call_again : [])].filter(p=>normMobile(p.mobile)===mobile);
     if (eligible.length!==nos.length || eligible.some(p=>!nos.includes(p.policy_no))) return changed();
-    const reserved = await reserveBatch(new Request(req.url,{method:'POST',body:JSON.stringify({policy_nos:nos,skip_dad:true})}),env,true,now);
+    const reserved = await reserveBatch(new Request(req.url,{method:'POST',body:JSON.stringify({policy_nos:nos,skip_dad:true,extra:input.extra===true})}),env,true,now);
     if (!reserved.ok) return reserved;
     batch = (await reserved.json<{id:string}>()).id;
   } else {

@@ -292,6 +292,10 @@ attempts per cycle** (operator agreed: more risks annoying customers and the num
 flagged as spam by networks and Truecaller). A customer at the limit is left out of new
 batches. System retries also stop if the last portal check is more than 7 days old.
 
+> **Changed on 2026-12-29** by [2026-12-29-unreached-customers-design.md](2026-12-29-unreached-customers-design.md): 3 automatic
+> tries stay, the operator can choose 2 more (5 at most), evening tries start at 17:30, a policy due today or tomorrow can get one
+> more try the same evening, and two calls cut in the greeting go to Dad. The table below describes the original schedule.
+
 **Retry schedule (operator's decision).**
 
 | Try | When | Example (due 25 Dec) |

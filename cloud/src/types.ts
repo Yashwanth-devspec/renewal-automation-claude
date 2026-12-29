@@ -50,6 +50,10 @@ export interface CallResult {
   policyPaymentContexts?: Record<string, PaymentContext>;
   reminderDelivered?: boolean;
   greetingDisconnect?: boolean;
+  /** Why the network could not connect the call, when Sarvam said. */
+  failureReason?: string | null;
+  /** From Sarvam's attempts log: USER_ENDS, AGENT_ENDS, VOICEMAIL. */
+  endedBy?: string;
   promisedDate: string | null;
   callbackAt: string | null;
   whatsappRequested: boolean;
@@ -134,6 +138,8 @@ export interface PolicyRow {
   next_try_at: string | null;
   last_slot: Slot | null;
   batch_id: string | null;
+  /** The operator stopped calls to this policy for the rest of this renewal. */
+  calls_stopped_at?: string | null;
   portal_run_at?: string | null;
   synced_at: string;
 }
@@ -188,7 +194,8 @@ export interface PromiseRow {
 
 export interface TodoRow {
   id: string;
-  kind: 'call_back_dad' | 'send_notice' | 'verify_number' | 'review_result';
+  /** not_reached: Dad is told, but calling may continue. call_back_dad: the customer is waiting for him. */
+  kind: 'call_back_dad' | 'not_reached' | 'send_notice' | 'verify_number' | 'review_result';
   mobile: string | null;
   policy_no: string | null;
   detail: string;

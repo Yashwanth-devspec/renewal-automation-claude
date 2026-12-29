@@ -281,11 +281,16 @@ class BackendRules(unittest.TestCase):
                 self.dad.post("/api/voice/batch/remove", json={"id": "b1", "policy_no": "1/2"})
                 self.dad.post("/api/voice/calls/lost1/confirm-dialled", json={"confirmed": True})
                 self.dad.post("/api/voice/calls/lost1/confirm-dialled", json={"confirmed": "yes"})
-            self.assertEqual(seen[0], ("https://voice.example", "POST", "/api/batches", {"policy_nos": ["1/2"], "skip_dad": False}))
+                self.dad.post("/api/voice/batches", json={"policy_nos": ["1/2"], "skip_dad": True, "extra": True})
+                self.dad.post("/api/voice/call-now", json={"policy_nos": ["1/2"], "mobile": "x", "test": False,
+                                                           "confirmed": True, "extra": True})
+            self.assertEqual(seen[0], ("https://voice.example", "POST", "/api/batches", {"policy_nos": ["1/2"], "skip_dad": False, "extra": False}))
             self.assertEqual(seen[1][1:3], ("POST", "/api/policies/1%2F2/cancel-retry"))
             self.assertEqual(seen[2][1:], ("POST", "/api/batches/b1/remove", {"policy_no": "1/2"}))
             self.assertEqual(seen[3][1:], ("POST", "/api/calls/lost1/confirm-dialled", {"confirmed": True}))
             self.assertEqual(seen[4][3], {"confirmed": False}, "only a real true counts as confirmation")
+            self.assertIs(seen[5][3]["extra"], True, "a 4th or 5th try is the operator's choice")
+            self.assertIs(seen[6][3]["extra"], True)
 
             def refused(s, method, path, body=None):
                 raise voice.VoiceError("stale_data", 409, {"error": "stale_data"})

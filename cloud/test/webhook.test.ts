@@ -86,7 +86,7 @@ describe('POST /sarvam/webhook', () => {
     await seed('customer', 'att_test_0002');
     await hook(noAnswer);
     expect((await all('SELECT disposition, connected FROM calls'))[0]).toEqual({ disposition: 'no_answer', connected: 0 });
-    expect((await all('SELECT next_try_at FROM policies'))[0].next_try_at).toBe('2026-12-20T11:00:00.000Z');
+    expect((await all('SELECT next_try_at FROM policies'))[0].next_try_at).toBe('2026-12-20T12:00:00.000Z');
   });
 
   it('a late result for a call already marked unknown is still stored, and its review todo closes', async () => {

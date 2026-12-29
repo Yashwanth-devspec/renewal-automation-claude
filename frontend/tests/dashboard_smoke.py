@@ -40,7 +40,7 @@ data = {
         dict(policy_no="3a", name="Older", reason="portal_old", portal_seen_at="2026-12-03T05:00:00Z", portal_age_days=16),
         dict(policy_no="3b", name="Missing", reason="portal_missing", portal_seen_at="2026-12-18T04:00:00Z", portal_age_days=1)]),
     "/api/voice/overview": dict(
-        contact_workflow_version=1, worker_version=2, manual_calls=True, delayed_result_sec=600,
+        contact_workflow_version=1, worker_version=3, manual_calls=True, delayed_result_sec=600,
         last_scrape_at="2026-12-19T03:00:00Z",
         cost_per_minute_inr=3.9, reserve_per_call_inr=7.8,
         budget_inr=500, month_spend_inr=11.7, in_flight_spend_inr=7.8,
@@ -229,7 +229,7 @@ with sync_playwright() as pw:
     boxes = p.locator("#plan tbody tr td:first-child input")
     expect(boxes).to_have_count(2)
     expect(p.get_by_text("Everyone listed was seen unpaid on the portal on or after 19 Dec", exact=False)).to_be_visible()
-    p.get_by_text("Left out (2)", exact=False).click()
+    p.get_by_text("Not calling now (2)", exact=False).click()
     expect(p.get_by_text("Last seen on the portal 3 Dec (16 days ago)")).to_be_visible()
     expect(p.get_by_text("Missing from the last check", exact=False)).to_be_visible()
     expect(p.locator("#plan").get_by_text("WhatsApp reminder range:", exact=False)).to_be_visible()
@@ -276,7 +276,7 @@ with sync_playwright() as pw:
     data["/api/voice/overview"].pop("worker_version")
     click("Refresh")
     expect(old_worker).to_be_visible()
-    data["/api/voice/overview"]["worker_version"] = 2
+    data["/api/voice/overview"]["worker_version"] = 3
     click("Refresh")
     expect(old_worker).not_to_be_visible()
     p.get_by_role("tab", name="Call queue").click()
@@ -364,6 +364,95 @@ with sync_playwright() as pw:
     p.get_by_role("tab", name="Plan calls").click()
     expect(p.locator("#plan .premium-btn")).to_be_disabled()
     expect(p.get_by_role("button", name="Approve without Dad")).to_be_enabled()
+    # Customers we could not reach stay in Plan calls: with the reason, unticked, and with the next step.
+    normal = data["/api/voice/candidates"]
+    miss = lambda day, remark: dict(at=f"2026-12-{day}T05:30:00Z", kind="busy", remark=remark, seconds=0, try_no=1)
+    story = lambda remark, *attempts, last="busy": dict(attempts=list(attempts), dialled=len(attempts), missed=len(attempts), greeting_cuts=0, answer=None, last=last, remark=remark)
+    person = lambda n, name, **k: dict(rows[0], policy_no=f"n{n}", name=name, mobile=f"900000010{n}", cycle_attempts=k.get("tries", 1), group="not_connected", max_tries=5, **k)
+    three = story("Not picked up (3 times)", *[miss(d, "Not picked up") for d in (16, 17, 18)])
+    chosen = person(1, "Extra Try", tries=3, history=three)
+    data["/api/voice/candidates"] = dict(
+        candidates=[dict(rows[0], group="to_call", tries=0, max_tries=5), person(2, "One Miss", tries=1, history=story("Line busy (on another call, or the call was cut)", miss(18, "Line busy")))],
+        call_again=[chosen],
+        excluded=[dict(chosen, reason="attempts"),
+            person(3, "Evening Try", tries=1, reason="contact_today", ready_at="2026-12-19T12:00:00Z", history=story("Not picked up", miss(19, "Not picked up"))),
+            person(4, "Old Check", tries=2, reason="portal_old", portal_seen_at="2026-12-03T05:00:00Z", portal_age_days=16, history=story("Could not connect: network gave no reason (may be switched off or out of coverage)", miss(17, "x"), miss(18, "x"))),
+            person(5, "Greeting Cut", tries=2, reason="greeting_cuts", history=story("Call ended during the greeting, 2 times", miss(17, "x"), miss(18, "x"), last="greeting")),
+            dict(policy_no="a1", name="Will Pay", mobile="9000000106", reason="answered", group="not_now", to_date="2026-12-24", premium="900",
+                history=story("Said they will pay", miss(18, "Said they will pay"), last="answered"))])
+    page("Dashboard")
+    page("Calls")
+    p.get_by_role("tab", name="Plan calls").click()
+    missed = p.locator("#not-connected")
+    expect(missed).to_contain_text("Not connected (5)")
+    expect(missed.locator("tbody tr")).to_have_count(5)
+    expect(missed.locator("tbody input")).to_have_count(2)
+    for box in missed.locator("tbody input").all():
+        expect(box).not_to_be_checked()
+    expect(p.get_by_label("Call Asha", exact=True)).to_be_checked()
+    expect(toolbar).to_contain_text("1 contact")
+    row = lambda name: missed.locator("tbody tr").filter(has_text=name)
+    expect(row("Extra Try")).to_contain_text("3 of 5")
+    expect(row("Extra Try")).to_contain_text("Not picked up (3 times)")
+    expect(row("Extra Try")).to_contain_text("Ready · extra try")
+    row("Extra Try").get_by_text("All tries").click()
+    expect(row("Extra Try")).to_contain_text("16 Dec")
+    expect(row("Evening Try")).to_contain_text("Ready after 19 Dec, 5:30")
+    expect(row("Old Check").get_by_role("button", name="Scrape first")).to_be_visible()
+    expect(row("Greeting Cut")).to_contain_text("Dad should call")
+    p.get_by_text("Not calling now (1)", exact=False).click()
+    expect(p.locator("#plan .excluded")).to_contain_text("Said they will pay")
+    if os.getenv("SHOT_DIR"):
+        p.locator(".calls-page").evaluate("el => el.style.opacity = '1'")
+        p.screenshot(path=os.path.join(os.getenv("SHOT_DIR"), "calls_not_connected.png"), full_page=True, animations="disabled")
+        p.set_viewport_size(dict(width=390, height=820))
+        p.screenshot(path=os.path.join(os.getenv("SHOT_DIR"), "calls_not_connected_phone.png"), full_page=True, animations="disabled")
+        p.set_viewport_size(dict(width=1440, height=900))
+    # A plan without an extra try never claims one; choosing one says so and tells the Worker.
+    asked = []
+    data["/api/voice/batches"] = dict(batches=[], id="new", rejected=[])
+    def approve():
+        p.once("dialog", lambda d: (asked.append(d.message), d.accept()))
+        p.get_by_role("button", name="Approve without Dad").click()
+        expect(p.locator(".banner-ok").first).to_contain_text("Approved")
+        return [w for w in writes if w[0] == "/api/voice/batches"][-1][1]
+    assert approve() == dict(policy_nos=["1"], skip_dad=True)
+    assert "extra try" not in asked[-1]
+    click("Select all ready (2)")
+    expect(toolbar).to_contain_text("3 contacts")
+    assert approve() == dict(policy_nos=["1", "n2", "n1"], skip_dad=True, extra=True)
+    assert "extra try you chose" in asked[-1], asked[-1]
+    # Another missed call since the tick needs a new decision.
+    data["/api/voice/candidates"]["candidates"][1]["tries"] = 2
+    p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    click("Refresh")
+    expect(p.get_by_label("Call One Miss again")).not_to_be_checked()
+    expect(p.get_by_label("Call Extra Try again")).to_be_checked()
+    # One call to one of them, with the same explicit choice.
+    data["/api/voice/call-now"] = dict(submitted=True)
+    p.once("dialog", lambda d: (asked.append(d.message), d.accept()))
+    row("Extra Try").get_by_role("button", name="Test now").click()
+    expect(p.locator("#history")).to_be_visible()
+    assert writes[-1] == ("/api/voice/call-now", dict(confirmed=True, test=True, batch="", mobile="9000000101", policy_nos=["n1"], extra=True)), writes[-1]
+    assert "3 of 5 tries used. This is an extra try" in asked[-1], asked[-1]
+    # How often calls connect: a share only when there are enough calls to mean something.
+    data["/api/voice/overview"]["reach"] = dict(days=30, enough_calls=20, total=dict(key="all", dialled=40, picked_up=18, talked=9, enough=True),
+        by_time=[dict(key="10–12", dialled=30, picked_up=15, talked=6, enough=True), dict(key="4–7", dialled=10, picked_up=3, talked=3, enough=False)],
+        by_try=[dict(key="1", dialled=25, picked_up=10, talked=5, enough=True)])
+    p.get_by_role("tab", name="Overview").click()
+    click("Refresh")
+    expect(p.locator("#reach tr").filter(has_text="10–12")).to_contain_text("15 (50%)")
+    expect(p.locator("#reach tr").filter(has_text="4–7")).to_contain_text("too few calls to judge")
+    expect(p.locator("#reach tr").filter(has_text="4–7")).not_to_contain_text("%")
+    if os.getenv("SHOT_DIR"):
+        p.locator(".calls-page").evaluate("el => el.style.opacity = '1'")
+        p.screenshot(path=os.path.join(os.getenv("SHOT_DIR"), "calls_reach.png"), full_page=True, animations="disabled")
+    planned = [w for w in writes if w[0] in ("/api/voice/batches", "/api/voice/call-now")]
+    assert len(planned) == 3, planned
+    data["/api/voice/candidates"] = normal
+    data["/api/voice/batches"] = dict(batches=[b_dad, b_retry])
+    page("Dashboard")
+    page("Calls")
     p.get_by_role("tab", name="Call history").click()
     expect(p.locator("#history")).to_contain_text("₹3.90")
     expect(p.locator("#history")).to_contain_text("45s")
@@ -373,7 +462,7 @@ with sync_playwright() as pw:
     expect(p.locator("#messages")).to_be_in_viewport()
     page("Calls")
     p.get_by_role("tab", name="Plan calls").click()
-    p.get_by_text("Left out (2)", exact=False).click()
+    p.get_by_text("Not calling now (2)", exact=False).click()
     click("Scrape first")
     expect(p.locator("h1")).to_have_text("Dashboard")
     for title in ["Calls", "Customers", "Monthly Register", "Renewed Schedules", "Renewals CSV", "Settings", "Guide", "Dashboard"]:
@@ -435,6 +524,7 @@ with sync_playwright() as pw:
     assert len([w for w in writes if w[0] == "/api/update/install"]) == 2
     assert not errors, errors
     assert not [w for w in writes if w[0].startswith("/api/voice/") and w[0] not in ("/api/voice/sync", "/api/voice/send-dad-link")
+                and w not in planned
                 and not w[0].startswith("/api/voice/calls/lost%2F1/")]
     print("Dashboard smoke checks passed. All network traffic mocked.")
     browser.close()

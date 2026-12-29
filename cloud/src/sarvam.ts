@@ -208,6 +208,21 @@ function transcriptText(v: unknown): string {
   return '';
 }
 
+/**
+ * A call about one policy with exactly one outcome is about that policy, whatever label the agent used (it often
+ * returns the product name). With several policies an unknown label is never guessed: a person looks at it.
+ */
+export function alignSinglePolicy(r: CallResult, policyNos: string[]): CallResult {
+  if (policyNos.length !== 1) return r;
+  const key = policyKey(policyNos[0]);
+  const own = <T>(m: Record<string, T>): Record<string, T> => {
+    const labels = Object.keys(m);
+    return labels.length === 1 && key && labels[0] !== key ? { [key]: m[labels[0]] } : m;
+  };
+  return { ...r, promisedDates: own(r.promisedDates), policyDispositions: r.policyDispositions && own(r.policyDispositions),
+    policyPaymentContexts: r.policyPaymentContexts && own(r.policyPaymentContexts) };
+}
+
 const NOT_CONNECTED: Record<string, Disposition> = {
   no_answer: 'no_answer', 'no-answer': 'no_answer', unanswered: 'no_answer',
   busy: 'busy', rejected: 'busy', declined: 'busy',
@@ -256,6 +271,7 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
 
   if (!connected) {
     const why = text(p.failure_reason);
+    if (why) r.failureReason = why;
     if (why && !r.summary) r.summary = `Call could not be placed: ${why}`;
     const restriction = why ? numberFailure(why) : null;
     if (restriction) {

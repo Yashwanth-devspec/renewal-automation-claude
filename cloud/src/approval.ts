@@ -1,15 +1,9 @@
 import { coverage, portalReason, staleAtApproval } from './portal';
 import { getSettings, loadPolicyFacts, nowIso, policiesByNo, uid } from './db';
+import { MAX_TRIES } from './rules';
 import { istDate } from './time';
-import type { BatchRow, Disposition, Env } from './types';
+import type { BatchRow, Env } from './types';
 
-const LABEL: Record<Disposition, string> = {
-  will_pay: 'Will pay', already_paid: 'Says paid', send_notice: 'Asked for notice', callback_requested: 'Call back',
-  no_answer: 'No answer', busy: 'Busy', switched_off: 'Switched off', dropped: 'Call dropped',
-  question_for_advisor: 'Question for you', wants_human: 'Wants to talk to you', not_renewing: 'Not renewing',
-  complaint: 'Complaint', needs_human: 'Needs you', wrong_number: 'Wrong number', do_not_call: 'Do not call',
-  not_policyholder: 'Family member answered', result_unknown: 'Unclear',
-};
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 const REASONS = ['paid', 'later', 'dnc'] as const;
@@ -100,8 +94,9 @@ export async function approvalPage(_req: Request, env: Env, params: Record<strin
     }
     const id = `p${i}`;
     const v = esc(no);
-    const last = f.ctx.openPromiseDate ? `Will pay ${day(f.ctx.openPromiseDate)}`
-      : f.last?.disposition ? `${LABEL[f.last.disposition]} (${day(istDate(new Date(f.last.at)))})` : '';
+    const promised = f.ctx.openPromiseDate;
+    const last = promised ? (promised < today ? `Promised ${day(promised)}, not renewed yet` : `Will pay ${day(promised)}`)
+      : f.history.last ? `Try ${p.cycle_attempts + 1} of ${MAX_TRIES} · ${f.history.remark} (${day(istDate(new Date(f.history.attempts[f.history.attempts.length - 1].at)))})` : '';
     return [`<li><input type="hidden" name="shown" value="${v}"><input class="call" type="checkbox" id="${id}" name="call" value="${v}" checked>
 <label class="who" for="${id}"><b>${esc(f.contact.display_name || p.name)}</b><span>${rupees(p.premium)} · due ${day(p.to_date)}</span>${last ? `<span>${esc(last)}</span>` : ''}</label>
 <div class="reasons"><span>Why? (optional)</span>

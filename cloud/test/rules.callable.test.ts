@@ -6,7 +6,7 @@ import { contactRow, policyRow } from './helpers';
 const TODAY = '2026-12-19';
 const ctx = (o: Partial<CallableCtx> = {}): CallableCtx =>
   ({ openPromiseDate: null, claimsPaidAt: null, lastSyncAt: '2026-12-19T03:00:00.000Z', ...o });
-const run = (p = {}, c = {}, x = {}, s = {}, opts?: { allowPastDue?: boolean }) =>
+const run = (p = {}, c = {}, x = {}, s = {}, opts?: { allowPastDue?: boolean; extra?: boolean }) =>
   callable(policyRow(p), contactRow(c), ctx(x), TODAY, { ...DEFAULT_SETTINGS, ...s }, opts);
 
 describe('callable — due-date window', () => {
@@ -33,7 +33,28 @@ describe('callable — hard exclusions', () => {
     expect(run({}, { call_consent: 'unknown' })).toBe('no_consent');
     expect(run({}, { call_consent: 'unknown' }, {}, { consentRequired: false })).toBeNull();
   });
-  it('three attempts this cycle', () => expect(run({ cycle_attempts: 3 })).toBe('attempts'));
+  it('three automatic tries; two more only when the operator chooses them', () => {
+    const extra = { extra: true };
+    expect(run({ cycle_attempts: 2 })).toBeNull();
+    expect(run({ cycle_attempts: 3 })).toBe('attempts');
+    expect(run({ cycle_attempts: 3 }, {}, {}, {}, extra)).toBeNull();
+    expect(run({ cycle_attempts: 4 }, {}, {}, {}, extra)).toBeNull();
+    expect(run({ cycle_attempts: 5 }, {}, {}, {}, extra)).toBe('attempts');
+  });
+  it('an extra try is never made after the due date', () =>
+    expect(run({ cycle_attempts: 3, to_date: '2026-12-18' }, {}, {}, {}, { extra: true, allowPastDue: true })).toBe('past_due'));
+  it('stopped by the operator stays stopped', () =>
+    expect(run({ calls_stopped_at: '2026-12-18T05:00:00.000Z' }, {}, {}, {}, { extra: true })).toBe('stopped'));
+  it('two cut greetings end the AI calls', () => {
+    expect(run({}, {}, { greetingCuts: 1 })).toBeNull();
+    expect(run({}, {}, { greetingCuts: 2 }, {}, { extra: true })).toBe('greeting_cuts');
+  });
+  it('a clear answer is not called again while open, nor given extra tries', () => {
+    expect(run({}, {}, { answered: true, answerOpen: true })).toBe('answered');
+    expect(run({}, {}, { answered: true })).toBeNull();
+    expect(run({ cycle_attempts: 3 }, {}, { answered: true }, {}, { extra: true })).toBe('answered');
+    expect(run({ cycle_attempts: 3 }, {}, { answered: true, openPromiseDate: '2026-12-18' }, {}, { extra: true })).toBeNull();
+  });
   it('first matching reason wins', () =>
     expect(run({ renewed: 1, cycle_attempts: 3, to_date: '2027-02-01' }, { do_not_call: 1 })).toBe('renewed'));
 });

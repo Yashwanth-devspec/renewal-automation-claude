@@ -37,9 +37,13 @@ export function slotOf(now: Date): Slot | null {
   return 'evening';
 }
 
-/** The instant 30 minutes into the slot on an IST day. */
+/** Minutes since midnight when a retry goes out. Evening retries wait until people are home from work. */
+export const EVENING_TRY_MIN = 17 * 60 + 30;
+const RETRY_MIN: Record<Slot, number> = { morning: 10 * 60 + 30, lunch: 12 * 60 + 30, evening: EVENING_TRY_MIN };
+
+/** The instant retries for this slot start on an IST day. */
 export function slotStart(day: string, slot: Slot): Date {
-  return new Date(parseYmd(day).getTime() + (SLOT_START_MIN[slot] + 30 - IST_MIN) * 60_000);
+  return new Date(parseYmd(day).getTime() + (RETRY_MIN[slot] - IST_MIN) * 60_000);
 }
 
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];

@@ -68,7 +68,26 @@ arrives later is applied normally, including opt-outs. Both choices are under
 renewal, however old. A lost result from more than 30 days before the due date belongs
 to an earlier renewal and does not hold the contact.
 
+### Voice: customers who were not connected
+
+They stay in **Plan calls → Not connected** until they are reached or renew. The remark says only what the network or Sarvam
+reported; "network gave no reason" means exactly that. Nobody there is ticked automatically.
+
+- Tries 1 to 3 are automatic. Tries 4 and 5 happen only when you tick the customer or press Call now. There is no sixth.
+- A second call on the same day is possible only after a missed call, for a policy due today or tomorrow, from 5:30 pm and at
+  least 3 hours later.
+- After two calls that end in the greeting, the AI stops and Dad gets a note to call.
+- **Cancel contact** under Upcoming tries stops every further call for that renewal, extra tries included.
+
+Every 5 minutes, only when something is missing, the Worker reads Sarvam's attempts log to learn who ended a cut call, why a call
+failed, or what happened to a call without a result. It never places a call. If Sarvam refuses the key, it waits 6 hours and
+the remarks stay neutral. A call the log shows as picked up still needs you: read it in Sarvam and settle it in Follow-ups.
+
 ### Releasing the Worker and the app together
+
+A release that adds a file in `cloud/migrations/` needs the database step first, in this order: export a backup
+(`npx wrangler d1 export <database> --remote --output <file outside the repo>`; it contains customer data, so never commit it),
+apply (`npx wrangler d1 migrations apply <database> --remote`), deploy the Worker, then request the desktop release.
 
 The release workflow type-checks and tests the Worker, but does not deploy it. Deploy
 the Worker first (`npx wrangler deploy` in `cloud/`), then request the desktop release.

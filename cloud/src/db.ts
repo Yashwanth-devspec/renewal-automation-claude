@@ -1,4 +1,5 @@
-import { differentPeople, normMobile, type CallableCtx } from './rules';
+import { attemptSource, describeAttempt, type History, summarise } from './history';
+import { differentPeople, normMobile, type CallableCtx, type TodayCall } from './rules';
 import { addDays, istDate } from './time';
 import type { CallRow, ContactRow, Disposition, PolicyRow, Settings } from './types';
 
@@ -99,6 +100,8 @@ export interface PolicyFacts {
   contact: ContactRow;
   ctx: CallableCtx;
   last: LastOutcome | null;
+  /** This policy's calls in the current renewal, with the remark to show. */
+  history: History;
 }
 
 export const titleCase = (n: string): string =>
@@ -135,12 +138,13 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
           ELSE NULL END,
         CASE WHEN json_valid(c.extracted) THEN json_extract(c.extracted, '$.paymentContext') ELSE NULL END
       ) AS payment_context,
-      c.placed_at, c.result_at
+      c.id, c.placed_at, c.result_at, c.connected, c.duration_sec, c.try_no, c.summary, c.extracted, c.policy_nos
       FROM calls c, json_each(c.policy_nos) j WHERE c.kind = 'customer'
       AND c.dialled_number = c.mobile -- test-mode calls rang the test number: not the customer's answer
       AND ${notRejectedPlacement('c')}
       AND j.value IN (SELECT value FROM json_each(?)) ORDER BY c.placed_at DESC`)
-    .bind(nos).all<{ policy_no: string; disposition: Disposition | null; raw_disposition: Disposition | null; payment_context: string | null; placed_at: string; result_at: string | null }>()).results;
+    .bind(nos).all<{ policy_no: string; disposition: Disposition | null; raw_disposition: Disposition | null; payment_context: string | null }
+      & Pick<CallRow, 'id' | 'placed_at' | 'result_at' | 'connected' | 'duration_sec' | 'try_no' | 'summary' | 'extracted' | 'policy_nos'>>()).results;
   const promises = (await db.prepare(`SELECT policy_no, promised_date FROM promises WHERE state = 'open'
       AND promised_date IS NOT NULL AND policy_no IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC`)
     .bind(nos).all<{ policy_no: string; promised_date: string }>()).results;
@@ -149,10 +153,14 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
   const contacts = new Map((await db.prepare('SELECT * FROM contacts WHERE mobile IN (SELECT value FROM json_each(?))')
     .bind(mobiles).all<ContactRow>()).results.map((c) => [normMobile(c.mobile) || c.mobile, c]));
   // Existing review tasks from low-confidence webhooks also hold the contact.
-  const holds = (await db.prepare(`SELECT t.mobile, t.kind, c.disposition, c.result_at FROM todos t
+  const holds = (await db.prepare(`SELECT t.mobile, t.kind, t.call_id, c.disposition, c.placed_at, c.result_at, c.connected, c.duration_sec,
+    c.try_no, c.summary, c.extracted, COALESCE(c.policy_nos, '[]') AS policy_nos FROM todos t
     LEFT JOIN calls c ON c.id=t.call_id WHERE t.done_at IS NULL
     AND t.mobile IN (SELECT value FROM json_each(?))`).bind(mobiles)
-    .all<{ mobile: string; kind: string; disposition: Disposition | null; result_at: string | null }>()).results;
+    .all<{ mobile: string; kind: string; call_id: string | null; disposition: Disposition | null }
+      & Pick<CallRow, 'placed_at' | 'result_at' | 'connected' | 'duration_sec' | 'try_no' | 'summary' | 'extracted' | 'policy_nos'>>()).results
+    // A call cut in the greeting is reviewed, but nobody is waiting for Dad because of it.
+    .map((h) => ({ ...h, greeting: h.kind === 'review_result' && h.call_id !== null && describeAttempt(attemptSource(h)).kind === 'greeting' }));
   const unresolved = (await db.prepare(`SELECT c.mobile, MAX(c.placed_at) AS placed_at FROM calls c
       WHERE ${unresolvedPlacement('c')} AND substr(c.mobile,-10) IN (SELECT value FROM json_each(?)) GROUP BY c.mobile`).bind(mobiles)
     .all<{ mobile: string; placed_at: string }>()).results;
@@ -169,8 +177,14 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
       || c.payment_context === 'insurer_payment_reported');
     const last = mine[0];
     const mk = normMobile(p.mobile) || p.mobile;
+    const cycleStart = addDays(p.to_date, -CYCLE_DAYS);
+    const cycle = mine.filter((c) => istDate(new Date(c.placed_at)) >= cycleStart).reverse();
+    const attempts = cycle.map((c) => describeAttempt(attemptSource({ ...c, disposition: c.raw_disposition }, p.policy_no)));
+    const history = summarise(attempts);
+    const answerCall = [...cycle].reverse().find((c) => c.placed_at === history.answered_at)?.id;
     return {
       policy: p,
+      history,
       contact: contacts.get(mk) ?? blankContact(p),
       ctx: {
         openPromiseDate: promises.find((r) => r.policy_no === p.policy_no)?.promised_date ?? null,
@@ -179,11 +193,31 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
         sharedMobile: differentPeople(namesOn.get(mk) ?? [p.name]),
         unresolvedCall: unresolved.some((r) => (normMobile(r.mobile) || r.mobile) === mk
           && istDate(new Date(r.placed_at)) >= addDays(p.to_date, -CYCLE_DAYS)),
+        answered: history.answer !== null,
+        answerOpen: Boolean(answerCall) && holds.some((h) => h.call_id === answerCall && ['review_result', 'send_notice'].includes(h.kind)),
+        greetingCuts: history.greeting_cuts,
         advisorPending: holds.some(h => (normMobile(h.mobile ?? '') || h.mobile) === mk && (h.kind === 'call_back_dad' ||
-          (h.kind === 'review_result' && (['question_for_advisor', 'wants_human', 'needs_human'].includes(h.disposition ?? '') || (h.disposition === 'result_unknown' && !h.result_at))))),
+          (h.kind === 'review_result' && !h.greeting && (['question_for_advisor', 'wants_human', 'needs_human'].includes(h.disposition ?? '') || (h.disposition === 'result_unknown' && !h.result_at))))),
         wrongNumberPending: holds.some(h => (normMobile(h.mobile ?? '') || h.mobile) === mk && h.kind === 'review_result' && h.disposition === 'wrong_number'),
       },
       last: last ? { disposition: last.disposition ?? (last.result_at ? (['question_for_advisor', 'wants_human', 'needs_human', 'wrong_number'].includes(last.raw_disposition ?? '') ? last.raw_disposition : 'result_unknown') : null), at: last.result_at ?? last.placed_at } : null,
     };
   });
+}
+
+/** Real customer calls placed on this IST day, per mobile, oldest first. */
+export async function todaysCalls(db: D1Database, today: string): Promise<Map<string, TodayCall[]>> {
+  const rows = (await db.prepare(`SELECT c.mobile, c.disposition, c.placed_at, c.result_at, c.connected, c.duration_sec, c.try_no, c.summary,
+      c.extracted, c.policy_nos FROM calls c WHERE c.kind = 'customer' AND c.dialled_number = c.mobile AND ${notRejectedPlacement('c')}
+      AND c.placed_at >= ? AND c.placed_at < ? ORDER BY c.placed_at`)
+    .bind(...[today, addDays(today, 1)].map((d) => new Date(Date.parse(`${d}T00:00:00+05:30`)).toISOString()))
+    .all<Pick<CallRow, 'mobile' | 'disposition' | 'placed_at' | 'result_at' | 'connected' | 'duration_sec' | 'try_no' | 'summary' | 'extracted' | 'policy_nos'>>()).results;
+  const out = new Map<string, TodayCall[]>();
+  for (const r of rows) {
+    const key = normMobile(r.mobile);
+    const { kind } = describeAttempt(attemptSource(r));
+    out.set(key, [...(out.get(key) ?? []), { placed_at: r.placed_at, missed: ['no_answer', 'busy', 'failed'].includes(kind),
+      waiting: kind === 'waiting' }]);
+  }
+  return out;
 }

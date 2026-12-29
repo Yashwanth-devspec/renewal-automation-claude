@@ -133,6 +133,7 @@ promised_date_text: The day they will pay, in English as they said it ("today", 
 
 policy_outcomes: JSON list with one item per policy discussed:
   {"policy_number": "<the policy number exactly as in policies>", "disposition": "<one of the values above>", "promised_date": "<day in English, or empty>"}
+  policy_number must be copied character for character from policies. Never put the product or plan name there.
 
 callback_at: When they asked to be called back, e.g. "5 pm" or "2026-12-21 17:00". Empty if none.
 

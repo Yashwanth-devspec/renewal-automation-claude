@@ -8,10 +8,12 @@ import {
 import { voice } from '../utils/api'
 import { useBackend } from '../utils/backendState'
 import RemoteScreen from './RemoteScreen'
+import NotConnected from './NotConnected'
+import { AUTO_TRIES, contactGroups, day, daysLeft, dueText, groupName, maxTries, rupees, seenText, todayYmd, totalPremium, when, type PlanInfo } from '../utils/calls'
 
 // ── what the cloud helper sends (see cloud/src/api.ts) ──
 type Outcome = { disposition: string | null, at: string } | null
-type Candidate = {
+type Candidate = PlanInfo & {
   cycle_attempts: number
   portal_seen_at: string
   product?: string
@@ -19,9 +21,9 @@ type Candidate = {
   policy_no: string, mobile: string, name: string, display_name: string, premium: string, to_date: string,
   preferred_language: string | null, call_consent: string, last_outcome: Outcome, claimed_paid_but_pending: boolean,
 }
-type Excluded = { portal_seen_at?: string | null, portal_age_days?: number | null, policy_no: string, name: string, mobile: string, reason: string, to_date?: string, premium?: string }
+type Excluded = PlanInfo & { product?: string, portal_seen_at?: string | null, portal_age_days?: number | null, policy_no: string, name: string, mobile: string, reason: string, to_date?: string, premium?: string }
 type BatchPolicy = {
-  mobile?: string, product?: string, batch_status?: string, needs_review?: number, portal_skipped?: boolean, policy_no: string, name: string, premium: string, to_date: string, renewed: number,
+  remark?: string, max_tries?: number, mobile?: string, product?: string, batch_status?: string, needs_review?: number, portal_skipped?: boolean, policy_no: string, name: string, premium: string, to_date: string, renewed: number,
   earliest_call_at?: string, call_hold?: string, cycle_attempts: number, next_try_at: string | null, dad_excluded: string | null, last_outcome: Outcome,
   test_outcome?: string | null,
   call_placed_at?: string | null, call_elapsed_sec?: number | null, result_delayed?: boolean, provider_accepted?: boolean | null,
@@ -56,6 +58,7 @@ type Todo = {
   reported_action?: string, next_action?: string,
 }
 type RecentCall = {
+  remark?: string | null
   reminder_delivered?: boolean
   id: string, kind: string, name: string, placed_at: string, connected: number | null,
   duration_sec: number | null, result_at?: string | null, disposition: string | null, summary: string | null, language: string | null,
@@ -69,7 +72,10 @@ type CallAnalytics = {
   avg_duration_sec: number | null, within_60s_pct: number | null, avg_cost_inr: number | null,
   test_calls_count: number, test_calls_spend_inr: number,
 }
+type ReachRow = { key: string, dialled: number, picked_up: number, talked: number, enough: boolean }
+type Reach = { days: number, enough_calls: number, total: ReachRow, by_time: ReachRow[], by_try: ReachRow[] }
 type Overview = {
+  reach?: Reach
   manual_calls?: boolean
   contact_workflow_version?: number, worker_version?: number, unverified_calls?: RecentCall[], delayed_result_sec?: number,
   payments_due: Payment[], insurer_claims?: InsurerClaim[], call_back: Todo[], todos: Todo[], recent_calls: RecentCall[],
@@ -83,23 +89,12 @@ type Overview = {
   test_mode: boolean, last_scrape_at: string | null,
 }
 /** The Worker version this app needs. Raise it together with WORKER_VERSION in cloud/src/api.ts. */
-const REQUIRED_WORKER_VERSION = 2
+const REQUIRED_WORKER_VERSION = 3
 const VERIFY_HELP = 'Find this call in Sarvam Monitor first. If the customer was rung, choose “It was dialled”: the attempt stays used. If Sarvam shows it ended without ringing, remove the contact from any open batch, then choose “Never dialled”. Neither button places a call.'
 type CallsTab = 'unreached' | 'overview' | 'plan' | 'queue' | 'followups' | 'history'
 type Upcoming = { mobile?: string, product?: string, policy_no: string, name: string, try_no: number, next_try_at: string, slot: string }
 
-function contactGroups<T extends { mobile?: string, policy_no: string }>(rows: T[]): T[][] {
-  const groups = new Map<string, T[]>()
-  for (const row of rows) {
-    const digits = row.mobile?.replace(/\D/g, '') ?? ''
-    const key = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits.length === 10 ? digits : row.policy_no
-    groups.set(key, [...(groups.get(key) ?? []), row])
-  }
-  return [...groups.values()]
-}
-function groupName(rows: { name: string }[]) { return [...new Set(rows.map(r => r.name))].join(' / ') }
 function earliest<T extends { to_date: string }>(rows: T[]): T { return [...rows].sort((a,b) => a.to_date.localeCompare(b.to_date))[0] }
-function totalPremium(rows: { premium: string }[]) { return rows.reduce((sum,r) => sum + (Number(r.premium.replace(/[,₹\s]/g,'')) || 0), 0) }
 function PolicyDetails({ rows }: { rows: { policy_no: string, product?: string, name: string, to_date: string, premium: string }[] }) {
   if (rows.length === 1) return <div className="row-sub">{rows[0].product || rows[0].policy_no}</div>
   return <details className="policy-detail"><summary>{rows.length} policies · one contact</summary>{rows.map(p => <div key={p.policy_no}>{p.name} · {p.product || p.policy_no} · {day(p.to_date)} · {rupees(p.premium)}</div>)}</details>
@@ -107,7 +102,7 @@ function PolicyDetails({ rows }: { rows: { policy_no: string, product?: string, 
 const LANGS: Record<string, string> = { kn: 'Kannada', te: 'Telugu', hi: 'Hindi', en: 'English' }
 const OUTCOME: Record<string, string> = {
   will_pay: 'Will pay', already_paid: 'Already paid (reported)', send_notice: 'Wants the notice', callback_requested: 'Call back later',
-  no_answer: 'No answer', busy: 'Busy', switched_off: 'Switched off', dropped: 'Call dropped',
+  no_answer: 'No answer', busy: 'Busy', switched_off: 'Could not connect', dropped: 'Call dropped',
   question_for_advisor: 'Advisor follow-up', wants_human: 'Advisor follow-up', not_renewing: 'Not renewing', complaint: 'Complaint',
   needs_human: 'Advisor follow-up', wrong_number: 'Wrong number', do_not_call: 'Do not call', not_policyholder: 'Family member',
   result_unknown: 'Unclear',
@@ -122,7 +117,7 @@ const REASON: Record<string, string> = {
   portal_old: 'Not checked on the portal recently',
   portal_missing: 'Missing from the last check for this expiry date. Payment is unconfirmed. Check the portal again.',
   renewed: 'Already renewed', do_not_call: 'Do not call', wrong_number: 'Wrong number', own_number: 'Our own number',
-  invalid_mobile: 'No valid mobile', no_consent: 'Not agreed to calls yet', attempts: '3 tries used', dad_says_paid: 'Dad says paid',
+  invalid_mobile: 'No valid mobile', no_consent: 'Not agreed to calls yet', attempts: 'No automatic tries left', stopped: 'Calls stopped by you', answered: 'Already gave an answer', greeting_cuts: 'Calls keep ending in the greeting', dad_says_paid: 'Dad says paid',
   claims_paid: 'Said they paid', open_promise: 'Promised to pay', past_due: 'Due date passed', too_early: 'Not due yet',
   contact_today: 'Already attempted today or awaiting result', call_status_unknown: 'Previous call status unverified', advisor_pending: 'Advisor follow-up pending',
   retry_scheduled: 'Retry already booked (see Upcoming tries)', in_active_batch: 'Already in an active batch',
@@ -137,7 +132,10 @@ const REASON_HELP: [string, string][] = [
   ['do_not_call', 'The customer asked not to be called.'],
   ['call_status_unknown', 'No result came back for an earlier call. Settle it under Follow-ups → Calls to verify.'],
   ['in_active_batch', 'Already assigned to an open batch — finish or stop that batch before scheduling again.'],
-  ['attempts', 'Called 3 times this renewal without a result — a personal call from Dad works best now.'],
+  ['answered', 'They told the agent something clear on a call. Follow up on that answer instead of calling again.'],
+  ['stopped', 'You cancelled further calls for this renewal. They start again with the next renewal.'],
+  ['greeting_cuts', 'Two calls ended during the greeting. A personal call from Dad works best now.'],
+  ['attempts', 'All tries for this renewal are used. A personal call from Dad works best now.'],
   ['retry_scheduled', 'Another try is already booked — see Upcoming tries.'],
   ['open_promise', 'Promised to pay on a call — see Payments due.'],
   ['claims_paid', 'Said on a call that they paid — waiting for the portal to show it.'],
@@ -162,6 +160,7 @@ const FOLLOWUP_BADGE: Record<string, [string, string]> = {
   review_result: ['Needs review', 'badge-amber'],
   verify_number: ['Check number', 'badge-red'],
   send_notice: ['Send notice', 'badge-grey'],
+  not_reached: ['Not reached', 'badge-amber'],
 }
 const elapsedLabel = (sec: number | null | undefined): string => {
   if (sec == null || sec < 0) return ''
@@ -170,15 +169,7 @@ const elapsedLabel = (sec: number | null | undefined): string => {
   const s = sec % 60
   return m < 60 ? (s > 0 && m < 10 ? `${m}m ${s}s elapsed` : `${m}m elapsed`) : `${Math.floor(m / 60)}h ${m % 60}m elapsed`
 }
-const rupees = (v: string | number) => {
-  const n = Number(String(v).replace(/[,₹\s]/g, ''))
-  return Number.isFinite(n) && String(v) !== '' ? `₹${Math.round(n).toLocaleString('en-IN')}` : String(v || '')
-}
 const rupeesExact = (v: number) => `₹${v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-const day = (ymd: string | null) => ymd ? new Date(`${ymd}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—'
-const when = (iso: string | null) => iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '—'
-const todayYmd = () => new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Kolkata', year:'numeric', month:'2-digit',day:'2-digit'}).format(new Date()) // IST
-const daysLeft = (ymd: string) => Math.round((new Date(`${ymd}T00:00:00`).getTime() - new Date(`${todayYmd()}T00:00:00`).getTime()) / 86400000)
 const ago = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 10 ? 'just now' : s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago` }
 const testOutcome = (d: string) => d === 'test_waiting' ? 'awaiting result' : d === 'test_done' ? 'done' : OUTCOME[d] ?? d
 const outcome = (o: Outcome) => (o?.disposition ? `${OUTCOME[o.disposition] ?? o.disposition} (${day(o.at.slice(0, 10))})` : '')
@@ -201,17 +192,12 @@ const Empty = ({ text }: { text: string }) => <p className="desc" style={{ margi
 const portalDay = (iso: string) => new Date(iso).toLocaleDateString('en-GB', {
   timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short',
 })
-function seenText(row: Excluded) {
-  if (!row.portal_seen_at || row.portal_age_days == null) return 'No verified portal date'
-  const age = row.portal_age_days
-  return `Last seen on the portal ${portalDay(row.portal_seen_at)} (${age === 0 ? 'today' : age === 1 ? 'yesterday' : age + ' days ago'})`
-}
-
 export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettings: () => void, onScrape: () => void }) {
   const { status, refreshKey, connected } = useBackend()
   const refreshId = useRef(0)
   const candidateId = useRef(0)
   const firstList = useRef(true)
+  const lastState = useRef(new Map<string, string>())     // group and tries of each policy at the last load
   const [savingContact, setSavingContact] = useState(false)
   const [syncFailed, setSyncFailed] = useState(false)
   const [readFailed, setReadFailed] = useState(false)
@@ -223,7 +209,8 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const [, setTick] = useState(0)                         // re-render "updated N s ago"
   const [message, setMessage] = useState<{ ok: boolean, text: string } | null>(null)
   const [range, setRange] = useState<[string, string] | null>(null)
-  const [cands, setCands] = useState<Candidate[]>([])
+  const [newCands, setNewCands] = useState<Candidate[]>([])
+  const [callAgain, setCallAgain] = useState<Candidate[]>([])   // tries 4 and 5: only when you pick them
   const [delivered, setDelivered] = useState(new Set<string>())
   const [spoke, setSpoke] = useState(new Set<string>())
   const [excluded, setExcluded] = useState<Excluded[]>([])
@@ -252,6 +239,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const workerReady = ov?.contact_workflow_version === 1
   const workerOutdated = workerReady && (ov?.worker_version ?? 1) < REQUIRED_WORKER_VERSION
   const actionsBlocked = offline || !workerReady
+  const cands = useMemo(() => [...newCands, ...callAgain], [newCands, callAgain])   // everyone who can be called now
 
   const say = (ok: boolean, text: string) => setMessage({ ok, text })
 
@@ -292,20 +280,29 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
 
   const loadCandidates = useCallback(async () => {
     const id = ++candidateId.current
-    const c = await voice<{ delivered?: string[], spoke?: string[], candidates: Candidate[], excluded: Excluded[], reminder_range?: [string, string] }>('/candidates')
+    const c = await voice<{ delivered?: string[], spoke?: string[], candidates: Candidate[], call_again?: Candidate[], excluded: Excluded[], reminder_range?: [string, string] }>('/candidates')
     if (id !== candidateId.current) return c
     setListFailed(!c.ok)
     if (!c.ok) return c
     setRange(c.data.reminder_range ?? null)
     setDelivered(new Set(c.data.delivered ?? []))
     setSpoke(new Set(c.data.spoke ?? []))
-    setCands(c.data.candidates || [])
-    setExcluded(c.data.excluded || [])
-    // Keep opt-outs. A newly eligible policy must be selected deliberately.
+    const again = c.data.call_again ?? []
+    const callable = [...(c.data.candidates || []), ...again]
+    setNewCands(c.data.candidates || [])
+    setCallAgain(again)
+    // The Worker repeats these under "left out" for older dashboards; here they have their own place.
+    setExcluded((c.data.excluded || []).filter(x => !again.some(y => y.policy_no === x.policy_no)))
+    // On opening, only customers not called yet are ticked. After that a tick lasts only while the customer is as they
+    // were when you ticked them: another missed call in between needs a new decision.
     const initial = firstList.current
     firstList.current = false
-    const groups = contactGroups(c.data.candidates || [])
-    setTicked(prev => new Set(groups.filter(g => initial || g.every(x => prev.has(x.policy_no))).flatMap(g => g.map(x => x.policy_no))))
+    const state = new Map(callable.map(x => [x.policy_no, `${x.group ?? 'to_call'} ${x.tries ?? 0}`]))
+    const before = lastState.current
+    lastState.current = state
+    const keep = contactGroups(callable).filter(g => initial ? !g.some(x => x.group === 'not_connected')
+      : g.every(x => before.get(x.policy_no) === state.get(x.policy_no)))
+    setTicked(prev => new Set(keep.filter(g => initial || g.every(x => prev.has(x.policy_no))).flatMap(g => g.map(x => x.policy_no))))
     return c
   }, [])
 
@@ -379,9 +376,9 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     setSavingContact(false)
     if (!who || !c.ok) return
     // Say where the customer went, so a row never just disappears
-    const data = c.data as { candidates?: Candidate[], excluded?: Excluded[] }
+    const data = c.data as { candidates?: Candidate[], call_again?: Candidate[], excluded?: Excluded[] }
     const still = data.excluded?.find(x => x.mobile === mobile)
-    say(true, data.candidates?.some(x => x.mobile === mobile)
+    say(true, [...(data.candidates ?? []), ...(data.call_again ?? [])].some(x => x.mobile === mobile)
       ? `Saved — ${who} is now in Plan calls. Tick the policy to include it. Nothing is called until you send the list and Dad approves.`
       : `Saved — ${who} is still left out: ${still ? REASON[still.reason] ?? still.reason : 'not due in the next 10 days'}.`)
   }
@@ -408,10 +405,10 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     ? 'Approval and FYI messages go to your WhatsApp test number.'
     : 'Approval and FYI messages go to Dad’s WhatsApp.'
   const [requestingLink, setRequestingLink] = useState(false)
-  const sendDad = async (batchId?: string) => {
+  const sendDad = async (batchId?: string, keepMessage = false) => {
     if (requestingLink || actionsBlocked) return
     setRequestingLink(true)
-    setMessage(null)
+    if (!keepMessage) setMessage(null)
     const r = await voice<{ status: string }>('/send-dad-link', 'POST', batchId ? { id: batchId } : undefined)
     setRequestingLink(false)
     if (!r.ok) say(false, r.error || 'Could not start WhatsApp. Check the run log.')
@@ -422,21 +419,23 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     if (!policy_nos.length) { say(false, 'Tick at least one customer.'); return }
     const n = policy_nos.length
     const phones = contactGroups(cands.filter(c => ticked.has(c.policy_no))).length
+    const extras = contactGroups(callAgain.filter(c => ticked.has(c.policy_no))).length
+    const extraNote = extras ? `\n\n${extras} of them ${extras === 1 ? 'has' : 'have'} already been called ${AUTO_TRIES} or more times. This is an extra try you chose.` : ''
     const who = `${n} ${n === 1 ? 'policy' : 'policies'} across ${phones} phone number${phones === 1 ? '' : 's'}`
     if ((!skipDad && awaitingDadBatch) || !ov || !status || actionsBlocked) return
     if (ov.test_mode) {
       if (!status?.test_number) { say(false, 'Test mode is on but no test number is set — add it in Settings → Test number first.'); return }
-      if (!window.confirm(`TEST MODE: the calls for these ${who} will ring YOUR test number (${status.test_number}), one at a time, in calling hours (10 am – 7 pm).\n\nNo customer is called. Test calls do not count toward retries.\n\n${dadRoute}`)) return
-    } else if (skipDad && !window.confirm(`Start live calls for ${who} during calling hours without Dad’s approval? ${dadRoute}\n\nContinue?`)) return
-    if (!ov.test_mode && !skipDad && !window.confirm(`Request approval for live calls covering ${who}? ${dadRoute}`)) return
+      if (!window.confirm(`TEST MODE: the calls for these ${who} will ring YOUR test number (${status.test_number}), one at a time, in calling hours (10 am – 7 pm).\n\nNo customer is called. Test calls do not count toward retries.${extraNote}\n\n${dadRoute}`)) return
+    } else if (skipDad && !window.confirm(`Start live calls for ${who} during calling hours without Dad’s approval?${extraNote}\n\n${dadRoute}\n\nContinue?`)) return
+    if (!ov.test_mode && !skipDad && !window.confirm(`Request approval for live calls covering ${who}?${extraNote}\n\n${dadRoute}`)) return
     setBusy(true)
-    const r = await voice<{ id?: string, rejected: { policy_no: string, reason: string }[] }>('/batches', 'POST', { policy_nos, skip_dad: skipDad })
+    const r = await voice<{ id?: string, rejected: { policy_no: string, reason: string }[] }>('/batches', 'POST', { policy_nos, skip_dad: skipDad, ...(extras ? { extra: true } : {}) })
     if (!r.ok) {
       say(false, r.error === 'stale_data' ? 'Scrape first. Only policies seen unpaid today or yesterday can be called.' : r.error)
     } else {
       const rejected = r.data.rejected?.length ? ` ${r.data.rejected.length} left out (${r.data.rejected.map(x => REASON[x.reason] ?? x.reason).join(', ')}).` : ''
       say(true, (skipDad ? 'Approved — calls start in calling hours. Sending Dad the FYI…' : 'Batch created — sending Dad the link…') + rejected)
-      await sendDad(r.data.id)
+      await sendDad(r.data.id, true)   // keep saying who was left out, and why
     }
     await reloadAll()
     setBusy(false)
@@ -482,7 +481,20 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const urgentCallbacks = useMemo(() => (ov?.call_back ?? []).filter(c => c.priority === 'overdue' || c.priority === 'urgent' || c.priority === 'high'), [ov])
   const today = todayYmd()
   const grouped = contactGroups(cands)
-  const visibleGroups = grouped.filter(g => g.some(c => [c.name,c.display_name,c.policy_no,c.product,c.mobile].join(' ').toLowerCase().includes(planSearch.toLowerCase())))
+  const found = (c: { name: string, display_name?: string, policy_no: string, product?: string, mobile: string }) =>
+    [c.name,c.display_name,c.policy_no,c.product,c.mobile].join(' ').toLowerCase().includes(planSearch.toLowerCase())
+  const isNotConnected = (g: Candidate[]) => g.some(c => c.group === 'not_connected')
+  const toCall = grouped.filter(g => !isNotConnected(g))
+  const toCallNos = toCall.flatMap(g => g.map(c => c.policy_no))
+  const visibleGroups = toCall.filter(g => g.some(found))
+  const callAgainReady = grouped.filter(g => isNotConnected(g) && g.some(found))
+  const callAgainLater = excluded.filter(x => x.group === 'not_connected' && found(x))
+  const notNow = excluded.filter(x => x.group !== 'not_connected')
+  const tick = (rows: { policy_no: string }[], on: boolean) => setTicked(prev => {
+    const next = new Set(prev)
+    for (const row of rows) { if (on) next.add(row.policy_no); else next.delete(row.policy_no) }
+    return next
+  })
   const selectedGroups = grouped.filter(g => g.every(c => ticked.has(c.policy_no)))
   const typicalPerCallInr = ov?.cost_per_minute_inr ?? 0
   const reservePerCallInr = ov?.reserve_per_call_inr ?? typicalPerCallInr
@@ -531,19 +543,21 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     const details = rows.map(p => (p.product || 'Policy') + ' · ' + day(p.to_date) + ' · ' + rupees(Number(String(p.premium).replace(/[^0-9.]/g,'')))).join('\n')
     const language = 'preferred_language' in first ? LANGS[first.preferred_language ?? ''] ?? 'Auto' : 'Saved contact preference'
     const tries = Math.max(...rows.map(p => p.cycle_attempts))
+    const limit = maxTries(rows)
+    const extra = !batch && tries >= AUTO_TRIES
     const mode = ov.test_mode ? 'TEST • saved test number only' : 'LIVE • customer ending ' + first.mobile.slice(-4)
     const submit = async () => {
-      if (!window.confirm([mode,groupName(rows),details,language+' · '+tries+'/3 attempts used',
+      if (!window.confirm([mode,groupName(rows),details,language+' · '+tries+' of '+limit+' tries used'+(extra ? '. This is an extra try you chose.' : ''),
         'Estimated one minute ₹'+typicalPerCallInr.toFixed(2),
         batch ? 'Call now in this approved batch. A scheduled missed-call retry will be brought forward.' : 'Call now with your approval, without sending Dad an approval request.',
         'Submit one AI call?'].join('\n'))) return
       setBusy(true)
       try {
-        const r = await act('/call-now','POST',{confirmed:true,test:ov.test_mode,batch,mobile:first.mobile,policy_nos:rows.map(p=>p.policy_no)})
+        const r = await act('/call-now','POST',{confirmed:true,test:ov.test_mode,batch,mobile:first.mobile,policy_nos:rows.map(p=>p.policy_no),...(extra ? {extra:true} : {})})
         if (r.ok) { say(true,'Submitted to Sarvam. Check Call history for the result.'); setTab('history') }
       } finally { setBusy(false) }
     }
-    return <button className="outline-btn btn-sm" disabled={actionsBlocked || busy || syncing || syncFailed || savingContact || listFailed || tries>=3}
+    return <button className="outline-btn btn-sm" disabled={actionsBlocked || busy || syncing || syncFailed || savingContact || listFailed || tries>=limit}
       onClick={submit}>{busy ? 'Please wait…' : ov.test_mode ? 'Test now' : 'Call now'}</button>
   }
   const groupedRetries = workerReady ? contactGroups(upcoming) : upcoming.map(p => [p])
@@ -685,7 +699,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                     <tr key={p.policy_no}>
                       <td><b>{groupName(g)}</b><PolicyDetails rows={g} /></td>
                       <td>{day(earliest(g).to_date)}</td>
-                      <td>{Math.max(...g.map(x => x.cycle_attempts))}/3{!p.earliest_call_at && !p.call_hold && p.next_try_at && OPEN_BATCH.includes(b.state) && !p.renewed && p.dad_excluded === null && !p.portal_skipped && !p.test_outcome && <span className="desc"> · next {when(p.next_try_at)}</span>}</td>
+                      <td>{Math.max(...g.map(x => x.cycle_attempts))} of {maxTries(g)}{!p.earliest_call_at && !p.call_hold && p.next_try_at && OPEN_BATCH.includes(b.state) && !p.renewed && p.dad_excluded === null && !p.portal_skipped && !p.test_outcome && <span className="desc"> · next {when(p.next_try_at)}</span>}</td>
                       <td>{p.renewed ? <span className="badge badge-green">Renewed</span>
                         : p.portal_skipped ? <span className="badge badge-amber">Skipped: portal data old</span>
                         : p.dad_excluded !== null ? <span className="badge badge-grey">Dad: skip{p.dad_excluded ? ` (${p.dad_excluded})` : ''}</span>
@@ -694,7 +708,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                         : p.payment_context === 'payment_help_requested' ? <span className="badge badge-blue">Advisor follow-up</span>
                         : p.greeting_disconnect ? <span className="badge badge-amber">Needs review · Greeting disconnect</span>
                         : p.batch_status === 'failed' && p.last_outcome?.disposition === 'result_unknown' ? <span className="badge badge-amber">Result unverified · review in Sarvam</span>
-                        : outcome(p.last_outcome) || (p.batch_status === 'calling'
+                        : (p.last_outcome && p.remark) || outcome(p.last_outcome) || (p.batch_status === 'calling'
                           ? (() => {
                               const sec = p.call_elapsed_sec ?? (p.call_placed_at ? Math.max(0, Math.floor((Date.now() - Date.parse(p.call_placed_at)) / 1000)) : null)
                               const delayed = p.result_delayed || (sec != null && sec >= (ov?.delayed_result_sec ?? 600))
@@ -716,6 +730,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                                 : p.batch_status === 'completed' || p.batch_status === 'done'
                                   ? <span className="badge badge-green">Completed</span>
                                   : <span className="badge badge-grey">{p.call_hold ? 'On hold' : 'Queued'}</span>)}
+                        {p.remark && !p.last_outcome && p.batch_status === 'pending' && <div className="row-sub">Before: {p.remark}</div>}
                         {!!p.needs_review && !p.greeting_disconnect && <div className="row-sub">Needs review</div>}
                         {p.earliest_call_at && <div style={{ color: '#096a49', marginTop: 4, fontWeight: 600 }}>Earliest call · {when(p.earliest_call_at)}</div>}
                         {p.call_hold && <div className="desc">{p.call_hold}</div>}</td>
@@ -927,6 +942,22 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
             </Section>
           )}
 
+          {ov?.reach && ov.reach.total.dialled > 0 && (
+            <Section id="reach" icon={<PhoneCall size={18} color="#005e56" />} title={`How often calls connect (last ${ov.reach.days} days)`}
+              sub="Picked up means someone answered. Conversation means they stayed past the greeting. Test calls are not counted.">
+              <div className="call-table"><table>
+                <thead><tr><th>Calls</th><th>Dialled</th><th>Picked up</th><th>Conversation</th></tr></thead>
+                <tbody>
+                  {([['All calls', [ov.reach.total]], ['Time', ov.reach.by_time], ['Try', ov.reach.by_try]] as const).flatMap(([label, list]) => list.map(r => {
+                    const share = (n: number) => r.enough ? <>{n} <span className="desc">({Math.round(100 * n / r.dialled)}%)</span></> : n
+                    return <tr key={label + r.key}><td>{r.key === 'all' ? <b>{label}</b> : `${label} ${r.key}`}</td>
+                      <td>{r.dialled}{!r.enough && <span className="desc"> · too few calls to judge</span>}</td><td>{share(r.picked_up)}</td><td>{share(r.talked)}</td></tr>
+                  }))}
+                </tbody>
+              </table></div>
+            </Section>
+          )}
+
           <Section icon={<ListChecks size={18} color="#096a49" />}
             title={openBatches.length ? `Active batches (${openBatches.length})` : 'Active batches'}
             right={<div style={{ display: 'flex', gap: 8 }}>
@@ -959,7 +990,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                   {groupedRetries.map(g => { const u = g[0]; return (
                     <tr key={u.policy_no}>
                       <td>{groupName(g)}{g.length > 1 && <div className="row-sub">{g.length} policies</div>}</td>
-                      <td>{u.try_no} of 3</td>
+                      <td>{u.try_no} of {AUTO_TRIES}</td>
                       <td className="nowrap">{when(u.next_try_at)} <span className="desc">· {u.slot}</span></td>
                       <td className="col-act">
                         <button className="outline-btn btn-sm" disabled={actionsBlocked} onClick={() => act(`/policies/${encodeURIComponent(u.policy_no)}/cancel-retry`)}>Cancel contact</button>
@@ -983,7 +1014,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
             const ready=grouped.find(rows=>rows.some(x=>x.policy_no===p.policy_no))
             const reason='reason' in p ? p.reason : ''
             return <tr key={p.policy_no}><td>{groupName(g)}</td><td>{p.to_date && day(p.to_date)}</td>
-              <td>{'reason' in p ? REASON[reason] ?? reason.replaceAll('_',' ') : outcome(p.last_outcome) || 'No confirmed reminder'}</td>
+              <td>{p.history?.remark || ('reason' in p ? REASON[reason] ?? reason.replaceAll('_',' ') : 'last_outcome' in p && outcome(p.last_outcome)) || 'No confirmed reminder'}</td>
               <td>{ready && ready.every(x=>!delivered.has(x.policy_no)) ? manualButton(ready) :
                 reason==='attempts' ? 'Advisor review' : ['retry_scheduled','in_active_batch'].includes(reason) ?
                 <button className="link-btn" onClick={()=>setTab('queue')}>Review queue</button> :
@@ -1002,7 +1033,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
       )}
       {tab === 'plan' && (
         <Section id="plan" icon={<PhoneCall size={18} color="#005e56" />} title={`Plan calls · ${grouped.length} contacts / ${cands.length} policies`}
-          sub={oldest ? `Everyone listed was seen unpaid on the portal on or after ${portalDay(oldest)} (IST). Untick anyone to leave out.`
+          sub={oldest ? `Everyone listed was seen unpaid on the portal on or after ${portalDay(oldest)} (IST). Tick who to call.`
             : 'Only policies seen unpaid today or yesterday in the latest check for their expiry date qualify.'}>
           {range && <p className="sub">WhatsApp reminder range: {day(range[0])} – {day(range[1])}</p>}
           <div className="plan-sticky-toolbar" role="region" aria-label="Call batch selection and approval">
@@ -1035,11 +1066,15 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
             )}
           </div>
           {cands.length > 0 && <div className="calls-plan-tools"><input className="input-field" placeholder="Search customer, plan or policy" aria-label="Search call contacts" value={planSearch} onChange={e => setPlanSearch(e.target.value)} /><span className="desc">One call per mobile · all eligible policies together</span></div>}
-          {cands.length ? (
+          <NotConnected ready={callAgainReady} blocked={callAgainLater} ticked={ticked} onTick={tick} callButton={manualButton}
+            onScrape={onScrape} onQueue={() => setTab('queue')} onVerify={() => setTab('followups')} />
+          {(callAgainReady.length > 0 || callAgainLater.length > 0) && <div className="reason-head plan-group">
+            <div><b>To call ({toCall.length})</b><div className="desc">Not called yet for this renewal, or the date they promised has passed.</div></div></div>}
+          {toCall.length ? (
             <div className="call-table"><table>
               <thead><tr>
-                <th style={{ width: 36 }}><input type="checkbox" aria-label="Select all call candidates" checked={ticked.size === cands.length}
-                  onChange={e => setTicked(e.target.checked ? new Set(cands.map(c => c.policy_no)) : new Set())} /></th>
+                <th style={{ width: 36 }}><input type="checkbox" aria-label="Select all call candidates" checked={toCallNos.every(n => ticked.has(n))}
+                  onChange={e => tick(toCall.flat(), e.target.checked)} /></th>
                 <th>Contact / policies</th><th>Next due</th><th>Total premium</th><th>WhatsApp</th><th>Language</th><th>Consent</th><th>Last outcome</th>
               </tr></thead>
               <tbody>
@@ -1048,9 +1083,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                   const left = daysLeft(c.to_date)
                   return (
                     <tr key={c.policy_no}>
-                      <td><input type="checkbox" aria-label={`Call ${c.name}`} checked={g.every(x => ticked.has(x.policy_no))} onChange={e => setTicked(prev => {
-                        const next = new Set(prev); for (const row of g) { if (e.target.checked) next.add(row.policy_no); else next.delete(row.policy_no); } return next
-                      })} /></td>
+                      <td><input type="checkbox" aria-label={`Call ${c.name}`} checked={g.every(x => ticked.has(x.policy_no))} onChange={e => tick(g, e.target.checked)} /></td>
                       <td><b>{groupName(g)}</b><PolicyDetails rows={g} /></td>
                       <td className="nowrap">{day(c.to_date)} <span className="desc">({left === 0 ? 'today' : `${left} day${left === 1 ? '' : 's'}`})</span></td>
                       <td>{rupees(totalPremium(g))}</td>
@@ -1071,7 +1104,8 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                           <span className="track" />
                         </label>
                       </td>
-                      <td>{g.every(x=>delivered.has(x.policy_no)) ? <span className="badge badge-green">Reminder delivered</span> : outcome(c.last_outcome)}<div>{manualButton(g)}</div>{c.claimed_paid_but_pending && <span className="badge badge-amber" style={{ marginLeft: 6 }}>said paid — not renewed yet</span>}</td>
+                      <td>{g.every(x=>delivered.has(x.policy_no)) ? <span className="badge badge-green">Reminder delivered</span>
+                        : c.promise_passed ? `Promised ${day(c.promise_passed)}, not renewed yet` : c.history?.remark || outcome(c.last_outcome)}<div>{manualButton(g)}</div>{c.claimed_paid_but_pending && <span className="badge badge-amber" style={{ marginLeft: 6 }}>said paid — not renewed yet</span>}</td>
                     </tr>
                   )
                 })}
@@ -1079,22 +1113,22 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
             </table></div>
           ) : <Empty text={(() => {
             const waiting = excluded.filter(x => x.reason === 'no_consent').length
-            return waiting
-              ? `Nobody can be called yet — ${waiting} customer${waiting === 1 ? ' is' : 's are'} due soon but not marked “Agreed to calls”. Mark them in Left out below.`
+            return callAgainReady.length ? 'No new customers to call.' : waiting
+              ? `Nobody can be called yet — ${waiting} customer${waiting === 1 ? ' is' : 's are'} due soon but not marked “Agreed to calls”. Mark them under Not calling now below.`
               : 'Nobody due in the next 10 days can be called. Customers appear here 10 days before their due date.'
           })()} />}
-          {excluded.length > 0 && (() => {
+          {notNow.length > 0 && (() => {
             const open = showExcluded ?? cands.length === 0
             const order = REASON_HELP.map(([r]) => r)
-            const groups = [...new Set(excluded.map(x => x.reason))]
+            const groups = [...new Set(notNow.map(x => x.reason))]
               .sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99))
             return (
               <div className="excluded">
                 <button className="link-btn" onClick={() => setShowExcluded(!open)}>
-                  {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />} Left out ({excluded.length}) — due in the next 10 days but not ready to call
+                  {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />} Not calling now ({notNow.length}): due soon, with the reason for each
                 </button>
                 {open && groups.map(reason => {
-                  const rows = excluded.filter(x => x.reason === reason)
+                  const rows = notNow.filter(x => x.reason === reason)
                   const help = REASON_HELP.find(([r]) => r === reason)?.[1]
                   return (
                     <div key={reason} className="reason-group">
@@ -1107,11 +1141,10 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                       <div className="call-table"><table>
                         <tbody>
                           {rows.map(x => {
-                            const left = x.to_date ? daysLeft(x.to_date) : null
                             return (
                               <tr key={x.policy_no}>
-                                <td>{x.name}<div className="row-sub">{x.policy_no}</div></td>
-                                <td className="nowrap">{x.to_date ? <>Due {day(x.to_date)} <span className="desc">({left === 0 ? 'today' : `in ${left} day${left === 1 ? '' : 's'}`})</span></> : null}</td>
+                                <td>{x.name}<div className="row-sub">{x.policy_no}</div>{x.history?.remark && <div className="row-sub">{x.history.remark}</div>}</td>
+                                <td className="nowrap">{x.to_date ? <>Due {day(x.to_date)} <span className="desc">({dueText(x.to_date)})</span></> : null}</td>
                                 <td className="nowrap">{x.premium ? rupees(x.premium) : ''}</td>
                                 <td className="col-act">
                                   {x.reason.startsWith('portal_') && <><div className="row-sub">{seenText(x)}</div>
@@ -1307,7 +1340,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                           : c.try_no && c.kind === 'customer' ? <span className="desc"> · try {c.try_no}</span> : null}</td>
                       <td className="nowrap">{when(c.placed_at)}{c.duration_sec != null && <div className="row-sub">{c.duration_sec}s</div>}</td>
                       <td>{c.language ? LANGS[c.language] ?? c.language : ''}</td>
-                      <td>{c.reminder_delivered && !c.test && <div><span className="badge badge-green">Reminder delivered</span></div>}{c.placement_rejected ? <span className="badge badge-amber">Call not placed</span> : c.disposition === 'result_unknown' && c.result_at === null ? <span className="badge badge-amber">Result unverified</span> : c.disposition ? OUTCOME[c.disposition] ?? c.disposition : c.connected === null
+                      <td>{c.reminder_delivered && !c.test && <div><span className="badge badge-green">Reminder delivered</span></div>}{c.placement_rejected ? <span className="badge badge-amber">Call not placed</span> : c.disposition === 'result_unknown' && c.result_at === null ? <span className="badge badge-amber">Result unverified</span> : c.disposition ? c.remark ?? OUTCOME[c.disposition] ?? c.disposition : c.connected === null
                         ? (() => {
                             const sec = c.elapsed_sec ?? Math.max(0, Math.floor((Date.now() - Date.parse(c.placed_at)) / 1000))
                             const delayed = c.result_delayed || sec >= (ov?.delayed_result_sec ?? 600)
@@ -1316,7 +1349,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                         : c.connected ? 'Answered' : 'No answer'}
                         {c.payment_context === 'advisor_transfer_reported' && <span className="badge badge-amber" style={{ marginLeft: 6 }}>Payment verification</span>}
                         {c.payment_context === 'payment_help_requested' && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Payment assistance</span>}
-                        {c.greeting_disconnect && <span className="badge badge-amber" style={{ marginLeft: 6 }}>Greeting disconnect</span>}
+                        {c.greeting_disconnect && !c.remark && <span className="badge badge-amber" style={{ marginLeft: 6 }}>Greeting disconnect</span>}
                         {c.needs_review ? <span className="badge badge-amber" style={{ marginLeft: 6 }}>needs review</span> : null}</td>
                       <td className="nowrap">
                         {c.cost_status === 'unknown_duration'

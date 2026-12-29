@@ -117,7 +117,7 @@ describe("Dad's page", () => {
     const html = await r.text();
     expect(html).toContain('Ramesh K');
     expect(html).toContain('₹12,500');
-    expect(html).toContain('Busy');
+    expect(html).toContain('Line busy (on another call, or the call was cut)');
     expect(html).not.toContain(fakeMobile(1));
     expect(html).not.toContain(fakeMobile(2));
     expect(html).toContain('TEST MODE');

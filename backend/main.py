@@ -2123,6 +2123,7 @@ def _q(value: str) -> str:
 class VoiceBatchRequest(BaseModel):
     policy_nos: List[str]
     skip_dad: bool = False
+    extra: bool = False      # the operator chose a try past the automatic three
 
 
 class VoiceBatchAction(BaseModel):
@@ -2145,13 +2146,16 @@ def voice_sync(force: bool = False, ws: Workspace = Depends(workspace_for)):
 @app.get("/api/voice/candidates")
 def voice_candidates(ws: Workspace = Depends(workspace_for)):
     result = voice_relay(ws, "GET", "/api/candidates")
-    if not isinstance(result, dict) or not result.get("candidates"):
+    if not isinstance(result, dict):
+        return result
+    planned = [*(result.get("candidates") or []), *(result.get("call_again") or [])]
+    if not planned:
         return result
     # Local CSV only. Never carry a WhatsApp result to another term, phone or scrape.
     reminders = {(r.get("policy_no"), customers.iso_date(r.get("expiry_date")),
                   customers.ten_digits(r.get("mobile")), r["portal_run_at"]): r
                  for r in read_rows(ws) if r.get("portal_run_at") and r.get("reminder_sent")}
-    for policy in result["candidates"]:
+    for policy in planned:
         row = reminders.get((policy.get("policy_no"), policy.get("to_date"),
                              customers.ten_digits(policy.get("mobile")), policy.get("portal_run_at")))
         if not row:
@@ -2179,6 +2183,7 @@ class VoiceImmediateRequest(BaseModel):
     test: bool
     confirmed: bool
     batch: str = ""
+    extra: bool = False
 
 
 @app.post("/api/voice/call-now")
@@ -2188,7 +2193,7 @@ def voice_immediate(req: VoiceImmediateRequest, ws: Workspace = Depends(workspac
 
 @app.post("/api/voice/batches")
 def voice_create_batch(req: VoiceBatchRequest, ws: Workspace = Depends(workspace_for)):
-    return voice_relay(ws, "POST", "/api/batches", {"policy_nos": req.policy_nos, "skip_dad": req.skip_dad})
+    return voice_relay(ws, "POST", "/api/batches", {"policy_nos": req.policy_nos, "skip_dad": req.skip_dad, "extra": req.extra})
 
 
 @app.get("/api/voice/batches")

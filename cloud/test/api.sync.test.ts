@@ -117,7 +117,8 @@ describe('GET /api/candidates', () => {
     const r = await call('/api/candidates?today=2026-12-19');
     const b = await r.json<{ candidates: { policy_no: string }[]; excluded: { policy_no: string; reason: string }[] }>();
     expect(b.candidates.map((c) => c.policy_no)).toEqual(['P/1', 'P/2', 'P/3']);
-    expect(b.excluded).toEqual([{ policy_no: 'P/4', name: 'Done', mobile: fakeMobile(4), reason: 'renewed', to_date: '2026-12-22', premium: '25000' }]);
+    expect(b.excluded).toEqual([expect.objectContaining({ policy_no: 'P/4', name: 'Done', mobile: fakeMobile(4), reason: 'renewed', group: 'not_now',
+      to_date: '2026-12-22', premium: '25000' })]);
   });
 
   it('a number shared by different people is left out and flagged; one person with several policies is not (I6)', async () => {

@@ -25,7 +25,8 @@ export function buildEveningSummary(calls: CallRow[], todos: TodoRow[], names: R
   }
   if (!latest.size) return null;
   const lines: string[] = [];
-  const callBack = todos.filter((t) => t.kind === 'call_back_dad' && !t.done_at);
+  // Customers waiting for him first, then those the calls could not reach.
+  const callBack = (['call_back_dad', 'not_reached'] as const).flatMap((k) => todos.filter((t) => t.kind === k && !t.done_at));
   if (callBack.length) {
     lines.push('Please call back:');
     for (const t of callBack) {
@@ -95,7 +96,7 @@ export async function eveningCall(env: Env, now: Date, place: Placer = placeCall
   const from = prev?.at ?? startOfToday;
   const calls = (await db.prepare(`SELECT * FROM calls c WHERE kind = 'customer' AND ${notRejectedPlacement('c')} AND placed_at < ?
       AND (placed_at >= ? OR result_at >= ?)`).bind(to, from, from).all<CallRow>()).results;
-  const todos = (await db.prepare(`SELECT * FROM todos WHERE kind = 'call_back_dad' AND done_at IS NULL
+  const todos = (await db.prepare(`SELECT * FROM todos WHERE kind IN ('call_back_dad', 'not_reached') AND done_at IS NULL
       AND created_at >= ? AND created_at < ? ORDER BY created_at`).bind(from, to).all<TodoRow>()).results;
   const mobiles = JSON.stringify([...new Set([...calls.map((c) => c.mobile), ...todos.map((t) => t.mobile ?? '')])]);
   const names = Object.fromEntries((await db.prepare(`SELECT mobile, display_name FROM contacts

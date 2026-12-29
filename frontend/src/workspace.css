@@ -294,3 +294,5 @@ button:disabled { cursor: not-allowed; }
   .calls-page .plan-sticky-btns { width: 100%; }
   .calls-page .plan-sticky-btns button { flex: 1 1 auto; }
 }
+.calls-page .plan-group { margin: 16px 0 8px; }
+.calls-page .plan-group .remark { min-width: 220px; }

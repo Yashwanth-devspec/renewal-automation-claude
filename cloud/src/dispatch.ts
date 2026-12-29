@@ -1,8 +1,9 @@
+import { checkAttemptLog } from './attemptlog';
 import { estimatedSarvamBalancePaise, IN_FLIGHT_RESERVE_PAISE, monthSpendSummary, paiseToInr } from './billing';
 import { coverage, portalReason } from './portal';
-import { batchCallKey, batchCallRecords, customerConfigKey, getSettings, loadPolicyFacts, notRejectedPlacement, type PolicyFacts, submissionPause, titleCase, uid } from './db';
+import { batchCallKey, batchCallRecords, customerConfigKey, getSettings, loadPolicyFacts, notRejectedPlacement, type PolicyFacts, submissionPause, titleCase, todaysCalls, uid } from './db';
 import { webhookUrl } from './http';
-import { batchWork, bestSlot, callable, differentPeople, factLine, inr, isTestCall, normMobile, policyLine, totalPremium } from './rules';
+import { batchWork, bestSlot, callable, differentPeople, factLine, heldToday, inr, MAX_CALLS_A_DAY, isTestCall, normMobile, policyLine, type TodayCall, totalPremium } from './rules';
 import { type PlaceCall, placeCall, SarvamError } from './sarvam';
 import { addDays, dayLabel, inCallingWindow, istDate, istMonth, slotOf, weekdayLabel } from './time';
 import type { BatchRow, Env, PolicyRow, Settings, Slot } from './types';
@@ -99,7 +100,7 @@ export async function claimCustomerCall(db: D1Database, req: {
       AND p.policy_no IN (SELECT value FROM json_each(b.policy_nos))
       AND p.policy_no NOT IN (SELECT value FROM json_each(b.portal_skipped))
       AND NOT EXISTS (SELECT 1 FROM json_each(b.dad_excluded) x WHERE x.key=p.policy_no)
-      AND p.renewed=0
+      AND p.renewed=0 AND p.calls_stopped_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM contacts k WHERE k.mobile IN (p.mobile,json_extract(j.value,'$.mobile_key'))
         AND (k.do_not_call=1 OR k.wrong_number=1 OR (?=1 AND k.call_consent!='yes')))
       AND p.mobile=json_extract(j.value,'$.mobile') AND p.to_date=json_extract(j.value,'$.to_date')
@@ -174,6 +175,7 @@ async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: st
   const attempted = await batchCallRecords(db, batches.map(b => b.id), test);
   const finished: string[] = [];
   const stale: string[] = [];
+  const callsToday = test ? new Map<string, TodayCall[]>() : await todaysCalls(db, today);
 
   for (const b of batches) {
     // An immediate request that crashes before submission must never run unattended.
@@ -198,7 +200,8 @@ async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: st
         }
       }
       const first = work === 'planned';
-      const reason = callable(p, f.contact, f.ctx, today, s, { allowPastDue: first && !p.cycle_attempts && p.to_date < createdDay });
+      const reason = callable(p, f.contact, f.ctx, today, s,
+        { extra: first, allowPastDue: first && !p.cycle_attempts && p.to_date < createdDay });
       const blocked = portalReason(p, latest, today);
       if (!p.renewed && blocked) {
         skippedPortal.add(p.policy_no);
@@ -208,6 +211,9 @@ async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: st
       const dueNow = !!target || (first ? SLOT_ORDER[slot] >= SLOT_ORDER[bestSlot(f.contact)] : Date.parse(p.next_try_at ?? '') <= nowMs);
       if (reason) { if (dueNow) skip(reason); continue; }
       pending += 1;
+      // A booked retry chose its own time; a newly planned call waits for another day, or for the evening when that is too late.
+      const earlier = callsToday.get(normMobile(p.mobile)) ?? [];
+      if (dueNow && !earlier.some((c) => c.waiting) && (first || target ? heldToday(earlier, p.to_date, now) : earlier.length >= MAX_CALLS_A_DAY)) { skip('contact_today'); continue; }
       if (dueNow) due.push({ f, batch: b, tryNo: p.cycle_attempts + 1, newInBatch: first });
     }
     if (!target && skippedPortal.size) {
@@ -308,7 +314,7 @@ async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: st
     // mutations made while another contact was being dialled. Do not dial a partial group.
     const refreshed = await loadPolicyFacts(db, current.filter(p => group.some(d => d.f.policy.policy_no === p.policy_no)));
     if (refreshed.length !== group.length || refreshed.some(f => callable(f.policy, f.contact, f.ctx, today, s,
-      { allowPastDue: f.policy.cycle_attempts === 0 && f.policy.to_date < istDate(new Date(group.find(d => d.f.policy.policy_no === f.policy.policy_no)!.batch.created_at)) }))) {
+      { extra: group.find(d => d.f.policy.policy_no === f.policy.policy_no)!.newInBatch, allowPastDue: f.policy.cycle_attempts === 0 && f.policy.to_date < istDate(new Date(group.find(d => d.f.policy.policy_no === f.policy.policy_no)!.batch.created_at)) }))) {
       skip('changed_before_call');
       continue;
     }
@@ -318,10 +324,12 @@ async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: st
       skip('in_flight');
       continue;
     }
-    if (!test && (target || group.some(d => d.newInBatch))) {
-      const sameDay = await db.prepare(`SELECT c.id FROM calls c WHERE c.kind='customer' AND substr(c.mobile,-10)=? AND c.dialled_number=c.mobile AND c.placed_at>=? AND ${notRejectedPlacement('c')} LIMIT 1`)
-        .bind(mobileKey, new Date(Date.parse(today+'T00:00:00+05:30')).toISOString()).first();
-      if (sameDay) { skip('contact_today'); continue; }
+    if (!test) {
+      // Limits were judged on the calls known when this tick began. Any call since then means they must be judged again.
+      const known = callsToday.get(mobileKey)?.length ?? 0;
+      const placedToday = await db.prepare(`SELECT COUNT(*) AS n FROM calls c WHERE c.kind='customer' AND substr(c.mobile,-10)=? AND c.dialled_number=c.mobile
+        AND c.placed_at>=? AND ${notRejectedPlacement('c')}`).bind(mobileKey, new Date(Date.parse(today+'T00:00:00+05:30')).toISOString()).first<number>('n');
+      if ((placedToday ?? 0) !== known) { skip('contact_today'); continue; }
     }
     const nos = group.map((d) => d.f.policy.policy_no);
     const tryNo = Math.max(...group.map((d) => d.tryNo));
@@ -463,6 +471,7 @@ export async function purgeOldTranscripts(env: Env, now: Date): Promise<void> {
 export async function everyFiveMinutes(env: Env, now: Date): Promise<void> {
   const r = await dispatchTick(env, now);
   if (r.placed || Object.keys(r.skipped).some((k) => k !== 'outside_window')) console.log('dispatch', JSON.stringify(r));
+  await checkAttemptLog(env, now);
   await markUnknown(env, now);
   const today = istDate(now);
   const done = await env.DB.prepare("SELECT value FROM settings WHERE key = '_purged_on'").first<string>('value');

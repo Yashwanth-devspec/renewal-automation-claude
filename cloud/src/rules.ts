@@ -3,7 +3,8 @@ import { addDays, daysBetween, istDate, parseCallbackAt, resolveSpokenDate, slot
 import type { CallResult, CallRow, ContactRow, Disposition, PaymentContext, PolicyRow, PromiseRow, Settings, Slot, TodoRow } from './types';
 
 export type Exclusion = 'renewed' | 'do_not_call' | 'wrong_number' | 'own_number' | 'invalid_mobile'
-  | 'advisor_pending' | 'call_status_unknown' | 'shared_mobile' | 'no_consent' | 'attempts' | 'dad_says_paid' | 'claims_paid' | 'open_promise' | 'past_due' | 'too_early';
+  | 'advisor_pending' | 'call_status_unknown' | 'shared_mobile' | 'no_consent' | 'stopped' | 'dad_says_paid' | 'claims_paid' | 'open_promise'
+  | 'past_due' | 'too_early' | 'answered' | 'greeting_cuts' | 'attempts';
 
 export interface CallableCtx {
   /** Promised date (YYYY-MM-DD) of the policy's latest open promise. */
@@ -17,6 +18,12 @@ export interface CallableCtx {
   advisorPending?: boolean;
   unresolvedCall?: boolean;
   wrongNumberPending?: boolean;
+  /** The customer gave a clear answer in this renewal. */
+  answered?: boolean;
+  /** Something from that answer is still open: a review, or a notice to send. */
+  answerOpen?: boolean;
+  /** Calls picked up but ended during the greeting, not counting the agent ending it or voicemail. */
+  greetingCuts?: number;
 }
 
 const nameWords = (n: string): Set<string> => new Set(n.toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean));
@@ -28,7 +35,14 @@ export function differentPeople(names: string[]): boolean {
   return sets.some((a, i) => sets.slice(i + 1).some((b) => !within(a, b) && !within(b, a)));
 }
 
-export const MAX_TRIES = 3;
+/** Tries the system makes by itself in one renewal. */
+export const AUTO_TRIES = 3;
+/** With the extra tries only the operator can choose. */
+export const MAX_TRIES = 5;
+/** After this many cut greetings another AI call only annoys: Dad calls instead. */
+export const MAX_GREETING_CUTS = 2;
+export const MAX_CALLS_A_DAY = 2;
+const SAME_DAY_GAP_MS = 3 * 3600_000;
 export const FIRST_CALL_DAYS = 10;
 /** A "paid" claim is believed until a sync this many days later still shows the policy unpaid. */
 const CLAIM_GRACE_DAYS = 3;
@@ -42,17 +56,18 @@ export function normMobile(raw: string): string {
 
 /** Work authorised by this batch, independent of the renewal-cycle attempt counter.
  * A new approved batch can request another attempt without resetting the lifetime
- * cycle count. A completed/current submission still needs an explicit booked retry. */
+ * cycle count. A completed/current submission still needs an explicit booked retry.
+ * Planned work past AUTO_TRIES is always an extra try the operator chose: createBatch refuses it otherwise. */
 export function batchWork(p: PolicyRow, attemptedInBatch: boolean, test: boolean): 'planned' | 'retry' | null {
   if (test) return attemptedInBatch ? null : 'planned';
-  if (p.cycle_attempts >= MAX_TRIES) return null;
+  if (p.calls_stopped_at || p.cycle_attempts >= MAX_TRIES) return null;
   if (p.next_try_at) return 'retry';
   return attemptedInBatch ? null : 'planned';
 }
 
 /** Why this policy must not be called today, or null when it may be. Checks run in Exclusion order. */
 export function callable(p: PolicyRow, c: ContactRow, ctx: CallableCtx, todayYmd: string,
-  s: Settings, opts: { allowPastDue?: boolean } = {}): Exclusion | null {
+  s: Settings, opts: { allowPastDue?: boolean; extra?: boolean } = {}): Exclusion | null {
   if (p.renewed) return 'renewed';
   if (c.do_not_call) return 'do_not_call';
   if (c.wrong_number || ctx.wrongNumberPending) return 'wrong_number';
@@ -63,15 +78,40 @@ export function callable(p: PolicyRow, c: ContactRow, ctx: CallableCtx, todayYmd
   if (!mobile) return 'invalid_mobile';
   if (ctx.sharedMobile && !c.family_ok) return 'shared_mobile';   // unless marked "same family"
   if (s.consentRequired && c.call_consent !== 'yes') return 'no_consent';
-  if (p.cycle_attempts >= MAX_TRIES) return 'attempts';
+  if (p.calls_stopped_at) return 'stopped';
   const synced = Date.parse(ctx.lastSyncAt) || 0;
   if (c.dad_says_paid_at && !(synced > Date.parse(c.dad_says_paid_at))) return 'dad_says_paid';
   if (ctx.claimsPaidAt && synced < Date.parse(ctx.claimsPaidAt) + CLAIM_GRACE_DAYS * DAY_MS) return 'claims_paid';
   if (ctx.openPromiseDate && ctx.openPromiseDate >= todayYmd) return 'open_promise';
   const days = daysBetween(todayYmd, p.to_date);
-  if (days < 0 && !opts.allowPastDue) return 'past_due';
+  const usedAuto = p.cycle_attempts >= AUTO_TRIES;
+  if (days < 0 && (!opts.allowPastDue || usedAuto)) return 'past_due';
   if (days > FIRST_CALL_DAYS) return 'too_early';
+  // An answer is followed up, not repeated. A promise whose day has passed reopens the conversation.
+  const promisePassed = ctx.openPromiseDate !== null && ctx.openPromiseDate < todayYmd;
+  if (ctx.answered && !promisePassed && (ctx.answerOpen || usedAuto)) return 'answered';
+  if ((ctx.greetingCuts ?? 0) >= MAX_GREETING_CUTS) return 'greeting_cuts';
+  if (p.cycle_attempts >= (opts.extra ? MAX_TRIES : AUTO_TRIES)) return 'attempts';
   return null;
+}
+
+/** When a customer missed earlier today may be called once more, or null when it must wait for another day.
+ * Only for a policy due today or tomorrow: there is no other day left. */
+export function sameDayReadyAt(placedAt: Date, dueYmd: string): Date | null {
+  const day = istDate(placedAt);
+  if (dueYmd !== day && dueYmd !== addDays(day, 1)) return null;
+  const ready = new Date(Math.max(slotStart(day, 'evening').getTime(), placedAt.getTime() + SAME_DAY_GAP_MS));
+  return istDate(ready) === day && istMinutesOf(ready) < WINDOW_CLOSE_MIN ? ready : null;
+}
+
+/** Today's calls to one mobile, oldest first. */
+export interface TodayCall { placed_at: string; missed: boolean; waiting?: boolean }
+
+/** Whether today's earlier calls stop another one now; `readyAt` is when a second call is allowed, if at all today. */
+export function heldToday(today: TodayCall[], dueYmd: string, now: Date): { readyAt: Date | null } | null {
+  if (!today.length) return null;
+  const readyAt = today.length < MAX_CALLS_A_DAY && today[0].missed ? sameDayReadyAt(new Date(today[0].placed_at), dueYmd) : null;
+  return readyAt && readyAt.getTime() <= now.getTime() ? null : { readyAt };
 }
 
 // ---------------------------------------------------------------- applying a call result
@@ -90,6 +130,10 @@ export interface CallMoment {
   tryNo: number;
   /** Slots of this cycle's earlier tries, oldest first (not counting this one). */
   tried?: Slot[];
+  /** Earlier calls to this mobile on the same day. */
+  earlierToday?: number;
+  /** Earlier calls this cycle that ended during the greeting. */
+  greetingCuts?: number;
 }
 
 export type RetryKind = 'no_answer' | 'busy' | 'switched_off' | 'dropped' | 'vague' | 'callback';
@@ -135,7 +179,7 @@ function clampToWindow(d: Date): Date {
 /** When to try again, or null when the cycle has no try left before the due date. */
 export function nextTry(kind: RetryKind, call: CallMoment, dueYmd: string,
   callbackAt?: string | null): { at: string; slot: Slot } | null {
-  if (call.tryNo >= MAX_TRIES) return null;
+  if (call.tryNo >= AUTO_TRIES) return null;
   const today = istDate(call.at);
   let day: string;
   let slot: Slot;
@@ -154,7 +198,11 @@ export function nextTry(kind: RetryKind, call: CallMoment, dueYmd: string,
     slot = call.slot;
   } else {
     // no_answer, busy, switched_off, a late drop, or a callback without a time
-    day = addDays(today, call.tryNo === 1 ? 1 : 3);
+    const missed = kind === 'no_answer' || kind === 'busy' || kind === 'switched_off';
+    const again = missed && !call.earlierToday ? sameDayReadyAt(call.at, dueYmd) : null;
+    if (again) return { at: again.toISOString(), slot: 'evening' };
+    // A second call on the same day must not cost the next day's try.
+    day = addDays(today, call.tryNo === 1 || call.earlierToday ? 1 : 3);
     slot = pickSlot(call);
   }
   if (day > dueYmd) day = addDays(dueYmd, -1);
@@ -237,6 +285,11 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
       policy_no: onePolicy,
       detail: `Incomplete greeting-only disconnect for ${name}: ${r.summary || 'Disconnected during greeting before reminder completed'}`.trim(),
     });
+    const cuts = (call.greetingCuts ?? 0) + 1;
+    if (cuts >= MAX_GREETING_CUTS) {
+      e.todos.push({ kind: 'not_reached', policy_no: onePolicy,
+        detail: `${name} picked up ${cuts} times but the call ended during the greeting. Please call them yourself` });
+    }
     return e;
   }
   const callPayCtx = paymentCtxFor(r);
@@ -274,7 +327,8 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
     if (e.nextTry) return;
     if (UNREACHED.has(d)) {
       notices();
-      toDad(`Couldn't reach ${name} after ${call.tryNo} ${call.tryNo === 1 ? 'try' : 'tries'}`);
+      e.todos.push({ kind: 'not_reached', policy_no: onePolicy,
+        detail: `Couldn't reach ${name} after ${call.tryNo} ${call.tryNo === 1 ? 'try' : 'tries'}` });
     } else if (kind === 'callback') {
       toDad(`${name} asked to be called back${r.callbackAt ? ` at ${r.callbackAt}` : ''} — no try left before the due date`);
     }
