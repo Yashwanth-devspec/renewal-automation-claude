@@ -60,8 +60,16 @@ describe('resolveSpokenDate (call on Saturday 2026-12-19)', () => {
     ['15 January', '2027-01-15'],
     ['January 15', '2027-01-15'],
     ['20 December', '2026-12-20'],
+    ['today or tomorrow', '2026-12-20'],
+    ['30 or 31', '2026-12-31'],
+    ['by tomorrow evening', '2026-12-20'],
+    ['31st of December', '2026-12-31'],
+    ['31 December 2026', '2026-12-31'],
+    ['రేపు', '2026-12-20'],
+    ['రేపు ఎల్లుండి', '2026-12-21'],
+    ['ನಾಳೆ', '2026-12-20'],
   ])('%s → %s', (text, want) => expect(r(text)).toBe(want));
-  it.each(['next week', 'after salary', 'end of month', '', '2026-02-30', '2026-04-31'])('%s → null', (text) => expect(r(text)).toBeNull());
+  it.each(['29 and 30', 'tomorrow or next week', 'next week', 'after salary', 'end of month', '', '2026-02-30', '2026-04-31'])('%s → null', (text) => expect(r(text)).toBeNull());
 });
 
 it('estimates the next five-minute check in IST including Sunday, preferred slots and retries', () => {

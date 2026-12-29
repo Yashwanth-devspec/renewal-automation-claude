@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyResult, bestSlot, heldToday, nextTry, sameDayReadyAt } from '../src/rules';
+import { parseResult } from '../src/sarvam';
 import type { CallResult, Slot } from '../src/types';
 import { contactRow, policyRow } from './helpers';
 
@@ -398,4 +399,14 @@ describe('payment_context and real-world 25 Dec 2026 scenarios', () => {
     expect(e.promises).toHaveLength(0);
     expect(kinds(e)).toEqual(['review_result']);
   });
+});
+
+it('keeps a yes with no readable day as an undated promise instead of a note to check', () => {
+  const p = policyRow({ policy_no: 'P/1', to_date: '2026-12-29' });
+  const r = { ...parseResult({ attempt_id: 'a', call_status: 'connected', duration: 40, final_agent_variables: { disposition: 'will_pay', confident: true, name_confirmed: true,
+    policy_outcomes: [{ policy_number: 'P/1', disposition: 'will_pay', promised_date_text: 'when salary comes' }] } }, '2026-12-21') };
+  const e = applyResult(r, contactRow(), [p], { at: new Date('2026-12-21T05:00:00.000Z'), slot: 'morning', tryNo: 1 });
+  expect(e.promises).toMatchObject([{ policy_no: 'P/1', promised_date: null }]);
+  expect(e.needsReview).toBe(false);
+  expect(e.nextTry?.at.slice(0, 10)).toBe('2026-12-24');
 });

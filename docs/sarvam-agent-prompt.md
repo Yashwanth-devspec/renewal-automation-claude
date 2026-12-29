@@ -160,6 +160,9 @@ confident: true if you are sure these outputs are right; false if the call was u
 
 Variables the Worker sends: `summary` (English text) and `language`.
 
+Add both as agent variables in Sarvam. If `language` is missing, Sarvam refuses the call; the Worker then sends only
+`summary` and asks Sarvam to start in the chosen language, so the call still goes out.
+
 ### Greeting
 
 ```

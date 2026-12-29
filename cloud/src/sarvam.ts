@@ -10,6 +10,8 @@ export interface PlaceCall {
   agent: 'customer' | 'dad';
   variables: Record<string, string>;
   webhookUrl: string;
+  /** Language to start in when `variables.language` is not sent. */
+  startLanguage?: string;
 }
 
 /** 10-digit Indian mobile (6–9 start) → 91XXXXXXXXXX, else null. */
@@ -75,7 +77,7 @@ export async function placeCall(env: Env, s: Settings, req: PlaceCall): Promise<
   const missing = [!appId && `${req.agent} agent id`, !(version > 0) && `${req.agent} agent version`,
     !s.connectionId && 'connection id', !agentNumber && 'agent phone number'].filter(Boolean);
   if (missing.length) throw new SarvamError(`Sarvam not set up: ${missing.join(', ')}`, 400, 'invalid_config', false);
-  const language = LANGUAGE_NAME[req.variables.language ?? ''];
+  const language = LANGUAGE_NAME[req.variables.language ?? req.startLanguage ?? ''];
   const base = env.SARVAM_BASE_URL.replace(/\/+$/, '').replace(/\/api$/, '');
   const url = `${base}/api/outbounds/v1/orgs/${env.SARVAM_ORG_ID}/workspaces/${env.SARVAM_WORKSPACE_ID}/outbounds`;
   let res: Response;

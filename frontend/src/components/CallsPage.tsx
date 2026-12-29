@@ -9,6 +9,7 @@ import { voice } from '../utils/api'
 import { useBackend } from '../utils/backendState'
 import RemoteScreen from './RemoteScreen'
 import NotConnected from './NotConnected'
+import TodaysCheck, { type CheckItem } from './TodaysCheck'
 import { AUTO_TRIES, contactGroups, day, daysLeft, dueText, groupName, maxTries, rupees, seenText, todayYmd, totalPremium, when, type PlanInfo } from '../utils/calls'
 
 // ── what the cloud helper sends (see cloud/src/api.ts) ──
@@ -75,6 +76,7 @@ type CallAnalytics = {
 type ReachRow = { key: string, dialled: number, picked_up: number, talked: number, enough: boolean }
 type Reach = { days: number, enough_calls: number, total: ReachRow, by_time: ReachRow[], by_try: ReachRow[] }
 type Overview = {
+  check?: CheckItem[] | null
   reach?: Reach
   manual_calls?: boolean
   contact_workflow_version?: number, worker_version?: number, unverified_calls?: RecentCall[], delayed_result_sec?: number,
@@ -89,7 +91,7 @@ type Overview = {
   test_mode: boolean, last_scrape_at: string | null,
 }
 /** The Worker version this app needs. Raise it together with WORKER_VERSION in cloud/src/api.ts. */
-const REQUIRED_WORKER_VERSION = 3
+const REQUIRED_WORKER_VERSION = 4
 const VERIFY_HELP = 'Find this call in Sarvam Monitor first. If the customer was rung, choose “It was dialled”: the attempt stays used. If Sarvam shows it ended without ringing, remove the contact from any open batch, then choose “Never dialled”. Neither button places a call.'
 type CallsTab = 'unreached' | 'overview' | 'plan' | 'queue' | 'followups' | 'history'
 type Upcoming = { mobile?: string, product?: string, policy_no: string, name: string, try_no: number, next_try_at: string, slot: string }
@@ -870,6 +872,8 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
 
       {tab === 'overview' && (
         <div className="stack" style={{ gap: '1rem' }}>
+          {!offline && ov?.check && <TodaysCheck items={ov.check}
+            onOpen={t => t === 'scrape' ? onScrape() : t === 'settings' ? onVoiceSettings() : setTab(t)} />}
           {urgentCallbacks.length > 0 && (
             <Section id="urgent-followups" icon={<PhoneIncoming size={18} color="#ad3340" />}
               title={`Urgent advisor follow-ups (${urgentCallbacks.length})`}

@@ -60,9 +60,28 @@ function validDay(y: number, m: number, d: number): string | null {
   return dt.getUTCMonth() === m && dt.getUTCDate() === d ? ymd(dt) : null;
 }
 
-/** English date phrases as the agent returns them → YYYY-MM-DD relative to the call day; else null. */
+/** Day words the agent sometimes leaves in the customer's language. */
+const LOCAL_DAYS: [RegExp, string][] = [
+  [/ఎల్లుండి|ನಾಡಿದ್ದು|परसों/g, 'day after tomorrow'],
+  [/రేపు|ನಾಳೆ|कल/g, 'tomorrow'],
+  [/ఈ ?రోజు|ఇవాళ|ಇವತ್ತು|ಇಂದು|आज/g, 'today'],
+];
+
+/** Date phrases as the agent returns them → YYYY-MM-DD relative to the call day; else null. "Today or tomorrow" is the
+ * later day, so nobody is chased before they said they would pay. "29 and 30" is two answers and is never guessed. */
 export function resolveSpokenDate(text: string, callDay: string): string | null {
-  const t = (text || '').trim().toLowerCase().replace(/[,.]/g, '').replace(/\s+/g, ' ');
+  let t = (text || '').trim().toLowerCase().replace(/[,.]/g, ' ');
+  for (const [word, english] of LOCAL_DAYS) t = t.replace(word, ` ${english} `);
+  t = t.replace(/\s+/g, ' ').trim().replace(/\b(day after tomorrow|tomorrow|today) (?=today|tomorrow|day after)/g, '$1 or ');
+  const parts = t.split(/\s+or\s+|\s*\/\s*/).filter(Boolean);
+  if (parts.length < 2) return oneDate(t, callDay);
+  const days = parts.map((p) => oneDate(p, callDay));
+  return days.every((d) => d !== null) ? (days as string[]).sort()[days.length - 1] : null;
+}
+
+function oneDate(text: string, callDay: string): string | null {
+  const t = text.replace(/^(?:by|on|before|around|this|coming) /, '').replace(/ (?:morning|afternoon|evening|night|itself|only)$/, '')
+    .replace(/^(\d{1,2}(?:st|nd|rd|th)?) of /, '$1 ').replace(/^((?:\d{1,2}(?:st|nd|rd|th)? [a-z]+)|(?:[a-z]+ \d{1,2}(?:st|nd|rd|th)?)) \d{4}$/, '$1');
   if (!t) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
     const [yy, mm, dd] = t.split('-').map(Number);

@@ -3,6 +3,7 @@ import { coverage, evidence, lastRun, portalReason, portalTime, staleAtApproval,
 import { attemptSource, describeAttempt, type History, isMissed, parseExtracted } from './history';
 import { batchCallKey, batchCallRecords, CYCLE_DAYS, DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPolicyFacts, nowIso, notRejectedPlacement, policiesByNo,
   putSettings, submissionPause, titleCase, todaysCalls, uid } from './db';
+import { todaysCheck } from './health';
 import { body, json, webhookUrl } from './http';
 import { AUTO_TRIES, batchWork, bestSlot, callable, type Exclusion, FIRST_CALL_DAYS, heldToday, isTestCall, MAX_TRIES, normMobile } from './rules';
 import { placeCall } from './sarvam';
@@ -513,7 +514,7 @@ export async function removeFromBatch(req: Request, env: Env, params: Record<str
 
 /** Raise this together with REQUIRED_WORKER_VERSION in frontend/src/components/CallsPage.tsx whenever the dashboard
  * needs something new from the Worker, so an older Worker is reported instead of its features silently missing. */
-export const WORKER_VERSION = 3;
+export const WORKER_VERSION = 4;
 
 export const DELAYED_RESULT_SEC = 600; // 10 minutes without a final-result webhook
 
@@ -1004,8 +1005,15 @@ export async function overview(req: Request, env: Env): Promise<Response> {
       || String(a.to_date || '9999').localeCompare(String(b.to_date || '9999'))
       || String(b.created_at).localeCompare(String(a.created_at)));
 
+  // Null means "could not check", which the dashboard must not show as "nothing to do".
+  const check = await todaysCheck(env, now, s).catch((e: unknown) => {
+    console.error('todays check failed', (e as Error)?.name);
+    return null;
+  });
+
   return json({
     contact_workflow_version: 1,
+    check,
     worker_version: WORKER_VERSION,
     delayed_result_sec: DELAYED_RESULT_SEC,
     payments_due: payments,

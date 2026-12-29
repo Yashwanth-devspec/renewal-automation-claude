@@ -40,7 +40,7 @@ data = {
         dict(policy_no="3a", name="Older", reason="portal_old", portal_seen_at="2026-12-03T05:00:00Z", portal_age_days=16),
         dict(policy_no="3b", name="Missing", reason="portal_missing", portal_seen_at="2026-12-18T04:00:00Z", portal_age_days=1)]),
     "/api/voice/overview": dict(
-        contact_workflow_version=1, worker_version=3, manual_calls=True, delayed_result_sec=600,
+        contact_workflow_version=1, worker_version=4, manual_calls=True, delayed_result_sec=600,
         last_scrape_at="2026-12-19T03:00:00Z",
         cost_per_minute_inr=3.9, reserve_per_call_inr=7.8,
         budget_inr=500, month_spend_inr=11.7, in_flight_spend_inr=7.8,
@@ -276,7 +276,7 @@ with sync_playwright() as pw:
     data["/api/voice/overview"].pop("worker_version")
     click("Refresh")
     expect(old_worker).to_be_visible()
-    data["/api/voice/overview"]["worker_version"] = 3
+    data["/api/voice/overview"]["worker_version"] = 4
     click("Refresh")
     expect(old_worker).not_to_be_visible()
     p.get_by_role("tab", name="Call queue").click()
@@ -444,9 +444,23 @@ with sync_playwright() as pw:
     expect(p.locator("#reach tr").filter(has_text="10–12")).to_contain_text("15 (50%)")
     expect(p.locator("#reach tr").filter(has_text="4–7")).to_contain_text("too few calls to judge")
     expect(p.locator("#reach tr").filter(has_text="4–7")).not_to_contain_text("%")
+    # Today's check: nothing when the Worker could not check, all good when empty, otherwise what to do and where.
+    expect(p.locator("#todays-check")).to_have_count(0)
+    data["/api/voice/overview"]["check"] = []
+    click("Refresh")
+    expect(p.locator("#todays-check")).to_contain_text("all good")
+    data["/api/voice/overview"]["check"] = [
+        dict(id="stopped", level="stop", text="The calling service has stopped checking the queue. No calls are going out.", action="Ask the person who maintains the app to look at the Voice Worker.", tab=None),
+        dict(id="due_soon", level="act", text="7 customers due today or tomorrow: 3 not called yet, 4 not connected. No call is booked for them.", action="Plan their calls now, or ring them yourself.", tab="plan")]
+    click("Refresh")
+    expect(p.locator("#todays-check li")).to_have_count(2)
+    expect(p.locator("#todays-check")).to_contain_text("Calling problem: The calling service has stopped")
     if os.getenv("SHOT_DIR"):
         p.locator(".calls-page").evaluate("el => el.style.opacity = '1'")
         p.screenshot(path=os.path.join(os.getenv("SHOT_DIR"), "calls_reach.png"), full_page=True, animations="disabled")
+    p.locator("#todays-check").get_by_role("button", name="Open Plan calls").click()
+    expect(p.get_by_role("tab", name="Plan calls")).to_have_attribute("aria-selected", "true")
+    data["/api/voice/overview"].pop("check")
     planned = [w for w in writes if w[0] in ("/api/voice/batches", "/api/voice/call-now")]
     assert len(planned) == 3, planned
     data["/api/voice/candidates"] = normal

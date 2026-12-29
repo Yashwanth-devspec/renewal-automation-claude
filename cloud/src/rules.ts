@@ -383,6 +383,9 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
           addedPerPolicyDadTodo = true;
           continue;
         }
+        // They said yes but gave no day we can read: keep the promise and show it as undated, with what they said.
+        e.promises.push({ policy_no: p.policy_no, promised_date: null, after_expiry: 0, source: 'call', source_call_id: null, state: 'open' });
+        continue;
       }
       if (outcome && TO_DAD[outcome]) {
         const detail = r.questions.length ? r.questions.join(' / ') : (r.summary || TO_DAD[outcome]!);
@@ -401,6 +404,8 @@ export function applyResult(r: CallResult, contact: ContactRow, policies: Policy
       e.todos.push({ kind: 'review_result', policy_no: p.policy_no,
         detail: `Check ${outcome || 'missing outcome'} for ${p.policy_no}${badRef}: ${r.summary}`.trim() });
     }
+    // Asked for a day once more only when that is all this call left open.
+    if (e.promises.length === policies.length && e.promises.every((p) => !p.promised_date)) retry('vague');
     if (!addedPerPolicyDadTodo && (r.questions.length || d === 'callback_requested' || TO_DAD[d])) {
       toDad(r.questions.join(' / ') || r.summary || `${name} needs advisor follow-up`);
     }

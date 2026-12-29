@@ -4,6 +4,7 @@ import { confirmDialled, confirmNotDialled, callDetail, cancelBatch, cancelRetry
 import { eveningCall, eveningRetry } from './dadcalls';
 import { approvalPage, approvalSubmit } from './approval';
 import { everyFiveMinutes } from './dispatch';
+import { runJob } from './health';
 import { sarvamWebhook } from './webhook';
 import { requireOperator } from './auth';
 import type { Env } from './types';
@@ -68,7 +69,7 @@ export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const now = new Date(event.scheduledTime);
     if (event.cron === '*/5 * * * *') ctx.waitUntil(everyFiveMinutes(env, now));
-    else if (event.cron === '0 13 * * *') ctx.waitUntil(eveningCall(env, now));
-    else if (event.cron === '0 14 * * *') ctx.waitUntil(eveningRetry(env, now));
+    else if (event.cron === '0 13 * * *') ctx.waitUntil(runJob(env, now, 'evening', () => eveningCall(env, now)));
+    else if (event.cron === '0 14 * * *') ctx.waitUntil(runJob(env, now, 'evening', () => eveningRetry(env, now)));
   },
 } satisfies ExportedHandler<Env>;

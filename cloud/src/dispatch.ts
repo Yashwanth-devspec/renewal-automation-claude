@@ -1,4 +1,5 @@
 import { checkAttemptLog } from './attemptlog';
+import { runJob, tidyUp } from './health';
 import { estimatedSarvamBalancePaise, IN_FLIGHT_RESERVE_PAISE, monthSpendSummary, paiseToInr } from './billing';
 import { coverage, portalReason } from './portal';
 import { batchCallKey, batchCallRecords, customerConfigKey, getSettings, loadPolicyFacts, notRejectedPlacement, type PolicyFacts, submissionPause, titleCase, todaysCalls, uid } from './db';
@@ -467,16 +468,23 @@ export async function purgeOldTranscripts(env: Env, now: Date): Promise<void> {
   ]);
 }
 
-/** Every-5-minute cron: dispatch, flag silent calls, and purge once a day. */
+/** Every-5-minute cron: dispatch, settle and flag silent calls, clear finished notes, and purge once a day. */
 export async function everyFiveMinutes(env: Env, now: Date): Promise<void> {
-  const r = await dispatchTick(env, now);
-  if (r.placed || Object.keys(r.skipped).some((k) => k !== 'outside_window')) console.log('dispatch', JSON.stringify(r));
-  await checkAttemptLog(env, now);
-  await markUnknown(env, now);
-  const today = istDate(now);
-  const done = await env.DB.prepare("SELECT value FROM settings WHERE key = '_purged_on'").first<string>('value');
-  if (done !== JSON.stringify(today)) {
+  // Each job stands alone: one that fails is reported on the dashboard and never stops the others.
+  await runJob(env, now, 'calls', async () => {
+    const r = await dispatchTick(env, now);
+    if (r.placed || Object.keys(r.skipped).some((k) => k !== 'outside_window')) console.log('dispatch', JSON.stringify(r));
+  });
+  await runJob(env, now, 'results', async () => {
+    await checkAttemptLog(env, now);
+    await markUnknown(env, now);
+  });
+  await runJob(env, now, 'notes', () => tidyUp(env, now));
+  await runJob(env, now, 'cleanup', async () => {
+    const today = istDate(now);
+    const done = await env.DB.prepare("SELECT value FROM settings WHERE key = '_purged_on'").first<string>('value');
+    if (done === JSON.stringify(today)) return;
     await purgeOldTranscripts(env, now);
     await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('_purged_on', ?)").bind(JSON.stringify(today)).run();
-  }
+  });
 }

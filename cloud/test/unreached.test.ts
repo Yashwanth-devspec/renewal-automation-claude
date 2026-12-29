@@ -244,7 +244,7 @@ describe('overview', () => {
     await past(['A'], 1, new Date(now.getTime() - 2 * 3600e3), { connected: 1, duration_sec: 6, disposition: 'result_unknown', try_no: 2 });
     await past(['A'], 1, new Date(now.getTime() - 3600e3), { connected: 1, duration_sec: 50, disposition: 'will_pay', try_no: 3 });
     const o = await (await call('/api/overview')).json<any>();
-    expect(o.worker_version).toBe(3);
+    expect(o.worker_version).toBe(4);
     expect(o.call_back[0]).toMatchObject({ id: 'n', followup_category: 'not_reached' });
     expect(o.recent_calls.map((c: any) => c.remark)).toEqual(['Said they will pay', 'Picked up, call ended during the greeting (6 sec)', 'Not picked up']);
     expect(o.reach).toMatchObject({ days: 30, enough_calls: 20, total: { dialled: 3, picked_up: 2, talked: 1, enough: false } });

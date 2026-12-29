@@ -1,1 +1,1 @@
-2026-12-29 — Keep customers who were not connected in Plan calls with the real reason, let the operator choose up to 2 extra tries, save answers from single-policy calls, and show how often calls connect. Requires Voice Worker version 3 (deployed).
+2026-12-29 — Show Today's check on the Calls page, get the evening summary call through to Dad, understand more payment dates, and clear settled notes. Requires Voice Worker version 4 (deployed).
