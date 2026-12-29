@@ -538,3 +538,121 @@ describe('atomic group claims and settings changes', () => {
     expect((await pol('A'))?.cycle_attempts).toBe(0);
   });
 });
+
+describe('re-planned approved contacts', () => {
+  it('calls a newly planned contact with previous tries but no scheduled retry, and does not repeat in the same batch', async () => {
+    await contact(1); await policy('A',1,{cycle_attempts:1,last_slot:'evening'});
+    await batch(['A']);
+    await DB().prepare(`INSERT INTO calls (id,batch_id,kind,mobile,policy_nos,dialled_number,placed_at,result_at,disposition,connected)
+      VALUES ('old','older','customer',?,'["A"]',?,?,?,'no_answer',0)`)
+      .bind(fakeMobile(1),fakeMobile(1),hoursBefore(MON_1030,24),hoursBefore(MON_1030,24)).run();
+    expect((await tick()).placed).toBe(1);
+    expect(await pol('A')).toMatchObject({cycle_attempts:2});
+    expect((await calls()).find(c=>c.id!=='old')).toMatchObject({try_no:2,batch_id:'b1'});
+    expect((await tick(new Date(MON_1030.getTime()+5*60e3))).placed).toBe(0);
+    await DB().prepare("UPDATE calls SET result_at=?, disposition='will_pay' WHERE batch_id='b1'").bind(MON_1030.toISOString()).run();
+    expect((await tick(new Date(MON_1030.getTime()+10*60e3))).placed).toBe(0);
+    expect(await batchState()).toBe('done');
+  });
+  it('does not redial a newly approved re-plan on the same day after a real attempt', async () => {
+    await contact(1); await policy('A',1,{cycle_attempts:1,last_slot:'morning'}); await batch(['A']);
+    await DB().prepare(`INSERT INTO calls (id,batch_id,kind,mobile,policy_nos,dialled_number,placed_at,result_at,disposition,connected)
+      VALUES ('old','older','customer',?,'["A"]',?,?,?,'no_answer',0)`)
+      .bind(fakeMobile(1),fakeMobile(1),hoursBefore(MON_1030,1),hoursBefore(MON_1030,1)).run();
+    expect((await tick()).placed).toBe(0);
+    expect(placed).toHaveLength(0);
+    expect(await pol('A')).toMatchObject({cycle_attempts:1});
+  });
+  it('never redials an unverified timeout even if the review task was marked done', async () => {
+    await contact(1); await policy('A',1,{cycle_attempts:1}); await batch(['A']);
+    await DB().prepare(`INSERT INTO calls (id,batch_id,kind,mobile,policy_nos,dialled_number,placed_at,disposition,needs_review)
+      VALUES ('old','older','customer',?,'["A"]',?,?,'result_unknown',1)`)
+      .bind(fakeMobile(1),fakeMobile(1),hoursBefore(MON_1030,24)).run();
+    expect((await tick()).placed).toBe(0);
+    expect(placed).toHaveLength(0);
+  });
+});
+
+it('recovers a partially dispatched 16-contact batch without repeating outcomes, bypassing Dad or splitting phones', async () => {
+  const nos: string[] = [];
+  const retry = '2026-12-22T11:00:00.000Z';
+  for (let i=1;i<=16;i++) {
+    await contact(i);
+    for (const suffix of i>=15 ? ['a','b'] : ['a']) {
+      const no = String(i)+suffix;
+      nos.push(no);
+      await policy(no,i,{cycle_attempts:i>=5 && i<=11 ? 2 : 1,next_try_at:i<=2 ? retry : null});
+    }
+  }
+  await batch(nos,{state:'calling',dad_excluded:JSON.stringify({'4a':'later'})});
+  for (const [idx,outcome] of ['no_answer','busy','will_pay'].entries()) {
+    const n=idx+1;
+    await DB().prepare(`INSERT INTO calls (id,batch_id,kind,mobile,policy_nos,dialled_number,placed_at,result_at,disposition,connected)
+      VALUES (?,'b1','customer',?,?,?,?,?,?,?)`)
+      .bind('existing'+n,fakeMobile(n),JSON.stringify([n+'a']),fakeMobile(n),hoursBefore(MON_1030,1),hoursBefore(MON_1030,1),outcome,n===3?1:0).run();
+  }
+  for (const [round,count] of [5,5,2,0].entries()) {
+    expect((await tick(new Date(MON_1030.getTime()+round*300000))).placed).toBe(count);
+  }
+  expect(placed.map(x=>x.to).sort()).toEqual(Array.from({length:12},(_,i)=>fakeMobile(i+5)).sort());
+  expect(placed.filter(x=>x.variables.policies.split('\n').length===2)).toHaveLength(2);
+  for (const no of ['1a','2a']) expect(await pol(no)).toMatchObject({cycle_attempts:1,next_try_at:retry});
+  for (const no of ['3a','4a']) expect(await pol(no)).toMatchObject({cycle_attempts:1,next_try_at:null});
+  expect(await pol('5a')).toMatchObject({cycle_attempts:3});
+  expect(await pol('16b')).toMatchObject({cycle_attempts:2});
+},60000);
+
+import { callNow } from '../src/manual';
+import { parseResult } from '../src/sarvam';
+describe('immediate calls',()=>{
+  const request = (extra={}) => new Request('https://example.test/api/call-now',{method:'POST',body:JSON.stringify({
+    confirmed:true,test:false,batch:'b1',mobile:fakeMobile(1),policy_nos:['A'],...extra,
+  })});
+  it('creates a single-contact reservation without an approval link and never splits eligible policies',async()=>{
+    await contact(1);
+    await policy('A',1,{batch_id:null}); await policy('B',1,{batch_id:null});
+    await DB().prepare('INSERT OR REPLACE INTO portal_snapshot(id,started_at) VALUES(1,?)').bind(hoursBefore(MON_1030,1)).run();
+    expect((await callNow(request({batch:''}),testEnv,MON_1030,fakePlace)).status).toBe(409);
+    const response=await callNow(request({batch:'',policy_nos:['A','B']}),testEnv,MON_1030,fakePlace);
+    expect(response.status).toBe(200);
+    expect(placed).toHaveLength(1);
+    expect(placed[0].variables.policies.split('\n')).toHaveLength(2);
+    expect((await tick()).placed).toBe(0);
+  });
+  it('never leaves an immediate call queued after a budget block',async()=>{
+    await setting('budgetInr',0);await contact(1);await policy('A',1,{batch_id:null});
+    await DB().prepare('INSERT OR REPLACE INTO portal_snapshot(id,started_at) VALUES(1,?)').bind(hoursBefore(MON_1030,1)).run();
+    expect((await callNow(request({batch:''}),testEnv,MON_1030,fakePlace)).status).toBe(409);
+    expect(await pol('A')).toMatchObject({batch_id:null,cycle_attempts:0});
+    await setting('budgetInr',100);
+    expect((await tick()).placed).toBe(0);
+  });
+  it('only calls the confirmed phone and rejects repeat clicks',async()=>{
+    await contact(1); await contact(2); await policy('A',1); await policy('B',2); await batch(['A','B']);
+    expect((await callNow(request(),testEnv,MON_1030,fakePlace)).status).toBe(200);
+    expect((await callNow(request(),testEnv,MON_1030,fakePlace)).status).toBe(409);
+    expect(placed.map(x=>x.to)).toEqual([fakeMobile(1)]);
+    expect((await pol('B'))?.cycle_attempts).toBe(0);
+  });
+  it('honours exclusions, confirmation and mode',async()=>{
+    await contact(1); await policy('A',1); await batch(['A'],{dad_excluded:'{"A":"later"}'});
+    for(const options of [{confirmed:false},{test:true},{},{mobile:fakeMobile(2)}])
+      expect((await callNow(request(options),testEnv,MON_1030,fakePlace)).ok).toBe(false);
+    expect(placed).toHaveLength(0);
+  });
+  it('brings forward a missed call once and consumes the retry',async()=>{
+    await contact(1);await policy('A',1,{cycle_attempts:1,next_try_at:'2026-12-21T11:00:00.000Z'});await batch(['A']);
+    await DB().prepare(`INSERT INTO calls(id,batch_id,kind,mobile,dialled_number,policy_nos,placed_at,result_at,disposition)
+      VALUES ('prev','b1','customer',?,?,'["A"]',?,?,'busy')`).bind(fakeMobile(1),fakeMobile(1),hoursBefore(MON_1030,24),hoursBefore(MON_1030,24)).run();
+    expect((await callNow(request(),testEnv,MON_1030,fakePlace)).ok).toBe(true);
+    expect(await pol('A')).toMatchObject({cycle_attempts:2,next_try_at:null});
+    expect((await tick(new Date('2026-12-21T11:00:00.000Z'))).placed).toBe(0);
+  });
+  it('requires explicit delivery evidence after verification',()=>{
+    const payload={connected:true,duration:35,final_agent_variables:{name_confirmed:true,disposition:'will_pay'}};
+    expect(parseResult(payload,'').reminderDelivered).toBeFalsy();
+    Object.assign(payload.final_agent_variables,{reminder_delivered:true});
+    expect(parseResult(payload,'').reminderDelivered).toBe(true);
+    expect(parseResult({...payload,duration:6,interaction_transcript:[]},'').reminderDelivered).toBeFalsy();
+  });
+});

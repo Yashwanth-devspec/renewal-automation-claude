@@ -12,6 +12,7 @@ import RemoteScreen from './RemoteScreen'
 // ── what the cloud helper sends (see cloud/src/api.ts) ──
 type Outcome = { disposition: string | null, at: string } | null
 type Candidate = {
+  cycle_attempts: number
   portal_seen_at: string
   product?: string
   whatsapp_reminder?: string
@@ -23,7 +24,7 @@ type BatchPolicy = {
   mobile?: string, product?: string, batch_status?: string, needs_review?: number, portal_skipped?: boolean, policy_no: string, name: string, premium: string, to_date: string, renewed: number,
   earliest_call_at?: string, call_hold?: string, cycle_attempts: number, next_try_at: string | null, dad_excluded: string | null, last_outcome: Outcome,
   test_outcome?: string | null,
-  call_placed_at?: string | null, call_elapsed_sec?: number | null, result_delayed?: boolean,
+  call_placed_at?: string | null, call_elapsed_sec?: number | null, result_delayed?: boolean, provider_accepted?: boolean | null,
   payment_context?: string | null, greeting_disconnect?: boolean,
 }
 type BatchProgress = { total: number, policies_total?: number, completed: number, calling: number, pending: number, queued?: number, retries?: number, skipped: number, failed: number }
@@ -55,9 +56,10 @@ type Todo = {
   reported_action?: string, next_action?: string,
 }
 type RecentCall = {
+  reminder_delivered?: boolean
   id: string, kind: string, name: string, placed_at: string, connected: number | null,
-  duration_sec: number | null, disposition: string | null, summary: string | null, language: string | null,
-  placement_rejected?: boolean, needs_review: number, try_no: number | null, test?: boolean,
+  duration_sec: number | null, result_at?: string | null, disposition: string | null, summary: string | null, language: string | null,
+  placement_rejected?: boolean, provider_accepted?: boolean, can_confirm_not_dialled?: boolean, needs_review: number, try_no: number | null, test?: boolean,
   batch_id?: string | null, policy_nos?: string,
   cost_paise?: number, cost_inr?: number, cost_status?: 'confirmed' | 'unconnected' | 'in_flight' | 'unknown_duration',
   payment_context?: string | null, greeting_disconnect?: boolean, elapsed_sec?: number | null, result_delayed?: boolean,
@@ -68,6 +70,7 @@ type CallAnalytics = {
   test_calls_count: number, test_calls_spend_inr: number,
 }
 type Overview = {
+  manual_calls?: boolean
   contact_workflow_version?: number, delayed_result_sec?: number,
   payments_due: Payment[], insurer_claims?: InsurerClaim[], call_back: Todo[], todos: Todo[], recent_calls: RecentCall[],
   month_spend_inr: number, in_flight_spend_inr?: number, pending_calls_est_inr?: number,
@@ -79,7 +82,7 @@ type Overview = {
   missing_voice_config?: string[], submission_pause?: string | null,
   test_mode: boolean, last_scrape_at: string | null,
 }
-type CallsTab = 'overview' | 'plan' | 'queue' | 'followups' | 'history'
+type CallsTab = 'unreached' | 'overview' | 'plan' | 'queue' | 'followups' | 'history'
 type Upcoming = { mobile?: string, product?: string, policy_no: string, name: string, try_no: number, next_try_at: string, slot: string }
 
 function contactGroups<T extends { mobile?: string, policy_no: string }>(rows: T[]): T[][] {
@@ -118,7 +121,7 @@ const REASON: Record<string, string> = {
   renewed: 'Already renewed', do_not_call: 'Do not call', wrong_number: 'Wrong number', own_number: 'Our own number',
   invalid_mobile: 'No valid mobile', no_consent: 'Not agreed to calls yet', attempts: '3 tries used', dad_says_paid: 'Dad says paid',
   claims_paid: 'Said they paid', open_promise: 'Promised to pay', past_due: 'Due date passed', too_early: 'Not due yet',
-  contact_today: 'Already attempted today or awaiting result', advisor_pending: 'Advisor follow-up pending',
+  contact_today: 'Already attempted today or awaiting result', call_status_unknown: 'Previous call status unverified', advisor_pending: 'Advisor follow-up pending',
   retry_scheduled: 'Retry already booked (see Upcoming tries)', in_active_batch: 'Already in an active batch',
   shared_mobile: 'One number, different names',
 }
@@ -129,6 +132,7 @@ const REASON_HELP: [string, string][] = [
   ['wrong_number', 'A call reached the wrong person. Correct the mobile on the portal, then mark it fixed.'],
   ['invalid_mobile', 'The portal has no usable 10-digit mobile for this customer.'],
   ['do_not_call', 'The customer asked not to be called.'],
+  ['call_status_unknown', 'Check Sarvam Monitor. If the call was confirmed never dialled, remove the contact from the open batch and verify it in Call history.'],
   ['in_active_batch', 'Already assigned to an open batch — finish or stop that batch before scheduling again.'],
   ['attempts', 'Called 3 times this renewal without a result — a personal call from Dad works best now.'],
   ['retry_scheduled', 'Another try is already booked — see Upcoming tries.'],
@@ -217,6 +221,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const [message, setMessage] = useState<{ ok: boolean, text: string } | null>(null)
   const [range, setRange] = useState<[string, string] | null>(null)
   const [cands, setCands] = useState<Candidate[]>([])
+  const [delivered, setDelivered] = useState(new Set<string>())
   const [excluded, setExcluded] = useState<Excluded[]>([])
   const [ticked, setTicked] = useState<Set<string>>(new Set())
   const [showExcluded, setShowExcluded] = useState<boolean | null>(null)   // null: open it when nobody can be called
@@ -282,11 +287,12 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
 
   const loadCandidates = useCallback(async () => {
     const id = ++candidateId.current
-    const c = await voice<{ candidates: Candidate[], excluded: Excluded[], reminder_range?: [string, string] }>('/candidates')
+    const c = await voice<{ delivered?: string[], candidates: Candidate[], excluded: Excluded[], reminder_range?: [string, string] }>('/candidates')
     if (id !== candidateId.current) return c
     setListFailed(!c.ok)
     if (!c.ok) return c
     setRange(c.data.reminder_range ?? null)
+    setDelivered(new Set(c.data.delivered ?? []))
     setCands(c.data.candidates || [])
     setExcluded(c.data.excluded || [])
     // Keep opt-outs. A newly eligible policy must be selected deliberately.
@@ -491,6 +497,31 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     budgetRemainingInr != null && reservePerCallInr > 0 && estReservedSelectionInr > budgetRemainingInr && 'Selection reservation exceeds remaining monthly budget.',
   ].filter(Boolean) as string[]
   const displayBatches = openBatches.length > 0 ? openBatches : batches.slice(0, 1)
+  const pendingReminder = contactGroups([...cands, ...excluded.filter(e =>
+    ['attempts','retry_scheduled','call_status_unknown','contact_today','in_active_batch','advisor_pending'].includes(e.reason))]
+    .filter(p => !delivered.has(p.policy_no)))
+    .sort((a,b) => (a[0].to_date ?? '').localeCompare(b[0].to_date ?? ''))
+  const manualButton = (rows: (Candidate | BatchPolicy)[], batch = '') => {
+    const first = rows[0]
+    if (!ov?.manual_calls || !first?.mobile) return null
+    const details = rows.map(p => (p.product || 'Policy') + ' · ' + day(p.to_date) + ' · ' + rupees(Number(String(p.premium).replace(/[^0-9.]/g,'')))).join('\n')
+    const language = 'preferred_language' in first ? LANGS[first.preferred_language ?? ''] ?? 'Auto' : 'Saved contact preference'
+    const tries = Math.max(...rows.map(p => p.cycle_attempts))
+    const mode = ov.test_mode ? 'TEST • saved test number only' : 'LIVE • customer ending ' + first.mobile.slice(-4)
+    const submit = async () => {
+      if (!window.confirm([mode,groupName(rows),details,language+' · '+tries+'/3 attempts used',
+        'Estimated one minute ₹'+typicalPerCallInr.toFixed(2),
+        batch ? 'Call now in this approved batch. A scheduled missed-call retry will be brought forward.' : 'Call now with your approval, without sending Dad an approval request.',
+        'Submit one AI call?'].join('\n'))) return
+      setBusy(true)
+      try {
+        const r = await act('/call-now','POST',{confirmed:true,test:ov.test_mode,batch,mobile:first.mobile,policy_nos:rows.map(p=>p.policy_no)})
+        if (r.ok) { say(true,'Submitted to Sarvam. Check Call history for the result.'); setTab('history') }
+      } finally { setBusy(false) }
+    }
+    return <button className="outline-btn btn-sm" disabled={actionsBlocked || busy || syncing || syncFailed || savingContact || listFailed || tries>=3}
+      onClick={submit}>{busy ? 'Please wait…' : ov.test_mode ? 'Test now' : 'Call now'}</button>
+  }
   const groupedRetries = workerReady ? contactGroups(upcoming) : upcoming.map(p => [p])
   const historyBatches = useMemo(() => [...new Set((ov?.recent_calls ?? []).map(c => c.batch_id).filter((x): x is string => !!x))], [ov])
   const history = useMemo(() => {
@@ -542,7 +573,11 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
     const groupedBatch = workerReady ? contactGroups(bd.policies) : bd.policies.map(p => [p])
     const linkEvent = status?.last_event?.phase === 'dadlink' && status.last_event.batch_id === b.id ? status.last_event : null
     const isExpanded = expandedBatches[b.id] ?? (idx === 0)
-    const queuedCount = prog?.queued ?? prog?.pending ?? 0
+    const heldCount = groupedBatch.filter(g => {
+      const pending = g.filter(p => p.batch_status === 'pending')
+      return pending.length > 0 && pending.every(p => p.call_hold && !p.next_try_at)
+    }).length
+    const queuedCount = Math.max(0, (prog?.queued ?? prog?.pending ?? 0) - heldCount)
     const retriesCount = prog?.retries ?? 0
 
     return (
@@ -576,11 +611,12 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
             <div style={{ fontSize: '0.84rem', display: 'flex', flexWrap: 'wrap', gap: '0.4rem 1rem' }}>
               <span><b>{prog.total}</b> {workerReady ? 'contacts' : 'policies'}{prog.policies_total != null && workerReady ? ` (${prog.policies_total} policies)` : ''}</span>
               <span><b>{prog.completed}</b> completed</span>
-              <span><b>{prog.calling}</b> calling</span>
+              <span><b>{prog.calling}</b> awaiting confirmation or result</span>
               <span><b>{queuedCount}</b> queued</span>
+              {heldCount > 0 && <span><b>{heldCount}</b> on hold</span>}
               {retriesCount > 0 && <span><b>{retriesCount}</b> retries</span>}
               {prog.skipped > 0 && <span><b>{prog.skipped}</b> skipped</span>}
-              {prog.failed > 0 && <span style={{ color: '#ad3340' }}><b>{prog.failed}</b> failed</span>}
+              {prog.failed > 0 && <span style={{ color: '#ad3340' }}><b>{prog.failed}</b> unverified or not called</span>}
             </div>
             {(b.estimated_next_call_at || b.estimated_completion_start || b.eta_reason) && (
               <div className="desc" style={{ marginTop: 6, fontSize: '0.82rem' }}>
@@ -619,7 +655,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
             </div>
             {isExpanded && (
               <div className="call-table"><table>
-                <thead><tr><th>Contact / policies</th><th>Next due</th><th>Attempts</th><th>Result / next step</th>{OPEN_BATCH.includes(b.state) && <th className="col-act" />}</tr></thead>
+                <thead><tr><th>Contact / policies</th><th>Next due</th><th>Cycle attempts</th><th>Result / next step</th>{OPEN_BATCH.includes(b.state) && <th className="col-act" />}</tr></thead>
                 <tbody>
                   {groupedBatch.map(g => { const p = g.find(x => x.batch_status === 'calling') ?? g.find(x => x.batch_status === 'pending') ?? g.find(x => x.last_outcome) ?? earliest(g); return (
                     <tr key={p.policy_no}>
@@ -633,11 +669,12 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                         : p.payment_context === 'advisor_transfer_reported' ? <span className="badge badge-amber">Payment verification</span>
                         : p.payment_context === 'payment_help_requested' ? <span className="badge badge-blue">Advisor follow-up</span>
                         : p.greeting_disconnect ? <span className="badge badge-amber">Needs review · Greeting disconnect</span>
+                        : p.batch_status === 'failed' && p.last_outcome?.disposition === 'result_unknown' ? <span className="badge badge-amber">Result unverified · review in Sarvam</span>
                         : outcome(p.last_outcome) || (p.batch_status === 'calling'
                           ? (() => {
                               const sec = p.call_elapsed_sec ?? (p.call_placed_at ? Math.max(0, Math.floor((Date.now() - Date.parse(p.call_placed_at)) / 1000)) : null)
                               const delayed = p.result_delayed || (sec != null && sec >= (ov?.delayed_result_sec ?? 600))
-                              const label = delayed ? 'Result delayed' : (sec != null && sec < 60 ? 'Call submitted' : 'Awaiting result')
+                              const label = delayed ? 'Result delayed' : p.provider_accepted === false ? 'Submission unconfirmed' : (sec != null && sec < 60 ? 'Call submitted' : 'Awaiting result')
                               return (
                                 <>
                                   <span className={`badge ${delayed ? 'badge-amber' : 'badge-blue'}`}>{label}</span>
@@ -650,16 +687,16 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                             ? <span className="badge badge-amber">Awaiting approval</span>
                             : p.next_try_at
                               ? <span className="badge badge-amber">Retry scheduled</span>
-                              : p.cycle_attempts > 0
-                                ? <span className="badge badge-blue">Awaiting result</span>
-                                : p.batch_status === 'done'
+                              : p.batch_status === 'not_called'
+                                ? <span className="badge badge-grey">Not called in this batch</span>
+                                : p.batch_status === 'completed' || p.batch_status === 'done'
                                   ? <span className="badge badge-green">Completed</span>
-                                  : <span className="desc">Queued</span>)}
+                                  : <span className="badge badge-grey">{p.call_hold ? 'On hold' : 'Queued'}</span>)}
                         {!!p.needs_review && !p.greeting_disconnect && <div className="row-sub">Needs review</div>}
                         {p.earliest_call_at && <div style={{ color: '#096a49', marginTop: 4, fontWeight: 600 }}>Earliest call · {when(p.earliest_call_at)}</div>}
                         {p.call_hold && <div className="desc">{p.call_hold}</div>}</td>
                       {OPEN_BATCH.includes(b.state) && (
-                        <td className="col-act">{!p.renewed && p.dad_excluded === null && !p.test_outcome && (
+                        <td className="col-act">{['calling','approved'].includes(b.state) && g.every(x=>x.batch_status==='pending' && !x.call_hold && !x.dad_excluded && !x.renewed && (!x.next_try_at || ['busy','no_answer'].includes(x.last_outcome?.disposition ?? ''))) && manualButton(g,b.id)}{!p.renewed && p.dad_excluded === null && !p.test_outcome && (
                           <button className="outline-btn btn-sm" title="Take this customer out: they will not be called"
                             disabled={actionsBlocked} onClick={() => removeOne(b, p, groupedBatch.length === 1)}>Remove contact</button>)}</td>
                       )}
@@ -678,6 +715,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
   const tabs: { id: CallsTab, label: string, count?: number }[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'plan', label: 'Plan calls', count: grouped.length },
+    ...(ov?.manual_calls ? [{ id: 'unreached' as const, label: 'Not reached', count: pendingReminder.length }] : []),
     { id: 'queue', label: 'Call queue', count: openBatches.length },
     { id: 'followups', label: 'Follow-ups', count: followUpCount },
     { id: 'history', label: 'Call history', count: (ov?.recent_calls ?? []).length },
@@ -910,6 +948,24 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
         </div>
       )}
 
+      {tab === 'unreached' && (
+        <Section id="unreached" icon={<PhoneCall size={18}/>} title="Not reached"
+          sub="Due contacts without confirmed reminder delivery. Older calls may lack delivery data. Review history before calling again.">
+          <div className="desc">{delivered.size} policies with confirmed delivery · {pendingReminder.length} contacts to check</div>
+          {pendingReminder.length ? <div className="call-table"><table><thead><tr><th>Contact</th><th>Due</th><th>Last outcome or hold</th><th>Next step</th></tr></thead>
+          <tbody>{pendingReminder.map(g=>{
+            const p=g[0]
+            const ready=grouped.find(rows=>rows.some(x=>x.policy_no===p.policy_no))
+            const reason='reason' in p ? p.reason : ''
+            return <tr key={p.policy_no}><td>{groupName(g)}</td><td>{p.to_date && day(p.to_date)}</td>
+              <td>{'reason' in p ? REASON[reason] ?? reason.replaceAll('_',' ') : outcome(p.last_outcome) || 'No confirmed reminder'}</td>
+              <td>{ready && ready.every(x=>!delivered.has(x.policy_no)) ? manualButton(ready) :
+                reason==='attempts' ? 'Advisor review' : ['retry_scheduled','in_active_batch'].includes(reason) ?
+                <button className="link-btn" onClick={()=>setTab('queue')}>Review queue</button> :
+                <button className="link-btn" onClick={()=>setTab('history')}>Check history</button>}</td></tr>
+          })}</tbody></table></div> : <Empty text="No outstanding reminders in this view."/>}
+        </Section>
+      )}
       {tab === 'plan' && (
         <Section id="plan" icon={<PhoneCall size={18} color="#005e56" />} title={`Plan calls · ${grouped.length} contacts / ${cands.length} policies`}
           sub={oldest ? `Everyone listed was seen unpaid on the portal on or after ${portalDay(oldest)} (IST). Untick anyone to leave out.`
@@ -981,7 +1037,7 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                           <span className="track" />
                         </label>
                       </td>
-                      <td>{outcome(c.last_outcome)}{c.claimed_paid_but_pending && <span className="badge badge-amber" style={{ marginLeft: 6 }}>said paid — not renewed yet</span>}</td>
+                      <td>{g.every(x=>delivered.has(x.policy_no)) ? <span className="badge badge-green">Reminder delivered</span> : outcome(c.last_outcome)}<div>{manualButton(g)}</div>{c.claimed_paid_but_pending && <span className="badge badge-amber" style={{ marginLeft: 6 }}>said paid — not renewed yet</span>}</td>
                     </tr>
                   )
                 })}
@@ -1199,11 +1255,11 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                           : c.try_no && c.kind === 'customer' ? <span className="desc"> · try {c.try_no}</span> : null}</td>
                       <td className="nowrap">{when(c.placed_at)}{c.duration_sec != null && <div className="row-sub">{c.duration_sec}s</div>}</td>
                       <td>{c.language ? LANGS[c.language] ?? c.language : ''}</td>
-                      <td>{c.placement_rejected ? <span className="badge badge-amber">Call not placed</span> : c.disposition ? OUTCOME[c.disposition] ?? c.disposition : c.connected === null
+                      <td>{c.reminder_delivered && !c.test && <div><span className="badge badge-green">Reminder delivered</span></div>}{c.placement_rejected ? <span className="badge badge-amber">Call not placed</span> : c.disposition === 'result_unknown' && c.result_at === null ? <span className="badge badge-amber">Result unverified</span> : c.disposition ? OUTCOME[c.disposition] ?? c.disposition : c.connected === null
                         ? (() => {
                             const sec = c.elapsed_sec ?? Math.max(0, Math.floor((Date.now() - Date.parse(c.placed_at)) / 1000))
                             const delayed = c.result_delayed || sec >= (ov?.delayed_result_sec ?? 600)
-                            return <span className={`badge ${delayed ? 'badge-amber' : 'badge-blue'}`}>{delayed ? 'Result delayed' : (sec < 60 ? 'Call submitted' : 'Awaiting result')}</span>
+                            return <span className={`badge ${delayed ? 'badge-amber' : 'badge-blue'}`}>{delayed ? 'Result delayed' : c.provider_accepted === false ? 'Submission unconfirmed' : (sec < 60 ? 'Call submitted' : 'Awaiting result')}</span>
                           })()
                         : c.connected ? 'Answered' : 'No answer'}
                         {c.payment_context === 'advisor_transfer_reported' && <span className="badge badge-amber" style={{ marginLeft: 6 }}>Payment verification</span>}
@@ -1225,6 +1281,17 @@ export default function CallsPage({ onScrape, onVoiceSettings }: { onVoiceSettin
                   if (openCall === c.id) {
                     rows.push(<tr key={`${c.id}-t`}><td /><td colSpan={6}>
                       <pre className="transcript">{transcripts[c.id] ?? 'Loading…'}</pre>
+                      {c.can_confirm_not_dialled && <div className="row-sub">
+                        <p>Check Sarvam Monitor first. Only confirm if Sarvam shows this attempt ended without dialling the customer. Remove the contact from any open batch before confirming. No call is placed by this action.</p>
+                        <button className="outline-btn btn-sm" disabled={actionsBlocked || busy} onClick={async () => {
+                          if (!window.confirm('Have you verified in Sarvam Monitor that this attempt was never dialled? A missing webhook alone is not proof. This will release the hold; plan and approve a new batch separately.')) return
+                          setBusy(true)
+                          try {
+                            const r = await act(`/calls/${encodeURIComponent(c.id)}/confirm-not-dialled`, 'POST', { confirmed: true })
+                            if (r.ok) say(true, 'Verified as not dialled. Eligible contacts can be selected in a new batch. Only safely verifiable attempt counters were restored.')
+                          } finally { setBusy(false) }
+                        }}>Confirm never dialled</button>
+                      </div>}
                     </td></tr>)
                   }
                   return rows

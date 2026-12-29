@@ -1,12 +1,12 @@
 import { callCostPaise, estimatedSarvamBalancePaise, IN_FLIGHT_RESERVE_PAISE, monthRange, monthSpendSummary, paiseToInr, RENTED_NUMBER_MONTHLY_INR, TYPICAL_CALL_EST_PAISE } from './billing';
 import { coverage, evidence, lastRun, portalReason, portalTime, staleAtApproval, type PortalReason } from './portal';
-import { DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPolicyFacts, nowIso, notRejectedPlacement, policiesByNo,
+import { batchCallKey, batchCallRecords, DEFAULT_SETTINGS, getSettings, type LastOutcome, latestSyncAt, loadPolicyFacts, nowIso, notRejectedPlacement, policiesByNo,
   putSettings, submissionPause, titleCase, uid } from './db';
 import { body, json, webhookUrl } from './http';
-import { bestSlot, callable, type Exclusion, FIRST_CALL_DAYS, isTestCall, MAX_TRIES, normMobile } from './rules';
+import { batchWork, bestSlot, callable, type Exclusion, FIRST_CALL_DAYS, isTestCall, MAX_TRIES, normMobile } from './rules';
 import { placeCall } from './sarvam';
 import { addDays, inCallingWindow, istDate, nextCallCheck, slotOf } from './time';
-import { type BatchRow, type Disposition, type Env, type Lang, LANGS, type PolicyRow, type Settings } from './types';
+import { type BatchRow, type CallRow, type Disposition, type Env, type Lang, LANGS, type PolicyRow, type Settings } from './types';
 
 /** Proof-of-concept call: always goes to the test number, whatever the test-mode setting. */
 export async function testCall(req: Request, env: Env): Promise<Response> {
@@ -144,13 +144,10 @@ async function contactHolds(db: D1Database, today: string): Promise<Map<string, 
     WHERE b.state IN ('awaiting_dad', 'approved', 'calling') AND p.renewed = 0`)
     .all<{ policy_no: string; mobile: string; next_try_at: string | null; cycle_attempts: number; state: string; portal_skipped: string; dad_excluded: string }>()).results;
   for (const r of openRows) {
-    const skipped = new Set<string>(JSON.parse(r.portal_skipped || '[]'));
-    const excluded: Record<string, string> = JSON.parse(r.dad_excluded || '{}');
-    if (skipped.has(r.policy_no) || r.policy_no in excluded) continue;
     const key = normMobile(r.mobile);
     if (r.next_try_at !== null) {
       holds.set(key, 'retry_scheduled');
-    } else if ((r.state === 'awaiting_dad' || r.cycle_attempts === 0) && !holds.has(key)) {
+    } else if (!holds.has(key)) {
       holds.set(key, 'in_active_batch');
     }
   }
@@ -166,11 +163,8 @@ async function openBatchPolicyHolds(db: D1Database, nos: string[]): Promise<Map<
     .all<{ policy_no: string; next_try_at: string | null; cycle_attempts: number; state: string; portal_skipped: string; dad_excluded: string }>()).results;
   const out = new Map<string, 'retry_scheduled' | 'in_active_batch'>();
   for (const r of rows) {
-    const skipped = new Set<string>(JSON.parse(r.portal_skipped || '[]'));
-    const excluded: Record<string, string> = JSON.parse(r.dad_excluded || '{}');
-    if (skipped.has(r.policy_no) || r.policy_no in excluded) continue;
     if (r.next_try_at !== null) out.set(r.policy_no, 'retry_scheduled');
-    else if (r.state === 'awaiting_dad' || r.cycle_attempts === 0) out.set(r.policy_no, 'in_active_batch');
+    else out.set(r.policy_no, 'in_active_batch');
   }
   return out;
 }
@@ -208,7 +202,13 @@ export async function candidates(req: Request, env: Env): Promise<Response> {
   // Judge by the date, not the first reason found: an expired policy "not agreed to calls" would
   // otherwise vanish the moment it is marked as agreed.
   out.excluded = out.excluded.filter((e) => e.to_date >= today);
-  return json(out);
+  const delivered = (await env.DB.prepare(`SELECT DISTINCT j.value AS no FROM calls c, json_each(c.policy_nos) j
+    JOIN policies p ON p.policy_no=j.value WHERE c.kind='customer' AND c.mobile=c.dialled_number
+    AND c.mobile=p.mobile AND c.connected=1 AND c.result_at IS NOT NULL
+    AND date(c.placed_at,'+330 minutes') BETWEEN date(p.to_date,'-'||?||' days') AND p.to_date
+    AND json_extract(CASE WHEN json_valid(c.extracted) THEN c.extracted ELSE '{}' END,'$.reminderDelivered')=1
+    AND p.to_date BETWEEN ? AND ?`).bind(FIRST_CALL_DAYS,today,addDays(today,FIRST_CALL_DAYS)).all<{no:string}>()).results;
+  return json({...out, delivered:delivered.map(x=>x.no)});
 }
 
 export async function getSettingsApi(_req: Request, env: Env): Promise<Response> {
@@ -329,6 +329,9 @@ async function batchNames(db: D1Database, policyNos: string[]): Promise<string[]
 }
 
 export async function createBatch(req: Request, env: Env): Promise<Response> {
+  return reserveBatch(req,env,false);
+}
+export async function reserveBatch(req: Request, env: Env, manual: boolean, now = new Date()): Promise<Response> {
   const b = await body<{ policy_nos?: unknown; skip_dad?: unknown }>(req);
   if (!Array.isArray(b.policy_nos) || !b.policy_nos.length) return json({ error: 'policy_nos must be a non-empty list' }, 400);
   const db = env.DB;
@@ -351,12 +354,12 @@ export async function createBatch(req: Request, env: Env): Promise<Response> {
       }
     }
     const [synced, byDate] = await Promise.all([lastRun(db), coverage(db)]);
-    if (!synced || istDate(new Date(synced)) < addDays(istDate(new Date()), -1)) {
+    if (!synced || istDate(new Date(synced)) < addDays(istDate(now), -1)) {
       return json({ error: 'stale_data', synced_at: synced }, 409);
     }
     const nos = [...new Set(b.policy_nos.map(str).filter(Boolean))];
     const s = await getSettings(db);
-    const today = istDate(new Date());
+    const today = istDate(now);
     const facts = new Map((await loadPolicyFacts(db, await policiesByNo(db, nos))).map((f) => [f.policy.policy_no, f]));
     const ok: string[] = [];
     const rejected: { policy_no: string; reason: Exclusion | PortalReason | 'unknown' | 'retry_scheduled' | 'contact_today' | 'in_active_batch' }[] = [];
@@ -370,8 +373,9 @@ export async function createBatch(req: Request, env: Env): Promise<Response> {
     }
     if (!ok.length) return json({ error: 'nobody to call', rejected }, 400);
 
-    const id = uid();
-    const now = new Date();
+    if (manual && rejected.length) return json({error:'Eligibility changed. Refresh and review the contact.'},409);
+    const id = (manual ? 'manual-' : '') + uid();
+
     const token = skip ? null : newToken();
     await db.batch([
       db.prepare(`INSERT INTO batches (id, created_at, state, dad_approval, policy_nos, token, expires_at, decided_at,
@@ -484,18 +488,19 @@ async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings:
   const excluded: Record<string, string> = JSON.parse(b.dad_excluded);
   const skipped = new Set<string>(JSON.parse(b.portal_skipped || '[]'));
   const facts = await loadPolicyFacts(db, await policiesByNo(db, nos));
-  const tested = new Map((await db.prepare(`SELECT j.value AS policy_no, COALESCE(c.disposition,
-        CASE WHEN c.result_at IS NULL THEN 'test_waiting' ELSE 'test_done' END) AS d
-      FROM calls c, json_each(c.policy_nos) j WHERE c.batch_id = ? AND c.kind = 'customer' AND c.dialled_number != c.mobile AND ${notRejectedPlacement('c')}
-      ORDER BY c.placed_at`).bind(b.id).all<{ policy_no: string; d: string }>()).results.map((r) => [r.policy_no, r.d]));
+  const testCalls = await batchCallRecords(db, [b.id], true);
+  const tested = new Map(nos.flatMap(no => {
+    const c = testCalls.get(batchCallKey(b.id,no));
+    return c ? [[no, c.disposition ?? (c.result_at === null ? 'test_waiting' : 'test_done')] as const] : [];
+  }));
   const active = ['approved', 'calling'].includes(b.state);
   const activeCalls = active ? (await db.prepare(`SELECT COUNT(*) AS n FROM calls WHERE batch_id = ? AND kind = 'customer'
       AND result_at IS NULL AND disposition IS NULL`).bind(b.id).first<number>('n')) ?? 0 : 0;
-
-  const attempted = new Map((await db.prepare(`SELECT j.value AS policy_no, c.disposition, c.placed_at, c.result_at, c.needs_review, c.extracted
-      FROM calls c, json_each(c.policy_nos) j WHERE c.batch_id=? AND c.kind='customer'
-      AND c.dialled_number=c.mobile AND ${notRejectedPlacement('c')} ORDER BY c.placed_at`).bind(b.id)
-      .all<{policy_no:string; disposition:Disposition|null; placed_at:string; result_at:string|null; needs_review:number; extracted:string|null}>()).results.map(r => [r.policy_no,r]));
+  const attempted = await batchCallRecords(db, [b.id], false);
+  const today = istDate(now);
+  const contactedToday = new Set((await db.prepare(`SELECT DISTINCT mobile FROM calls c WHERE kind='customer'
+    AND dialled_number=mobile AND placed_at>=? AND ${notRejectedPlacement('c')}`)
+    .bind(new Date(Date.parse(today+'T00:00:00+05:30')).toISOString()).all<{mobile:string}>()).results.map(r => normMobile(r.mobile)));
   const states = new Map<string, string[]>();
   const pendingMobiles = new Set<string>();
   const queuedMobiles = new Set<string>();
@@ -509,20 +514,22 @@ async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings:
     const f = facts.find((x) => x.policy.policy_no === no);
     if (!f) return [];
     const p = f.policy;
+    const a = attempted.get(batchCallKey(b.id,no));
+    const work = batchWork(p, settings.callTestMode ? tested.has(no) : Boolean(a), settings.callTestMode);
     function timing() {
       if (!active || !f || p.batch_id !== b.id || p.renewed || skipped.has(no) || no in excluded || tested.has(no)) return {};
-      const first = settings.callTestMode || !p.cycle_attempts;
-      if (!first && (!p.next_try_at || p.cycle_attempts >= MAX_TRIES)) return {};
+      if (!work) return {};
+      const first = work === 'planned';
       if (pauseReason) return { call_hold: pauseReason };
+      if (!settings.callTestMode && first && contactedToday.has(normMobile(p.mobile))) return { call_hold: 'Already attempted today — waiting for another eligible day' };
       const check = nextCallCheck(now, settings.noSundayCalls, bestSlot(f.contact), first ? null : p.next_try_at);
       const day = istDate(check);
       if (portalReason(p, latest, day)) return { call_hold: 'Fresh scrape needed before calling' };
-      if (callable(p, f.contact, f.ctx, day, settings, { allowPastDue: first && p.to_date < istDate(new Date(b.created_at)) }))
-        return { call_hold: 'Eligibility check pending' };
+      const reason = callable(p, f.contact, f.ctx, day, settings, { allowPastDue: first && !p.cycle_attempts && p.to_date < istDate(new Date(b.created_at)) });
+      if (reason) return { call_hold: reason === 'call_status_unknown' ? 'Previous call unverified — check Sarvam before retrying' : 'Not eligible: ' + reason.replaceAll('_', ' ') };
       return { earliest_call_at: check.toISOString() };
     }
     const t = timing();
-    const a = attempted.get(no);
     const live = (a && !a.result_at && !a.disposition) || tested.get(no) === 'test_waiting';
     const awaitingResult = Boolean(a && !a.result_at && !a.disposition);
     const callElapsedSec = awaitingResult ? elapsedSecSince(a?.placed_at, now.getTime()) : null;
@@ -533,7 +540,7 @@ async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings:
     const state = skipped.has(no) || no in excluded ? 'skipped' : live ? 'calling'
       : a && !a.result_at && a.disposition ? 'failed'
       : t.earliest_call_at || t.call_hold || (b.state === 'awaiting_dad' && !p.renewed) ? 'pending'
-      : 'completed';
+      : !a && !tested.has(no) && !p.renewed ? 'not_called' : 'completed';
     const key = p.mobile || no;
     states.set(key,[...(states.get(key) ?? []),state]);
     if (state === 'pending') {
@@ -545,10 +552,12 @@ async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings:
     return [{ policy_no: no, mobile: p.mobile, name: p.name, product: p.product, premium: p.premium, to_date: p.to_date,
       renewed: p.renewed, cycle_attempts: p.cycle_attempts, next_try_at: p.next_try_at,
       ...t,
+      ...(f.ctx.unresolvedCall && !a && !p.renewed ? { call_hold: 'Previous call unverified — check Sarvam before retrying' } : {}),
       portal_skipped: skipped.has(no),
       dad_excluded: no in excluded ? excluded[no] : null,
       batch_status: state, needs_review: a?.needs_review ?? 0,
       call_placed_at: awaitingResult ? (a?.placed_at ?? null) : null,
+      provider_accepted: awaitingResult ? Boolean(a?.sarvam_attempt_id) : null,
       call_elapsed_sec: callElapsedSec,
       result_delayed: resultDelayed,
       payment_context: pCtx,
@@ -561,7 +570,7 @@ async function buildBatchDetail(db: D1Database, b: BatchRow, env: Env, settings:
   for (const ss of states.values()) {
     if (ss.includes('calling')) callingCount++;
     else if (ss.includes('pending')) pendingCount++;
-    else if (ss.includes('failed')) failedCount++;
+    else if (ss.includes('failed') || ss.includes('not_called')) failedCount++;
     else if (ss.every(x => x === 'skipped')) skippedCount++;
     else completedCount++;
   }
@@ -779,12 +788,12 @@ export async function overview(req: Request, env: Env): Promise<Response> {
     }));
   const recent = (await db.prepare(`SELECT cl.id, cl.batch_id, cl.kind, cl.mobile, COALESCE(c.display_name, '') AS name, cl.policy_nos,
       cl.placed_at, cl.result_at, cl.connected, cl.duration_sec, cl.disposition, cl.summary, cl.language, cl.needs_review,
-      cl.try_no, cl.dialled_number, cl.extracted FROM calls cl LEFT JOIN contacts c ON c.mobile = cl.mobile ORDER BY cl.placed_at DESC LIMIT 50`)
+      cl.try_no, cl.dialled_number, cl.extracted, cl.sarvam_attempt_id FROM calls cl LEFT JOIN contacts c ON c.mobile = cl.mobile ORDER BY cl.placed_at DESC LIMIT 50`)
     .all<{ id: string; batch_id: string | null; kind: string; mobile: string; name: string; policy_nos: string;
       placed_at: string; result_at: string | null; connected: number | null; duration_sec: number | null;
       disposition: string | null; summary: string | null; language: string | null; needs_review: number;
-      try_no: number | null; dialled_number: string; extracted: string | null }>()).results
-    .map(({ dialled_number, extracted, ...r }) => {
+      try_no: number | null; dialled_number: string; extracted: string | null; sarvam_attempt_id: string | null }>()).results
+    .map(({ dialled_number, extracted, sarvam_attempt_id, ...r }) => {
       const est = callCostPaise(r);
       const ex = parseExtracted(extracted);
       const awaiting = r.result_at === null && r.disposition === null;
@@ -795,8 +804,12 @@ export async function overview(req: Request, env: Env): Promise<Response> {
         cost_inr: paiseToInr(est.paise),
         cost_status: est.status,
         placement_rejected: ex.placementRejected === true,
+        provider_accepted: Boolean(sarvam_attempt_id),
+        can_confirm_not_dialled: r.kind === 'customer' && dialled_number === r.mobile && (!r.result_at || r.disposition === 'result_unknown')
+          && (!r.disposition || r.disposition === 'result_unknown') && r.connected !== 1 && !(r.duration_sec && r.duration_sec > 0)
+          && ex.placementRejected !== true && (elapsedSecSince(r.placed_at, now.getTime()) ?? 0) >= DELAYED_RESULT_SEC,
         payment_context: policyPaymentContext(ex, null),
-        greeting_disconnect: ex.greetingDisconnect === true,
+        reminder_delivered: ex.reminderDelivered === true, greeting_disconnect: ex.greetingDisconnect === true,
         elapsed_sec: elapsedSec,
         result_delayed: elapsedSec !== null && elapsedSec >= DELAYED_RESULT_SEC,
         test: r.kind === 'customer' && isTestCall({ mobile: String(r.mobile ?? ''), dialled_number: String(dialled_number ?? '') }),
@@ -840,8 +853,14 @@ export async function overview(req: Request, env: Env): Promise<Response> {
   const lastTestCall = await db.prepare(`SELECT placed_at, connected, disposition, summary FROM calls
       WHERE kind = 'customer' AND dialled_number != mobile ORDER BY placed_at DESC LIMIT 1`)
     .first<{ placed_at: string; connected: number | null; disposition: string | null; summary: string | null }>();
-  const pendingContacts = (await db.prepare(`SELECT COUNT(DISTINCT p.mobile) AS n FROM policies p JOIN batches b ON b.id = p.batch_id
-      WHERE b.state IN ('approved', 'calling') AND p.renewed = 0 AND (p.cycle_attempts = 0 OR p.next_try_at IS NOT NULL)`).first<number>('n')) ?? 0;
+  const openPolicies = (await db.prepare(`SELECT p.* FROM policies p JOIN batches b ON b.id=p.batch_id
+      WHERE b.state IN ('approved','calling') AND p.renewed=0
+      AND p.policy_no IN (SELECT value FROM json_each(b.policy_nos))
+      AND p.policy_no NOT IN (SELECT value FROM json_each(b.portal_skipped))
+      AND p.policy_no NOT IN (SELECT key FROM json_each(b.dad_excluded))`).all<PolicyRow>()).results;
+  const openAttempts = await batchCallRecords(db, [...new Set(openPolicies.map(p => p.batch_id!))], s.callTestMode);
+  const pendingContacts = new Set(openPolicies.filter(p => batchWork(p,openAttempts.has(batchCallKey(p.batch_id!,p.policy_no)),s.callTestMode))
+    .map(p => normMobile(p.mobile))).size;
   const missingVoiceConfig = [
     !s.customerAgentId && 'Customer agent ID',
     !(s.customerAgentVersion > 0) && 'Customer agent version',
@@ -928,7 +947,7 @@ export async function overview(req: Request, env: Env): Promise<Response> {
     agent_number: s.agentNumber,
     missing_voice_config: missingVoiceConfig,
     last_test_call: lastTestCall ?? null,
-    test_mode: s.callTestMode,
+    manual_calls: true, test_mode: s.callTestMode,
     last_sync_at: await latestSyncAt(db), last_scrape_at: await lastRun(db),
   });
 }
@@ -966,4 +985,64 @@ export async function callDetail(_req: Request, env: Env, params: Record<string,
   let extracted: unknown = null;
   try { extracted = c.extracted ? JSON.parse(c.extracted as string) : null; } catch { /* keep null */ }
   return json({ ...c, extracted });
+}
+
+/** Explicit operator reconciliation, not a dispatch action. The operator must have
+ * verified a terminal non-dial in Sarvam, not merely a missing result. */
+export async function confirmNotDialled(req: Request, env: Env, params: Record<string, string>): Promise<Response> {
+  const db = env.DB;
+  if ((await body<{ confirmed?: boolean }>(req)).confirmed !== true)
+    return json({ error: 'Confirm in Sarvam Monitor that this call was never dialled.' }, 400);
+  const c = await db.prepare('SELECT * FROM calls WHERE id=?').bind(params.id).first<CallRow>();
+  if (!c) return json({ error: 'Unknown call' }, 404);
+  const ex = parseExtracted(c.extracted);
+  const now = new Date();
+  if (c.kind !== 'customer' || isTestCall(c) || (c.result_at && c.disposition !== 'result_unknown') || (c.disposition && c.disposition !== 'result_unknown')
+    || c.connected === 1 || (c.duration_sec ?? 0) > 0 || c.transcript?.trim()
+    || ex.placementRejected === true || (elapsedSecSince(c.placed_at,now.getTime()) ?? 0) < DELAYED_RESULT_SEC)
+    return json({ error: 'This call is not eligible for non-dial reconciliation. Check Sarvam Monitor.' }, 409);
+  const mobile = normMobile(c.mobile);
+  const noActive = `NOT EXISTS (SELECT 1 FROM policies p JOIN batches b ON b.id=p.batch_id
+    WHERE substr(p.mobile,-10)=? AND b.state IN ('approved','calling','awaiting_dad'))`;
+  const noNewer = `NOT EXISTS (SELECT 1 FROM calls newer WHERE newer.kind='customer'
+    AND newer.dialled_number=newer.mobile AND substr(newer.mobile,-10)=? AND newer.id!=?
+    AND newer.placed_at>=? AND ${notRejectedPlacement('newer')})`;
+  const policies = await policiesByNo(db, JSON.parse(c.policy_nos));
+  const stamp = now.toISOString();
+  const key = uid();
+  const claim = Array.isArray(ex.claimPolicies) ? ex.claimPolicies as Array<Record<string,unknown>> : [];
+  const originalDay = istDate(new Date(c.placed_at));
+  // Exact journal snapshots support mixed attempt counts. Legacy records are
+  // refunded only when the cycle and counter agree; a legacy 3/3 could be a manual
+  // cancellation, so it is never reset by inference.
+  const restorable = policies.flatMap(p => {
+    if (p.renewed || normMobile(p.mobile)!==mobile || p.next_try_at || p.last_slot!==c.slot) return [];
+    const snap = claim.find(x => x.policy_no===p.policy_no);
+    if (snap && snap.to_date===p.to_date && typeof snap.cycle_attempts==='number'
+      && p.cycle_attempts===snap.cycle_attempts+1)
+      return [{ p, tries: snap.cycle_attempts, slot: typeof snap.last_slot==='string' ? snap.last_slot : null }];
+    if (!snap && p.cycle_attempts===c.try_no && p.cycle_attempts>0 && p.cycle_attempts<MAX_TRIES
+      && p.to_date>=originalDay && p.to_date<=addDays(originalDay,FIRST_CALL_DAYS))
+      return [{ p, tries: p.cycle_attempts-1, slot: null }];
+    return [];
+  });
+  const marker = `EXISTS (SELECT 1 FROM calls WHERE id=? AND json_extract(extracted,'$.verificationId')=?)`;
+  const won = await db.batch([
+    db.prepare(`UPDATE calls SET result_at=?, connected=0, disposition='result_unknown', needs_review=0, extracted=?,
+      summary='Operator verified in Sarvam that the call was never dialled'
+      WHERE id=? AND result_at IS ? AND disposition IS ?
+      AND COALESCE(connected,0)=0 AND COALESCE(duration_sec,0)=0 AND trim(COALESCE(transcript,''))=''
+      AND ${noActive}`)
+      .bind(stamp, JSON.stringify({...ex, placementRejected:true, placementCode:'operator_verified_not_dialled',
+        verificationId:key, verifiedAt:stamp, previousSummary:c.summary}), c.id, c.result_at, c.disposition, mobile),
+    ...restorable.map(({p,tries,slot}) => db.prepare(`UPDATE policies SET cycle_attempts=?, last_slot=?
+      WHERE policy_no=? AND to_date=? AND mobile=? AND renewed=0 AND cycle_attempts=?
+      AND next_try_at IS NULL AND last_slot IS ? AND ${marker} AND ${noNewer}`)
+      .bind(tries,slot,p.policy_no,p.to_date,p.mobile,p.cycle_attempts,p.last_slot,c.id,key,mobile,c.id,c.placed_at)),
+    db.prepare(`UPDATE todos SET done_at=? WHERE call_id=? AND kind='review_result' AND done_at IS NULL AND ${marker}`)
+      .bind(stamp,c.id,c.id,key),
+  ]);
+  if (won[0].meta.changes!==1) return json({ error: 'Remove this contact from any open batch first, or refresh if the call result changed meanwhile.' },409);
+  const restored = won.slice(1,-1).reduce((sum,r) => sum+r.meta.changes,0);
+  return json({ ok:true, restored_policies:restored, total_policies:policies.length });
 }

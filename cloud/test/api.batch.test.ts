@@ -229,3 +229,64 @@ it('shows a provider refusal as paused and still queued, not a completed custome
   const ov = await (await call('/api/overview')).json<{recent_calls:{id:string;placement_rejected:boolean;cost_paise:number}[]}>();
   expect(ov.recent_calls.find(c => c.id === 'rejected')).toMatchObject({placement_rejected:true,cost_paise:0});
 });
+
+describe('verified non-dial recovery', () => {
+  async function uncertain(active = false, count = 2) {
+    await seed(active ? 'approved' : 'done',['A']);
+    const now = new Date();
+    const at = new Date(now.getTime()-60*60e3).toISOString();
+    const due = new Date(now.getTime()+86400e3).toISOString().slice(0,10);
+    await DB().batch([
+      DB().prepare("UPDATE policies SET to_date=?, cycle_attempts=?, last_slot='morning', synced_at=?, portal_run_at=? WHERE policy_no='A'").bind(due,count,now.toISOString(),now.toISOString()),
+      DB().prepare(`INSERT INTO calls (id,batch_id,kind,mobile,policy_nos,dialled_number,placed_at,disposition,slot,try_no,needs_review)
+        VALUES ('unknown','b1','customer',?,'["A"]',?,?,'result_unknown','morning',?,1)`).bind(fakeMobile(1),fakeMobile(1),at,count),
+      DB().prepare("INSERT INTO todos (id,kind,mobile,detail,call_id,created_at) VALUES ('review','review_result',?,'Check call','unknown',?)").bind(fakeMobile(1),at),
+    ]);
+  }
+  it('requires explicit confirmation, restores an attributable legacy attempt once, and does not dial', async () => {
+    await uncertain();
+    expect((await post('/api/calls/unknown/confirm-not-dialled',{})).status).toBe(400);
+    const r = await post('/api/calls/unknown/confirm-not-dialled',{confirmed:true});
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ok:true,restored_policies:1});
+    expect(await DB().prepare("SELECT cycle_attempts FROM policies WHERE policy_no='A'").first('cycle_attempts')).toBe(1);
+    expect(await DB().prepare("SELECT connected FROM calls WHERE id='unknown'").first('connected')).toBe(0);
+    expect((await post('/api/calls/unknown/confirm-not-dialled',{confirmed:true})).status).toBe(409);
+    expect(await DB().prepare('SELECT COUNT(*) AS n FROM calls').first('n')).toBe(1);
+  });
+  it('requires removing a contact from an approved batch before verifying a non-dial', async () => {
+    await uncertain(true);
+    expect((await post('/api/calls/unknown/confirm-not-dialled',{confirmed:true})).status).toBe(409);
+    expect((await post('/api/batches/b1/remove',{policy_no:'A'})).status).toBe(200);
+    expect((await post('/api/calls/unknown/confirm-not-dialled',{confirmed:true})).status).toBe(200);
+  });
+  it('rejects connected-call verification and never refunds over a later attempt', async () => {
+    await uncertain();
+    await DB().prepare("UPDATE calls SET connected=1,duration_sec=20 WHERE id='unknown'").run();
+    expect((await post('/api/calls/unknown/confirm-not-dialled',{confirmed:true})).status).toBe(409);
+    await DB().prepare("UPDATE calls SET connected=NULL,duration_sec=NULL WHERE id='unknown'").run();
+    await DB().prepare(`INSERT INTO calls (id,kind,mobile,dialled_number,placed_at,policy_nos) VALUES ('new','customer',?,?,?,'["A"]')`)
+      .bind(fakeMobile(1),fakeMobile(1),new Date().toISOString()).run();
+    expect(await (await post('/api/calls/unknown/confirm-not-dialled',{confirmed:true})).json()).toMatchObject({restored_policies:0});
+    expect(await DB().prepare("SELECT cycle_attempts FROM policies WHERE policy_no='A'").first('cycle_attempts')).toBe(2);
+  });
+  it('does not reset a legacy 3/3 counter which may be a deliberate cancellation', async () => {
+    await uncertain(false,3);
+    expect(await (await post('/api/calls/unknown/confirm-not-dialled',{confirmed:true})).json()).toMatchObject({restored_policies:0});
+    expect(await DB().prepare("SELECT cycle_attempts FROM policies WHERE policy_no='A'").first('cycle_attempts')).toBe(3);
+  });
+});
+
+it('shows a newly planned policy with previous tries as queued, not awaiting a result', async () => {
+  await call('/api/settings', {method:'PUT', body:JSON.stringify({callTestMode:false})});
+  await seed('approved',['A']);
+  const now = new Date();
+  const due = new Date(now.getTime()+86400e3).toISOString().slice(0,10);
+  await DB().batch([
+    DB().prepare("UPDATE policies SET to_date=?,cycle_attempts=2,portal_run_at=?,synced_at=?").bind(due,now.toISOString(),now.toISOString()),
+    DB().prepare("INSERT INTO contacts (mobile,display_name,call_consent,updated_at) VALUES (?,'Customer','yes',?)").bind(fakeMobile(1),now.toISOString()),
+  ]);
+  const r = await (await call('/api/batches/b1')).json<{batch:{progress:unknown},policies:unknown[]}>();
+  expect(r.batch.progress).toMatchObject({total:1,pending:1,calling:0});
+  expect(r.policies[0]).toMatchObject({batch_status:'pending',cycle_attempts:2,last_outcome:null,call_placed_at:null});
+});

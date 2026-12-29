@@ -303,5 +303,8 @@ export function parseResult(payload: unknown, _callDate: string): CallResult {
     r.greetingDisconnect = true;
     if (r.disposition === 'dropped' || !d) r.confident = false;
   }
+  if (r.nameConfirmed && !r.greetingDisconnect && hasCustomerTurn !== false && !knownMiss
+      && (p.connected === undefined || truthy(p.connected)) && r.disposition !== 'wrong_number'
+      && (vars.reminder_delivered === true || vars.reminder_delivered === 'true')) r.reminderDelivered = true;
   return r;
 }

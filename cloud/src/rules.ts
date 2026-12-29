@@ -3,7 +3,7 @@ import { addDays, daysBetween, istDate, parseCallbackAt, resolveSpokenDate, slot
 import type { CallResult, CallRow, ContactRow, Disposition, PaymentContext, PolicyRow, PromiseRow, Settings, Slot, TodoRow } from './types';
 
 export type Exclusion = 'renewed' | 'do_not_call' | 'wrong_number' | 'own_number' | 'invalid_mobile'
-  | 'advisor_pending' | 'shared_mobile' | 'no_consent' | 'attempts' | 'dad_says_paid' | 'claims_paid' | 'open_promise' | 'past_due' | 'too_early';
+  | 'advisor_pending' | 'call_status_unknown' | 'shared_mobile' | 'no_consent' | 'attempts' | 'dad_says_paid' | 'claims_paid' | 'open_promise' | 'past_due' | 'too_early';
 
 export interface CallableCtx {
   /** Promised date (YYYY-MM-DD) of the policy's latest open promise. */
@@ -15,6 +15,7 @@ export interface CallableCtx {
   /** Policies on this mobile belong to different people (a broker's or office number): never call it. */
   sharedMobile?: boolean;
   advisorPending?: boolean;
+  unresolvedCall?: boolean;
   wrongNumberPending?: boolean;
 }
 
@@ -39,12 +40,23 @@ export function normMobile(raw: string): string {
   return m ? m.slice(2) : (raw || '').replace(/\D/g, '');
 }
 
+/** Work authorised by this batch, independent of the renewal-cycle attempt counter.
+ * A new approved batch can request another attempt without resetting the lifetime
+ * cycle count. A completed/current submission still needs an explicit booked retry. */
+export function batchWork(p: PolicyRow, attemptedInBatch: boolean, test: boolean): 'planned' | 'retry' | null {
+  if (test) return attemptedInBatch ? null : 'planned';
+  if (p.cycle_attempts >= MAX_TRIES) return null;
+  if (p.next_try_at) return 'retry';
+  return attemptedInBatch ? null : 'planned';
+}
+
 /** Why this policy must not be called today, or null when it may be. Checks run in Exclusion order. */
 export function callable(p: PolicyRow, c: ContactRow, ctx: CallableCtx, todayYmd: string,
   s: Settings, opts: { allowPastDue?: boolean } = {}): Exclusion | null {
   if (p.renewed) return 'renewed';
   if (c.do_not_call) return 'do_not_call';
   if (c.wrong_number || ctx.wrongNumberPending) return 'wrong_number';
+  if (ctx.unresolvedCall) return 'call_status_unknown';
   if (ctx.advisorPending) return 'advisor_pending';
   const mobile = indianMobile(p.mobile);
   if (mobile && s.ownNumbers.some((n) => indianMobile(n) === mobile)) return 'own_number';

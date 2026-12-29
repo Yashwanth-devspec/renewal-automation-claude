@@ -1,5 +1,5 @@
 import { differentPeople, normMobile, type CallableCtx } from './rules';
-import type { ContactRow, Disposition, PolicyRow, Settings } from './types';
+import type { CallRow, ContactRow, Disposition, PolicyRow, Settings } from './types';
 
 export const DEFAULT_SETTINGS: Settings = {
   callTestMode: true,
@@ -43,6 +43,30 @@ export async function putSettings(db: D1Database, values: Partial<Settings>): Pr
 /** A definite provider refusal before dialing is retained for diagnostics, not counted as a customer attempt. */
 export const notRejectedPlacement = (alias: string) =>
   `json_extract(CASE WHEN json_valid(${alias}.extracted) THEN ${alias}.extracted ELSE '{}' END, '$.placementRejected') IS NOT 1`;
+
+/** A call journal entry can belong to a grouped submission spanning batch ids. The
+ * policy's current assignment and creation time also identify it in that case. */
+export async function batchCallRecords(db: D1Database, batchIds: string[], test: boolean) {
+  const rows = (await db.prepare(`SELECT b.id AS planned_batch, j.value AS policy_no, c.disposition, c.result_at, c.placed_at, c.needs_review, c.extracted, c.sarvam_attempt_id
+    FROM batches b JOIN calls c ON c.kind='customer'
+    JOIN json_each(c.policy_nos) j JOIN policies p ON p.policy_no=j.value
+    WHERE b.id IN (SELECT value FROM json_each(?))
+      AND j.value IN (SELECT value FROM json_each(b.policy_nos))
+      AND (c.batch_id=b.id OR (c.batch_id IS NOT NULL AND p.batch_id=b.id AND c.placed_at>=b.created_at))
+      AND (c.dialled_number != c.mobile)=? AND ${notRejectedPlacement('c')}
+    ORDER BY c.placed_at, c.id`).bind(JSON.stringify(batchIds), test ? 1 : 0)
+    .all<Pick<CallRow, "disposition" | "result_at" | "placed_at" | "needs_review" | "extracted" | "sarvam_attempt_id"> & { planned_batch: string; policy_no: string }>()).results;
+  return new Map(rows.map(r => [batchCallKey(r.planned_batch, r.policy_no), r]));
+}
+
+export const batchCallKey = (batchId: string, policyNo: string) => JSON.stringify([batchId, policyNo]);
+
+/** A missing webhook is not proof that a previous call was never dialled.
+ * Closing a review task must not clear this safety hold. */
+export const unresolvedPlacement = (alias: string) =>
+  `${alias}.kind='customer' AND ${alias}.dialled_number=${alias}.mobile
+    AND ${alias}.result_at IS NULL AND ${alias}.disposition='result_unknown'
+    AND ${notRejectedPlacement(alias)}`;
 
 export function customerConfigKey(s: Settings): string {
   return JSON.stringify([s.customerAgentId, s.customerAgentVersion, s.connectionId, s.agentNumber, s.callTestMode, s.testNumber]);
@@ -124,6 +148,9 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
     LEFT JOIN calls c ON c.id=t.call_id WHERE t.done_at IS NULL
     AND t.mobile IN (SELECT value FROM json_each(?))`).bind(mobiles)
     .all<{ mobile: string; kind: string; disposition: Disposition | null; result_at: string | null }>()).results;
+  const unresolved = new Set((await db.prepare(`SELECT DISTINCT c.mobile FROM calls c
+      WHERE ${unresolvedPlacement('c')} AND substr(c.mobile,-10) IN (SELECT value FROM json_each(?))`).bind(mobiles)
+    .all<{mobile:string}>()).results.map(r => normMobile(r.mobile) || r.mobile));
   const namesOn = new Map<string, string[]>();
   for (const r of (await db.prepare('SELECT mobile, name FROM policies WHERE mobile IN (SELECT value FROM json_each(?))')
     .bind(mobiles).all<{ mobile: string; name: string }>()).results) {
@@ -145,6 +172,7 @@ export async function loadPolicyFacts(db: D1Database, policies: PolicyRow[]): Pr
         claimsPaidAt: paid ? paid.result_at ?? paid.placed_at : null,
         lastSyncAt: p.synced_at,
         sharedMobile: differentPeople(namesOn.get(mk) ?? [p.name]),
+        unresolvedCall: unresolved.has(mk),
         advisorPending: holds.some(h => (normMobile(h.mobile ?? '') || h.mobile) === mk && (h.kind === 'call_back_dad' ||
           (h.kind === 'review_result' && (['question_for_advisor', 'wants_human', 'needs_human'].includes(h.disposition ?? '') || (h.disposition === 'result_unknown' && !h.result_at))))),
         wrongNumberPending: holds.some(h => (normMobile(h.mobile ?? '') || h.mobile) === mk && h.kind === 'review_result' && h.disposition === 'wrong_number'),

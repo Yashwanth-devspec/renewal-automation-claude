@@ -1,8 +1,8 @@
 import { estimatedSarvamBalancePaise, IN_FLIGHT_RESERVE_PAISE, monthSpendSummary, paiseToInr } from './billing';
 import { coverage, portalReason } from './portal';
-import { customerConfigKey, getSettings, loadPolicyFacts, notRejectedPlacement, type PolicyFacts, submissionPause, titleCase, uid } from './db';
+import { batchCallKey, batchCallRecords, customerConfigKey, getSettings, loadPolicyFacts, notRejectedPlacement, type PolicyFacts, submissionPause, titleCase, uid } from './db';
 import { webhookUrl } from './http';
-import { bestSlot, callable, differentPeople, factLine, inr, isTestCall, MAX_TRIES, normMobile, policyLine, totalPremium } from './rules';
+import { batchWork, bestSlot, callable, differentPeople, factLine, inr, isTestCall, normMobile, policyLine, totalPremium } from './rules';
 import { type PlaceCall, placeCall, SarvamError } from './sarvam';
 import { addDays, dayLabel, inCallingWindow, istDate, istMonth, slotOf, weekdayLabel } from './time';
 import type { BatchRow, Env, PolicyRow, Settings, Slot } from './types';
@@ -49,7 +49,7 @@ async function balanceTodo(db: D1Database, now: Date, detail: string): Promise<v
     .bind(uid(), detail, now.toISOString()).run();
 }
 
-interface Due { f: PolicyFacts; batch: BatchRow; tryNo: number }
+interface Due { f: PolicyFacts; batch: BatchRow; tryNo: number; newInBatch: boolean }
 
 function variables(group: Due[], s: Settings, now: Date): Record<string, string> {
   const c = group[0].f.contact;
@@ -87,8 +87,8 @@ export async function claimCustomerCall(db: D1Database, req: {
     next_try_at: p.next_try_at, last_slot: p.last_slot,
   })));
   const insert = db.prepare(`INSERT INTO calls (id, batch_id, kind, mobile, policy_nos, sarvam_attempt_id,
-      dialled_number, placed_at, slot, try_no)
-    SELECT ?, ?, 'customer', ?, ?, NULL, ?, ?, ?, ?
+      dialled_number, placed_at, slot, try_no, extracted)
+    SELECT ?, ?, 'customer', ?, ?, NULL, ?, ?, ?, ?, ?
     WHERE EXISTS (SELECT 1 FROM settings WHERE key='_dispatch_lock'
       AND json_extract(value, '$.token')=? AND CAST(json_extract(value, '$.until') AS INTEGER)>?)
     AND NOT EXISTS (SELECT 1 FROM calls c WHERE c.kind='customer'
@@ -107,7 +107,7 @@ export async function claimCustomerCall(db: D1Database, req: {
       AND p.cycle_attempts=json_extract(j.value,'$.cycle_attempts')
       AND p.next_try_at IS json_extract(j.value,'$.next_try_at')
       AND p.last_slot IS json_extract(j.value,'$.last_slot'))=?`)
-    .bind(callId,batchId,mobile,nos,dialled,at,slot,tryNo,lockToken,Date.now(),mobile,dialled,expected,consentRequired ? 1 : 0,policies.length);
+    .bind(callId,batchId,mobile,nos,dialled,at,slot,tryNo,JSON.stringify({claimPolicies:JSON.parse(expected)}),lockToken,Date.now(),mobile,dialled,expected,consentRequired ? 1 : 0,policies.length);
   const writes = test ? [insert] : [insert, db.prepare(`UPDATE policies
     SET cycle_attempts=cycle_attempts+1, next_try_at=NULL, last_slot=?
     WHERE policy_no IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM calls WHERE id=?)`)
@@ -117,7 +117,8 @@ export async function claimCustomerCall(db: D1Database, req: {
 }
 
 /** One dispatcher pass: place the calls that are due now, at most MAX_PER_TICK, closest due date first. */
-export async function dispatchTick(env: Env, now: Date, place: Placer = placeCall):
+export interface ManualTarget { batch: string; mobile: string; policies: string[]; test: boolean }
+export async function dispatchTick(env: Env, now: Date, place: Placer = placeCall, target?: ManualTarget):
   Promise<{ placed: number; skipped: Record<string, number> }> {
   const db = env.DB;
   const lockToken = uid();
@@ -128,17 +129,18 @@ export async function dispatchTick(env: Env, now: Date, place: Placer = placeCal
   if (lockRes.meta.changes !== 1) return { placed: 0, skipped: { locked: 1 } };
 
   try {
-    return await runDispatchTick(env, now, place, lockToken);
+    return await runDispatchTick(env, now, place, lockToken, target);
   } finally {
     await db.prepare("DELETE FROM settings WHERE key = '_dispatch_lock' AND json_extract(value, '$.token') = ?")
       .bind(lockToken).run().catch(() => {});
   }
 }
 
-async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: string):
+async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: string, target?: ManualTarget):
   Promise<{ placed: number; skipped: Record<string, number> }> {
   const db = env.DB;
   const s = await getSettings(db);
+  if (target && target.test !== s.callTestMode) return {placed:0, skipped:{mode_changed:1}};
   const skipped: Record<string, number> = {};
   const skip = (k: string) => { skipped[k] = (skipped[k] ?? 0) + 1; };
   const slot = slotOf(now);
@@ -169,14 +171,15 @@ async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: st
   const due: Due[] = [];
   // Test mode rehearses each customer once per batch on the test number, and leaves their tries alone.
   const test = s.callTestMode;
-  const rehearsed = test ? new Set((await db.prepare(`SELECT c.batch_id || '|' || j.value AS k FROM calls c, json_each(c.policy_nos) j
-      WHERE c.kind = 'customer' AND ${notRejectedPlacement('c')} AND c.batch_id IN (SELECT id FROM batches WHERE state IN ('approved', 'calling'))`)
-    .all<{ k: string }>()).results.map((r) => r.k)) : new Set<string>();
+  const attempted = await batchCallRecords(db, batches.map(b => b.id), test);
   const finished: string[] = [];
   const stale: string[] = [];
 
   for (const b of batches) {
-    const mine = facts.filter((f) => f.policy.batch_id === b.id);
+    // An immediate request that crashes before submission must never run unattended.
+    if (target ? b.id !== target.batch : b.id.startsWith('manual-') && b.state === 'approved') continue;
+    const mine = facts.filter(f => f.policy.batch_id === b.id && (!target ||
+      (normMobile(f.policy.mobile) === target.mobile && target.policies.includes(f.policy.policy_no))));
     const skippedPortal = new Set<string>(JSON.parse(b.portal_skipped || '[]'));
     const dadExcluded: Record<string, string> = JSON.parse(b.dad_excluded || '{}');
     const inBatch = new Set<string>(JSON.parse(b.policy_nos));
@@ -185,30 +188,36 @@ async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: st
     for (const f of mine) {
       const p = f.policy;
       if (skippedPortal.has(p.policy_no) || !inBatch.has(p.policy_no) || p.policy_no in dadExcluded) continue;
-      if (test && rehearsed.has(`${b.id}|${p.policy_no}`)) continue;
-      const first = test || p.cycle_attempts === 0;
-      const retry = !first && p.next_try_at !== null && p.cycle_attempts < MAX_TRIES;
-      if (!first && !retry) continue;
-      const reason = callable(p, f.contact, f.ctx, today, s, { allowPastDue: first && p.to_date < createdDay });
+      const work = batchWork(p, attempted.has(batchCallKey(b.id, p.policy_no)), test);
+      if (!work) continue;
+      if (target) {
+        const previous = attempted.get(batchCallKey(b.id,p.policy_no));
+        if (f.contact.call_consent !== 'yes' || (work==='retry' &&
+          (!previous?.result_at || !['busy','no_answer'].includes(previous.disposition ?? '')))) {
+          skip('consent_or_retry_restricted'); continue;
+        }
+      }
+      const first = work === 'planned';
+      const reason = callable(p, f.contact, f.ctx, today, s, { allowPastDue: first && !p.cycle_attempts && p.to_date < createdDay });
       const blocked = portalReason(p, latest, today);
       if (!p.renewed && blocked) {
         skippedPortal.add(p.policy_no);
         skip(blocked);
         continue;
       }
-      const dueNow = first ? SLOT_ORDER[slot] >= SLOT_ORDER[bestSlot(f.contact)] : Date.parse(p.next_try_at ?? '') <= nowMs;
+      const dueNow = !!target || (first ? SLOT_ORDER[slot] >= SLOT_ORDER[bestSlot(f.contact)] : Date.parse(p.next_try_at ?? '') <= nowMs);
       if (reason) { if (dueNow) skip(reason); continue; }
       pending += 1;
-      if (dueNow) due.push({ f, batch: b, tryNo: p.cycle_attempts + 1 });
+      if (dueNow) due.push({ f, batch: b, tryNo: p.cycle_attempts + 1, newInBatch: first });
     }
-    if (skippedPortal.size) {
+    if (!target && skippedPortal.size) {
       const ids = JSON.stringify([...skippedPortal]);
       await db.batch([
         db.prepare('UPDATE batches SET portal_skipped = ? WHERE id = ?').bind(ids, b.id),
         ...(test ? [] : [db.prepare('UPDATE policies SET next_try_at = NULL WHERE batch_id = ? AND policy_no IN (SELECT value FROM json_each(?))').bind(b.id, ids)]),
       ]);
     }
-    if (!pending) {
+    if (!target && !pending) {
       const waiting = await db.prepare(`SELECT COUNT(*) AS n FROM calls WHERE batch_id = ? AND result_at IS NULL
           AND disposition IS NULL`).bind(b.id).first<number>('n');
       if (!waiting) (skippedPortal.size ? stale : finished).push(b.id);
@@ -220,6 +229,9 @@ async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: st
   await mark(stale, 'stale');
   await mark(finished, 'done');
 
+  if (target && due.length !== target.policies.length) {
+    skip('eligibility_changed'); return {placed:0, skipped};
+  }
   const groups = new Map<string, Due[]>();
   for (const d of due) {
     const k = normMobile(d.f.policy.mobile) || d.f.policy.mobile;
@@ -306,9 +318,9 @@ async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: st
       skip('in_flight');
       continue;
     }
-    if (!test && group.some(d => d.tryNo === 1)) {
-      const sameDay = await db.prepare(`SELECT c.id FROM calls c WHERE c.kind='customer' AND c.mobile=? AND c.dialled_number=c.mobile AND c.placed_at>=? AND ${notRejectedPlacement('c')} LIMIT 1`)
-        .bind(mobile, new Date(Date.parse(today+'T00:00:00+05:30')).toISOString()).first();
+    if (!test && (target || group.some(d => d.newInBatch))) {
+      const sameDay = await db.prepare(`SELECT c.id FROM calls c WHERE c.kind='customer' AND substr(c.mobile,-10)=? AND c.dialled_number=c.mobile AND c.placed_at>=? AND ${notRejectedPlacement('c')} LIMIT 1`)
+        .bind(mobileKey, new Date(Date.parse(today+'T00:00:00+05:30')).toISOString()).first();
       if (sameDay) { skip('contact_today'); continue; }
     }
     const nos = group.map((d) => d.f.policy.policy_no);
@@ -321,7 +333,7 @@ async function runDispatchTick(env: Env, now: Date, place: Placer, lockToken: st
     // If any policy changed, the insert matches zero rows and no attempts change.
     if (!await claimCustomerCall(db, {
       callId, batchId, mobile, policies: group.map(d => d.f.policy), dialled: test ? s.testNumber : mobile,
-      at, slot, tryNo, test, lockToken, consentRequired: s.consentRequired,
+      at, slot, tryNo, test, lockToken, consentRequired: !!target || s.consentRequired,
     })) {
       skip('changed_before_call');
       continue;

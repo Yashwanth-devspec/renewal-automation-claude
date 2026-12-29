@@ -43,6 +43,7 @@ export interface CallResult {
   policyDispositions?: Record<string, Disposition>;
   paymentContext?: PaymentContext;
   policyPaymentContexts?: Record<string, PaymentContext>;
+  reminderDelivered?: boolean;
   greetingDisconnect?: boolean;
   promisedDate: string | null;
   callbackAt: string | null;

@@ -42,7 +42,19 @@ export async function sarvamWebhook(req: Request, env: Env): Promise<Response> {
     console.log('webhook: unknown attempt', attemptId.slice(0, 64));
     return OK();
   }
-  if (c.result_at) return OK(); // already stored: Sarvam re-sent it
+  if (c.result_at) {
+    // A late webhook after an explicit non-dial verification is contradictory.
+    // Keep the reconciliation audit and pause future calls for advisor review.
+    let verified = false;
+    try { verified = JSON.parse(c.extracted || '{}')?.placementCode === 'operator_verified_not_dialled'; } catch { /* old row */ }
+    if (verified) {
+      await db.prepare(`INSERT INTO todos (id,kind,mobile,detail,call_id,created_at)
+        SELECT ?, 'call_back_dad', ?, 'Late Sarvam result after non-dial verification — review before any further calls', ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM todos WHERE call_id=? AND kind='call_back_dad' AND detail LIKE 'Late Sarvam result%')`)
+        .bind(uid(),c.mobile,c.id,new Date().toISOString(),c.id).run();
+    }
+    return OK();
+  } // already stored: Sarvam re-sent it
 
   const now = new Date().toISOString();
   const r = parseResult(payload, istDate(new Date(c.placed_at)));

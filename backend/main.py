@@ -2173,6 +2173,19 @@ def voice_candidates(ws: Workspace = Depends(workspace_for)):
     return result
 
 
+class VoiceImmediateRequest(BaseModel):
+    policy_nos: List[str]
+    mobile: str
+    test: bool
+    confirmed: bool
+    batch: str = ""
+
+
+@app.post("/api/voice/call-now")
+def voice_immediate(req: VoiceImmediateRequest, ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "POST", "/api/call-now", req.model_dump())
+
+
 @app.post("/api/voice/batches")
 def voice_create_batch(req: VoiceBatchRequest, ws: Workspace = Depends(workspace_for)):
     return voice_relay(ws, "POST", "/api/batches", {"policy_nos": req.policy_nos, "skip_dad": req.skip_dad})
@@ -2252,6 +2265,12 @@ def voice_todo_done(todo_id: str, ws: Workspace = Depends(workspace_for)):
 @app.get("/api/voice/calls/{call_id}")
 def voice_call_detail(call_id: str, ws: Workspace = Depends(workspace_for)):
     return voice_relay(ws, "GET", f"/api/calls/{_q(call_id)}")
+
+
+@app.post("/api/voice/calls/{call_id}/confirm-not-dialled")
+def voice_confirm_not_dialled(call_id: str, body: dict, ws: Workspace = Depends(workspace_for)):
+    return voice_relay(ws, "POST", f"/api/calls/{_q(call_id)}/confirm-not-dialled",
+                       {"confirmed": body.get("confirmed") is True})
 
 
 @app.get("/api/voice/upcoming")

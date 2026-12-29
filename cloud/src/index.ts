@@ -1,4 +1,5 @@
-import { callDetail, cancelBatch, cancelRetry, candidates, createBatch, currentBatch, getBatchById, getSettingsApi, listBatches, overview, patchContact,
+import { callNow } from './manual';
+import { confirmNotDialled, callDetail, cancelBatch, cancelRetry, candidates, createBatch, currentBatch, getBatchById, getSettingsApi, listBatches, overview, patchContact,
   putSettingsApi, removeFromBatch, skipDad, syncPolicies, testCall, todoDone, upcoming } from './api';
 import { eveningCall, eveningRetry } from './dadcalls';
 import { approvalPage, approvalSubmit } from './approval';
@@ -18,6 +19,7 @@ function route(method: string, path: string, handler: Handler, operator = true):
 }
 
 route('GET', '/health', async () => Response.json({ ok: true }), false);
+route('POST', '/api/call-now', (req,env) => callNow(req,env));
 route('POST', '/api/test-call', testCall);
 route('POST', '/api/sync', syncPolicies);
 route('GET', '/api/candidates', candidates);
@@ -38,6 +40,7 @@ route('GET', '/api/overview', overview);
 route('POST', '/api/todos/:id/done', todoDone);
 route('GET', '/api/upcoming', upcoming);
 route('GET', '/api/calls/:id', callDetail);
+route('POST', '/api/calls/:id/confirm-not-dialled', confirmNotDialled);
 route('POST', '/api/policies/:policy_no/cancel-retry', cancelRetry);
 
 export default {

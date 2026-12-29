@@ -40,3 +40,37 @@ The release workflow exercises this sequence in Playwright against a synthetic
 portal with staged login, a sidebar plus duplicate Home shortcut, and desktop/compact
 Filters drawers; no customer records
 or real portal credentials are used.
+
+### Voice: a previously approved contact was never dialled
+
+Cycle attempts are the total across the current renewal, not the number of calls
+in the new batch. A freshly approved batch queues a new attempt up to the cycle
+limit. A journal entry in that batch blocks a second submission unless a retry was
+explicitly scheduled. A real attempt today blocks a fresh batch call to the same
+phone. Consent, portal freshness, advisor and budget holds still apply.
+
+For a call with missing/unclear result, first verify its terminal status in Sarvam
+Monitor. Missing history or a delayed webhook alone is not proof of non-dial.
+If Sarvam confirms no dial occurred, remove the contact from any open batch,
+expand that row in Call history and choose **Confirm never dialled**. This records
+the verification, releases the unresolved-placement hold and restores only
+attributable attempt counts. Legacy ambiguous counts and counts affected by newer
+calls stay unchanged rather than resetting the cycle limit. Plan and approve the
+contact in a new batch separately; verification does not place a call.
+A contradictory late webhook creates an advisor-review task and stops further
+automated calls until reviewed. Definite provider refusals continue to be handled
+automatically. Never use this action for busy, no-answer or connected calls.
+
+### Call now and reminder delivery
+
+Apply this cumulative patch once to the v197-5b368dd source. Before deploying the Worker, check active batches. Eligible contacts in a previously approved open batch can start on the next scheduler tick. Do not deploy into an active live queue unless those calls are still intended. Deploy the Worker before updating the desktop. No new D1 migration is required.
+
+In the Sarvam customer agent, add a Boolean **output** named `reminder_delivered` with default false. Use this extraction instruction:
+
+> Return true only after the intended recipient has confirmed identity and acknowledged the renewal reminder after hearing the product and exact due date for every policy included. A relevant response about those details counts. Return false for a greeting alone, silence, a wrong number, an interruption before delivery, partial delivery or uncertainty. Keep name_confirmed independent. Never infer payment from acknowledgment.
+
+Publish that agent version, save the matching customer version in Voice settings, and rehearse on your own number with fictional data. Check the agent outputs for a greeting hang-up, a full acknowledgment, and a two-policy conversation where only one is discussed. Test calls never contribute to live delivery counts. This field tracks conversation evidence, not payment or proof of renewal. Historical records without it remain unconfirmed.
+
+Plan calls → Call now requires operator confirmation and skips Dad's approval link for this one contact. It uses an internal single-contact batch for history and normal retries. In an approved queue, Call now can bring forward a pending call or a busy/no-answer retry on a later eligible day. A manual call cannot bypass an opt-out, missing consent, today's prior attempt, unresolved submission, calling hours, budget or attempt limit. If a request times out, check Call history and Sarvam before trying again. A stranded approved manual batch is ignored by the scheduler. Review it and remove it before re-planning.
+
+Not reached lists candidates and selected review or queue holds without confirmed delivery. Review past conversations before following up. A delivery badge does not override eligibility rules.

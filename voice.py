@@ -100,7 +100,7 @@ def worker_call(s: dict, method: str, path: str, body: dict = None) -> dict:
         headers={"Authorization": f"Bearer {s.get('VOICE_TOKEN') or ''}", "Content-Type": "application/json",
                  "Accept": "application/json", "User-Agent": "StarRenewals"})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=35 if path == "/api/call-now" else TIMEOUT) as resp:
             status = getattr(resp, "status", 200)
             raw = resp.read()
     except urllib.error.HTTPError as e:
