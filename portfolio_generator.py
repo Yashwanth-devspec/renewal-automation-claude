@@ -341,18 +341,46 @@ AVATAR_COLORS = [
     ("from-rose-700", "to-pink-800", "text-white"),
 ]
 
+# Match whole roles so "daughter-in-law" never matches "daughter".
+_ADULT_ROLES = {
+    "self", "proposer", "policyholder", "spouse", "husband", "wife",
+    "parent", "father", "mother", "stepfather", "stepmother", "stepparent",
+    "fatherinlaw", "motherinlaw", "parentinlaw", "soninlaw", "daughterinlaw",
+    "grandfather", "grandmother", "grandparent", "adoptivefather", "adoptivemother",
+}
+_CHILD_ROLES = {
+    "son", "daughter", "child", "stepson", "stepdaughter", "stepchild",
+    "adoptedson", "adopteddaughter", "adoptedchild", "fosterchild",
+    "grandson", "granddaughter", "grandchild", "malechild", "femalechild",
+}
+
+
 def roster_counts(members):
-    """Only use the insurer's labels. A son or daughter may be an adult."""
-    labels = set()
-    for m in members or []:
-        match = re.fullmatch(r"(adult|child)\s*([1-9]\d*)", str(m.get("label") or "").strip(), re.I)
-        if not match:
-            return None
-        labels.add((match[1].lower(), int(match[2])))
-    if not labels or len(labels) != len(members):
+    """Family roles for display only, independent of rating age or eligibility."""
+    if not members:
         return None
-    adults = sum(kind == "adult" for kind, _ in labels)
-    return adults, len(labels) - adults
+    children = 0
+    seen = set()
+    for member in members:
+        role = re.sub(r"[\s._()-]+", "", str(member.get("relation") or "").casefold())
+        role = re.sub(r"^(?:dependent|dependant)", "", role)
+        role = re.sub(r"\d+$", "", role)
+        label = str(member.get("label") or "").strip()
+        match = re.fullmatch(r"(adult|child)\s*([1-9]\d*)", label, re.I)
+        if match:
+            key = (match[1].lower(), match[2])
+            if key in seen:
+                return None
+            seen.add(key)
+        if role in _CHILD_ROLES:
+            children += 1
+        elif role in _ADULT_ROLES:
+            continue
+        elif match:
+            children += int(match[1].lower() == "child")
+        else:
+            return None
+    return len(members) - children, children
 
 
 def notice_counts(text):

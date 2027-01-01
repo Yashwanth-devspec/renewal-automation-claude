@@ -1,1 +1,1 @@
-2027-01-02 — VIP portfolios show Indian rupee amounts, policy member counts and adult/child breakdowns where available. Family Excel exports put coverage and premium beside Mobile.
+2027-01-02 — VIP portfolios now use family relationships for adult and child counts, including sons and daughters of any age. Recognise multiword relationships in policy schedules.

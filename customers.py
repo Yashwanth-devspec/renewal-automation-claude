@@ -917,7 +917,7 @@ def extract_schedule_details(pdf_path: str) -> dict:
         seen_ids = set()
         # Pattern matches rows like: "1 G RAMA KRISHNA REDDY Male 25-Feb-1982 44 Self 3946785-1 15-Dec-2014"
         for m in re.finditer(
-            r"\b\d{1,2}\s+([A-Z][A-Z .]{1,50}?)\s+(Male|Female|Other)\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(\d{1,3})\s+(Self|Spouse|Son|Daughter|Father|Mother|Wife|Husband|Brother|Sister|Child)\s+([0-9A-Za-z-]+)",
+            r"\b\d{1,2}\s+([A-Z][A-Z .]{1,50}?)\s+(Male|Female|Other)\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(\d{1,3})\s+([A-Za-z][A-Za-z.()_-]*(?:\s+[A-Za-z][A-Za-z.()_-]*){0,4}?)\s+([A-Za-z-]*\d[0-9A-Za-z-]*)\b",
             joined,
             re.IGNORECASE,
         ):

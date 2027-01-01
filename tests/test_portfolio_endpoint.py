@@ -121,6 +121,43 @@ class TestPortfolioAndMonthlyRenewals(unittest.TestCase):
             main.view_policy_pdf("9999999999999999", ws)
         self.assertEqual(ctx.exception.status_code, 404)
 
+    def test_family_roles_override_age_labels(self):
+        from portfolio_generator import generate_portfolio_html, roster_counts
+        members = [dict(name=f"Person {i}", label=f"Adult {i}", relation=role, age=age)
+                   for i, (role, age) in enumerate(zip(["SELF", "Spouse", "Son", "SON"],
+                                                        [52, 47, 22, 18]), 1)]
+        row = dict(name="Sample", policy_no="123", members=members, notice_counts=(4, 0))
+        for mode in ("due", "renewed"):
+            body = generate_portfolio_html([row], "Sample", portfolio_mode=mode)
+            self.assertGreaterEqual(body.count("4 insured members · 2 adults · 2 children"), 2)
+            self.assertNotIn("4 adults · 0 children", body)
+        members[3]["relation"] = " Daughter "
+        self.assertEqual(roster_counts(members), (2, 2))
+        self.assertEqual(roster_counts([{"relation": "Self"}, {"relation": "Daughter"}]), (1, 1))
+        self.assertIsNone(roster_counts([{"relation": "Unknown"}]))
+
+    def test_extended_family_roles(self):
+        from portfolio_generator import roster_counts
+        for role in ("Father", "Mother", "Mother-in-law", "Father in Law", "Grand Mother",
+                     "Dependent Parent", "Step-Father", "Daughter-in-law", "Son-in-law"):
+            self.assertEqual(roster_counts([{"relation": "Self"}, {"relation": role}]), (2, 0), role)
+        for role in ("Step Daughter", "Adopted Son", "Grandson", "Dependent Child 2"):
+            self.assertEqual(roster_counts([{"relation": role}]), (0, 1), role)
+        self.assertIsNone(roster_counts([{"relation": "Brother"}]))
+        self.assertEqual(roster_counts([{"relation": "Sister", "label": "Child 1"}]), (0, 1))
+
+    def test_schedule_multiword_relations(self):
+        from unittest.mock import patch, Mock
+        page = Mock()
+        page.extract_text.return_value = (
+            "1 SAMPLE ONE Female 01-Jan-1970 56 Mother in Law 12345-1\n"
+            "2 SAMPLE TWO Male 01-Jan-2004 22 Dependent Son 12345-2\n"
+            "3 SAMPLE THREE Female 01-Jan-2005 21 Niece 12345-3")
+        with patch("pypdf.PdfReader", return_value=Mock(pages=[page])), patch.object(
+                customers, "extract_schedule_period", return_value={"from_date": "", "to_date": ""}):
+            members = customers.extract_schedule_details(__file__)["members"]
+        self.assertEqual([m["relation"] for m in members], ["Mother In Law", "Dependent Son", "Niece"])
+
     def test_insured_categories(self):
         from portfolio_generator import _member_summary, notice_counts
         self.assertEqual(notice_counts("No. of Adults: 2  No. of Children: 0"), (2, 0))
@@ -129,7 +166,7 @@ class TestPortfolioAndMonthlyRenewals(unittest.TestCase):
         self.assertIsNone(notice_counts("2 adults + 2 children / 1 adult + 1 child"))
         self.assertEqual(_member_summary({"notice_counts": (2, 0)}), "2 insured members · 2 adults · 0 children")
         self.assertEqual(_member_summary({"members": [{"relation": "Son"}], "notice_counts": (2, 1)}),
-                         "1 insured member")
+                         "1 insured member · 0 adults · 1 child")
         self.assertEqual(_member_summary({}), "Member count unavailable")
 
     def test_policy_roster_and_bonus_columns(self):
