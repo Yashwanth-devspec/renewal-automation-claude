@@ -50,7 +50,7 @@ import updater                     # noqa: E402  automatic updates of the deskto
 import run_diagnostics as diagnostics  # local, privacy-safe automation issue reports
 from fileutil import safe_replace, keep_awake   # noqa: E402  Windows-safe saving, no sleep mid-run
 from bundle_utils import generate_print_bundle, get_bundle_filename
-from portfolio_generator import generate_portfolio_html, render_portfolio_pdf, generate_portfolio_excel
+from portfolio_generator import generate_portfolio_html, render_portfolio_pdf, generate_portfolio_excel, roster_counts, notice_counts
 
 PHASE1_SCRIPT = os.path.join(BASE_DIR, "phase1_scraper.py")
 PHASE2_SCRIPT = os.path.join(BASE_DIR, "phase2_whatsapp.py")
@@ -1803,6 +1803,33 @@ def generate_portfolio_endpoint(req: GeneratePortfolioRequest, ws: Workspace = D
     if not matched_rows:
         raise HTTPException(status_code=400, detail="No matching policies found for the selected IDs")
 
+    # Due CSV rows contain the proposer only. Use the advisor's insured roster.
+    if p_mode == "due" and os.path.exists(ws.book_db):
+        conn = book_conn(ws)
+        try:
+            for row in matched_rows:
+                if not row.get("members"):
+                    row["members"] = [dict(m) for m in conn.execute(
+                        "SELECT name, label, relation, dob FROM members WHERE policy_no=? ORDER BY n",
+                        (_clean_str(row.get("policy_no")),),
+                    )]
+        finally:
+            conn.close()
+
+    if p_mode == "due" and req.format.strip().lower() != "xlsx":
+        for source in matched_rows:
+            pno = _clean_str(source.get("policy_no"))
+            if not pno or roster_counts(source.get("members")):
+                continue
+            path = _resolve_policy_pdf(ws, pno, source.get("pdf_path") or "")
+            if path:
+                try:
+                    import pypdf
+                    source["notice_counts"] = notice_counts(pypdf.PdfReader(path).pages[0].extract_text() or "")
+                except Exception:
+                    # A scanned, locked or malformed notice must not block export.
+                    continue
+
     addon_map = _policy_addon_lookup(ws, [r.get("policy_no", "") for r in matched_rows])
     for r in matched_rows:
         if p_mode != "renewed":
@@ -2971,9 +2998,10 @@ def _schedule_rows(ws: Workspace) -> list:
         ).fetchall()]
         by_pno = {_clean_str(r["policy_no"]): r for r in rows}
         db_members = {}
-        for m in conn.execute("SELECT policy_no, name, relation, dob FROM members ORDER BY policy_no, n").fetchall():
+        for m in conn.execute("SELECT policy_no, name, label, relation, dob FROM members ORDER BY policy_no, n").fetchall():
             db_members.setdefault(_clean_str(m["policy_no"]), []).append({
                 "name": customers.title_case(m["name"] or ""),
+                "label": m["label"],
                 "relation": (m["relation"] or "Insured").title(),
                 "dob": m["dob"] or "",
                 "age": "",

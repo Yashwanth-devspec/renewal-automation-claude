@@ -121,6 +121,49 @@ class TestPortfolioAndMonthlyRenewals(unittest.TestCase):
             main.view_policy_pdf("9999999999999999", ws)
         self.assertEqual(ctx.exception.status_code, 404)
 
+    def test_insured_categories(self):
+        from portfolio_generator import _member_summary, notice_counts
+        self.assertEqual(notice_counts("No. of Adults: 2  No. of Children: 0"), (2, 0))
+        self.assertEqual(notice_counts("2 Adults + 2 Children"), (2, 2))
+        self.assertIsNone(notice_counts("Adult 1 Child 1"))
+        self.assertIsNone(notice_counts("2 adults + 2 children / 1 adult + 1 child"))
+        self.assertEqual(_member_summary({"notice_counts": (2, 0)}), "2 insured members · 2 adults · 0 children")
+        self.assertEqual(_member_summary({"members": [{"relation": "Son"}], "notice_counts": (2, 1)}),
+                         "1 insured member")
+        self.assertEqual(_member_summary({}), "Member count unavailable")
+
+    def test_policy_roster_and_bonus_columns(self):
+        import io
+        import openpyxl
+        ws = self._seed_workspace("roster_test")
+        pno = "9417162204085960"
+        conn = main.book_conn(ws)
+        try:
+            with conn:
+                conn.executemany("INSERT OR REPLACE INTO members(policy_no,n,name,label) VALUES (?,?,?,?)",
+                                 [(pno, 1, "A", "Adult 1"), (pno, 2, "B", "Child 1")])
+        finally:
+            conn.close()
+        req = main.GeneratePortfolioRequest(policy_nos=[pno], title="Group", format="html")
+        body = main.generate_portfolio_endpoint(req, ws).body.decode()
+        self.assertIn("2 insured members · 1 adult · 1 child", body)
+        self.assertIn("2 Members", body)
+        data = main.generate_portfolio_excel([dict(name="A", policy_no="00123", sum_insured=1000000,
+                                                   cumulative_bonus=500000, premium=12345)], "Group")
+        sheet = openpyxl.load_workbook(io.BytesIO(data)).active
+        self.assertEqual([c.value for c in sheet[5]][:10], [
+            "S.No", "Insured Member", "Mobile", "Sum Assured (₹)", "Cumulative Bonus (₹)",
+            "Total Coverage (₹)", "Annual Premium (₹)", "Plan / Product", "Policy Number", "DOB"])
+        self.assertEqual(sheet["I6"].value, "00123")
+        self.assertEqual(sheet["F6"].value, "=D6+E6")
+        book = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+        for tab, start in zip(book, (4, 5)):
+            for row in (6, 7):
+                cells = tab[row][start-1:start+3]
+                self.assertEqual([c.value for c in cells], [1000000, 500000, 1500000, 12345])
+                for cell in cells:
+                    self.assertIn(r"##\,##\,##0", cell.number_format)
+
     def test_generate_portfolio_falls_back_to_customer_book_and_merges_alipasha(self):
         ws = self._seed_workspace("portfolio_fallback_test")
         # HTML format
@@ -133,20 +176,9 @@ class TestPortfolioAndMonthlyRenewals(unittest.TestCase):
         self.assertEqual(resp_html.status_code, 200)
         self.assertIn("text/html", resp_html.media_type)
         body = resp_html.body.decode("utf-8")
-        self.assertIn("1 Member", body)
+        self.assertIn("1 Proposer", body)
         self.assertIn("9417162204085960", body)
         self.assertIn("8122112105049411", body)
-
-        # Default single-scroll PDF format for WhatsApp
-        req_pdf = main.GeneratePortfolioRequest(
-            policy_nos=["9417162204085960", "8122112105049411"],
-            title="workers health and PA DEC 2026",
-        )
-        resp_pdf = main.generate_portfolio_endpoint(req_pdf, ws)
-        self.assertEqual(resp_pdf.status_code, 200)
-        self.assertEqual(resp_pdf.media_type, "application/pdf")
-        self.assertTrue(resp_pdf.body.startswith(b"%PDF-"))
-        self.assertIn('.pdf"', resp_pdf.headers["Content-Disposition"])
 
         # Excel Breakdown format (.xlsx)
         import io
@@ -165,18 +197,31 @@ class TestPortfolioAndMonthlyRenewals(unittest.TestCase):
         ws1 = wb["Policy Breakdown"]
         self.assertEqual(ws1["G6"].value, "9417162204085960")
         self.assertEqual(ws1["G7"].value, "8122112105049411")
-        self.assertEqual(ws1["H5"].value, "Sum Assured (₹)")
-        self.assertEqual(ws1["H6"].number_format, '[$-en-IN]"₹"#,##,##0')
-        self.assertEqual(ws1["I8"].value, "=SUM(I6:I7)")
+        self.assertEqual(ws1["D5"].value, "Sum Assured (₹)")
+        self.assertIn(r"##\,##\,##0", ws1["D6"].number_format)
+        self.assertEqual(ws1["E8"].value, "=SUM(E6:E7)")
         ws2 = wb["Member Summary"]
         self.assertEqual(ws2["D6"].value, 2)  # Alipasha + Mr.Alipasha grouped into 1 row with 2 policies!
         self.assertEqual(ws2["E5"].value, "Total Sum Assured (₹)")
         wb_vals = openpyxl.load_workbook(io.BytesIO(resp_xlsx.body), data_only=True)
-        self.assertEqual(wb_vals["Policy Breakdown"]["H8"].value, 1500000)
-        self.assertEqual(wb_vals["Policy Breakdown"]["I8"].value, 8813)
+        self.assertEqual(wb_vals["Policy Breakdown"]["D8"].value, 1500000)
+        self.assertEqual(wb_vals["Policy Breakdown"]["E8"].value, 8813)
         self.assertEqual(wb_vals["Member Summary"]["D7"].value, 2)
         self.assertEqual(wb_vals["Member Summary"]["E7"].value, 1500000)
         self.assertEqual(wb_vals["Member Summary"]["F7"].value, 8813)
+
+    def test_vip_pdf_render(self):
+        ws = self._seed_workspace("portfolio_pdf_test")
+        # Default single-scroll PDF format for WhatsApp
+        req_pdf = main.GeneratePortfolioRequest(
+            policy_nos=["9417162204085960", "8122112105049411"],
+            title="workers health and PA DEC 2026",
+        )
+        resp_pdf = main.generate_portfolio_endpoint(req_pdf, ws)
+        self.assertEqual(resp_pdf.status_code, 200)
+        self.assertEqual(resp_pdf.media_type, "application/pdf")
+        self.assertTrue(resp_pdf.body.startswith(b"%PDF-"))
+        self.assertIn('.pdf"', resp_pdf.headers["Content-Disposition"])
 
     def test_export_monthly_csv(self):
         ws = self._seed_workspace("export_month_test")

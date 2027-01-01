@@ -341,6 +341,50 @@ AVATAR_COLORS = [
     ("from-rose-700", "to-pink-800", "text-white"),
 ]
 
+def roster_counts(members):
+    """Only use the insurer's labels. A son or daughter may be an adult."""
+    labels = set()
+    for m in members or []:
+        match = re.fullmatch(r"(adult|child)\s*([1-9]\d*)", str(m.get("label") or "").strip(), re.I)
+        if not match:
+            return None
+        labels.add((match[1].lower(), int(match[2])))
+    if not labels or len(labels) != len(members):
+        return None
+    adults = sum(kind == "adult" for kind, _ in labels)
+    return adults, len(labels) - adults
+
+
+def notice_counts(text):
+    """Require an explicit pair of counts, never member headings like Adult 1."""
+    number = r"(\d{1,3})"
+    child = r"child(?:ren|s)?"
+    separator = r"[\s,+/&;|-]+"
+    patterns = [
+        rf"\b{number}\s*adults?\b{separator}{number}\s*{child}\b",
+        rf"\badults?\s*[:=]\s*{number}{separator}(?:no\.?\s*of\s+)?{child}\s*[:=]\s*{number}\b",
+    ]
+    pairs = {(int(a), int(c)) for pattern in patterns for a, c in re.findall(pattern, text, re.I)}
+    if len(pairs) == 1:
+        pair = pairs.pop()
+        if sum(pair):
+            return pair
+    return None
+
+
+def _member_summary(row):
+    members = row.get("members") or []
+    counts = roster_counts(members) or row.get("notice_counts")
+    if counts and (not members or len(members) == sum(counts)):
+        a, c = counts
+        adults = "adult" if a == 1 else "adults"
+        children = "child" if c == 1 else "children"
+        return f"{sum(counts)} insured {'member' if a+c == 1 else 'members'} · {a} {adults} · {c} {children}"
+    if members:
+        return f"{len(members)} insured " + ("member" if len(members) == 1 else "members")
+    return "Member count unavailable"
+
+
 def generate_portfolio_html(
     rows: List[Dict[str, Any]],
     title: str,
@@ -372,28 +416,24 @@ def generate_portfolio_html(
     total_premium = sum(_parse_premium(r.get("premium", 0)) for r in rows)
     total_cover = sum(_parse_sum(r.get("sum_insured", 0)) for r in rows)
     total_bonus = sum(_parse_sum(r.get("cumulative_bonus", 0)) for r in rows)
-    total_effective = total_cover + total_bonus
-    has_bonus = total_bonus > 0
-    total_bonus = sum(_parse_sum(r.get("cumulative_bonus", 0)) for r in rows)
     total_effective_cover = total_cover + total_bonus
     has_bonus = total_bonus > 0
     num_members = len(grouped_members)
     num_policies = len(rows)
-    # Count unique insured persons across all selected policies (deduplicating same person across Base + Top-Up)
-    unique_persons = set()
-    rows_without_members = []
-    for r in rows:
-        ms = r.get("members") or []
-        if ms:
-            for m in ms:
-                pname = re.sub(r"[^a-z0-9]", "", str(m.get("name", "")).lower())
-                pdob = str(m.get("dob", "")).strip()
-                prel = str(m.get("relation", "")).strip().lower()
-                unique_persons.add((pname, pdob or prel))
-        else:
-            rows_without_members.append(r)
-    fallback_count = len(_group_member_rows(rows_without_members)) if rows_without_members else 0
-    total_insured_persons = (len(unique_persons) + fallback_count) or num_members
+    # A proposer can have several policies. Do not guess a household size
+    # from the number of proposers when the roster is incomplete.
+    roster_complete = bool(rows) and all(r.get("members") for r in rows)
+    insured = set()
+    for group, (_, policies) in enumerate(grouped_members):
+        for policy in policies:
+            for m in policy.get("members") or []:
+                key = " ".join(str(m.get("name") or "").casefold().split())
+                if not key:
+                    roster_complete = False
+                insured.add((group, key, m.get("dob") or m.get("relation") or ""))
+    count = len(insured) if roster_complete else num_members
+    unit = "Member" if roster_complete else "Proposer"
+    count_label = f"{count} {unit}{'' if count == 1 else 's'}"
     schemes = list(dict.fromkeys(str(r.get("scheme") or "").strip() for r in rows if str(r.get("scheme") or "").strip()))
     scheme_label = schemes[0] if len(schemes) == 1 else (f"{num_members} Families" if num_members > 1 else "")
 
@@ -427,9 +467,9 @@ def generate_portfolio_html(
         due_range_note = "Active for New Policy Term" if is_renewed else "Check individual policy dates"
 
     # Humanized cover display (Cr / Lakhs)
-    cover_display = _fmt_short_cover(total_cover)
-    bonus_display = _fmt_short_cover(total_bonus)
-    effective_cover_display = _fmt_short_cover(total_effective_cover)
+    cover_display = "₹" + _fmt_currency(total_cover)
+    bonus_display = "₹" + _fmt_currency(total_bonus)
+    effective_cover_display = "₹" + _fmt_currency(total_effective_cover)
     effective_cover_human = _fmt_human_cover(total_effective_cover)
     bonus_human = _fmt_human_cover(total_bonus)
 
@@ -559,7 +599,8 @@ def generate_portfolio_html(
                 </div>"""
 
             row_members = row.get("members") or []
-            members_block_html = ""
+            count_text = _member_summary(row)
+            members_block_html = f'<div class="text-xs font-semibold mt-2">{count_text}</div>'
             if is_renewed and row_members:
                 m_chips = "".join(
                     f'<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] text-slate-700">'
@@ -571,7 +612,7 @@ def generate_portfolio_html(
                 )
                 members_block_html = f"""
               <div class="mt-3 p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
-                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-700 mb-1.5">Insured Persons Covered ({len(row_members)})</div>
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-700 mb-1.5">{count_text}</div>
                 <div class="flex flex-wrap gap-1.5">{m_chips}</div>
               </div>"""
 
@@ -658,7 +699,7 @@ def generate_portfolio_html(
             compact_rows_html += f"""
             <tr class="hover:bg-slate-50/80{bg}">
               <td class="py-3 px-4 text-center font-medium text-slate-400">{row_counter}</td>
-              <td class="font-bold text-slate-900 px-4">{html.escape(member_name.title())}</td>
+              <td class="font-bold text-slate-900 px-4">{html.escape(member_name.title())}<div class="text-xs font-normal">{count_text}</div></td>
               <td class="px-4 font-medium text-slate-800">{meta['full_name']}</td>
               <td class="font-mono text-slate-700 px-4 font-semibold">{policy_no}</td>
               <td class="text-right font-bold text-slate-900 px-4">₹{_fmt_currency(sum_ins)}</td>
@@ -739,7 +780,7 @@ def generate_portfolio_html(
             <div class="text-xs font-medium text-emerald-300">Total Coverage Value</div>
             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/30">+ Bonus</span>
           </div>
-          <div class="text-2xl sm:text-3xl font-black text-white mt-1">{effective_cover_display}</div>
+          <div class="text-xl sm:text-2xl font-black text-white mt-1">{effective_cover_display}</div>
           <div class="text-[11px] text-emerald-300 mt-1.5 font-medium">
             Base {cover_display} + {bonus_display} Cumulative Bonus
           </div>
@@ -782,7 +823,7 @@ def generate_portfolio_html(
         hero_cover_card_html = f"""
         <div class="glass-card rounded-2xl p-5 border-cyan-400/20 bg-cyan-500/[0.03]">
           <div class="text-xs font-medium text-slate-400">Total Sum Assured</div>
-          <div class="text-2xl sm:text-3xl font-black text-white mt-1">{cover_display}</div>
+          <div class="text-xl sm:text-2xl font-black text-white mt-1">{cover_display}</div>
           <div class="text-[11px] text-cyan-400 mt-1.5 flex items-center gap-1 font-medium">
             <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
             16,000+ Cashless Network Hospitals
@@ -951,8 +992,8 @@ def generate_portfolio_html(
         {kpi_prem_card_html}
 
         <div class="glass-card rounded-2xl p-5">
-          <div class="text-xs font-medium text-slate-400">Insured Members</div>
-          <div class="text-2xl sm:text-3xl font-black text-white mt-1">{total_insured_persons} {'Member' if total_insured_persons == 1 else 'Members'}</div>
+          <div class="text-xs font-medium text-slate-400">{'Insured Members' if roster_complete else 'Policy proposers'}</div>
+          <div class="text-2xl sm:text-3xl font-black text-white mt-1">{count_label}</div>
           <div class="text-[11px] text-slate-400 mt-1.5">{mix_summary}</div>
         </div>
 
@@ -1016,7 +1057,7 @@ def generate_portfolio_html(
           <thead>
             <tr class="bg-slate-900 text-white font-semibold text-[11px] uppercase tracking-wider">
               <th class="py-3.5 px-4 text-center">#</th>
-              <th class="py-3.5 px-4">Insured Member</th>
+              <th class="py-3.5 px-4">Proposer</th>
               <th class="py-3.5 px-4">Plan Name</th>
               <th class="py-3.5 px-4">Policy Number</th>
               <th class="py-3.5 px-4 text-right">Sum Assured</th>{compact_bonus_ths}
@@ -1029,7 +1070,7 @@ def generate_portfolio_html(
           <tfoot>
             <tr class="bg-slate-900 text-white font-bold text-xs">
               <td colspan="4" class="py-4 px-4 uppercase tracking-wider text-slate-300">
-                Consolidated Total — {num_policies} {'Policy' if num_policies == 1 else 'Policies'}, {num_members} Family {'Member' if num_members == 1 else 'Members'}
+                Consolidated Total — {num_policies} {'Policy' if num_policies == 1 else 'Policies'}, {count_label}
               </td>
               <td class="py-4 px-4 text-right font-black text-white text-sm">₹{_fmt_currency(total_cover)}</td>{compact_bonus_totals_tds}
               <td class="py-4 px-4 text-center text-slate-400">{due_date_str}</td>
@@ -1170,7 +1211,7 @@ def generate_portfolio_html(
         <div class="text-[11px] uppercase tracking-wider font-bold text-slate-500">{sticky_prem_label}</div>
         <div class="flex items-baseline gap-2">
           <span class="text-2xl font-black text-slate-900">₹{_fmt_currency(total_premium)}</span>
-          <span class="text-xs text-slate-500">for all {num_policies} {'policy' if num_policies == 1 else 'policies'} ({total_insured_persons} insured {'member' if total_insured_persons == 1 else 'members'}{f' · {scheme_label}' if scheme_label else ''})</span>
+          <span class="text-xs text-slate-500">for all {num_policies} {'policy' if num_policies == 1 else 'policies'} ({count_label}{f' · {scheme_label}' if scheme_label else ''})</span>
         </div>
       </div>
 
@@ -1327,7 +1368,7 @@ def generate_portfolio_excel(
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
-    INDIAN_RUPEE_FMT = '[$-en-IN]"₹"#,##,##0'
+    INDIAN_RUPEE_FMT = r'[>=10000000]"₹"##\,##\,##\,##0;[>=100000]"₹"##\,##\,##0;"₹"#,##0'
     digits = re.sub(r"\D", "", str(advisor_phone))
     ten = digits[-10:] if len(digits) >= 10 else "9876543210"
     formatted_title = _format_title(title)
@@ -1377,13 +1418,13 @@ def generate_portfolio_excel(
         )
         prem_word = "Total Premium Paid" if is_renewed else "Total Annual Premium"
         ws["A3"] = (
-            f"Policies: {len(rows)}   |   Members: {len(grouped_members)}   |   "
+            f"Policies: {len(rows)}   |   Proposers: {len(grouped_members)}   |   "
             f"{cover_summary}   |   {prem_word}: ₹{_fmt_currency(total_premium)}"
         )
         ws["A3"].font = Font(name="Calibri", size=10, bold=True, color="1E3A8A")
         ws["A3"].fill = summary_fill
-        ws["A3"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
-        ws.row_dimensions[3].height = 22
+        ws["A3"].alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, indent=1)
+        ws.row_dimensions[3].height = 44
         ws.row_dimensions[4].height = 8
 
     # ── Sheet 1: Policy Breakdown ──────────────────────────────
@@ -1393,23 +1434,22 @@ def generate_portfolio_excel(
     max_col1 = 12 if has_bonus else 10
     _style_banner(ws1, max_col1, "Detailed Policy-by-Policy Breakdown")
 
-    headers1 = [
-        "S.No", "Insured Member", "Mobile", "DOB", "Plan / Product",
-        "Cover Category", "Policy Number", "Sum Assured (₹)",
-    ]
+    headers1 = ["S.No", "Insured Member", "Mobile", "Sum Assured (₹)"]
     if has_bonus:
         headers1.extend(["Cumulative Bonus (₹)", "Total Coverage (₹)"])
-    headers1.extend(["Premium Paid (₹)" if is_renewed else "Annual Premium (₹)", "Valid Until" if is_renewed else "Renewal Due Date"])
-
-    currency_cols1 = (8, 9, 10, 11) if has_bonus else (8, 9)
-    prem_col1 = 11 if has_bonus else 9
+    headers1.extend(["Premium Paid (₹)" if is_renewed else "Annual Premium (₹)",
+                     "Plan / Product", "Policy Number", "DOB", "Cover Category",
+                     "Valid Until" if is_renewed else "Renewal Due Date"])
+    prem_col1 = 7 if has_bonus else 5
+    currency_cols1 = range(4, prem_col1 + 1)
+    policy_col = prem_col1 + 2
     due_col1 = 12 if has_bonus else 10
     ws1.row_dimensions[5].height = 24
     for col_idx, h in enumerate(headers1, 1):
         c = ws1.cell(row=5, column=col_idx, value=h)
         c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
         c.fill = hdr_fill
-        c.alignment = Alignment(horizontal="center" if col_idx in (1, 3, 4, 7, due_col1) else ("right" if col_idx in currency_cols1 else "left"), vertical="center")
+        c.alignment = Alignment(horizontal="center" if col_idx in (1, 3, policy_col, policy_col + 1, due_col1) else ("right" if col_idx in currency_cols1 else "left"), vertical="center")
         c.border = cell_border
 
     row_num = 6
@@ -1428,10 +1468,10 @@ def generate_portfolio_excel(
             prem_val = _parse_premium(r.get("premium", 0))
             due_val = str((r.get("to_date") or r.get("expiry_date")) if is_renewed else r.get("expiry_date") or "").strip()
 
-            vals = [s_no, disp_name, mobile_val, dob_val, meta["full_name"], meta["label"], pno_val, sum_val]
+            vals = [s_no, disp_name, mobile_val, sum_val]
             if has_bonus:
-                vals.extend([bon_val, f"=H{row_num}+I{row_num}"])
-            vals.extend([prem_val, due_val])
+                vals.extend([bon_val, f"=D{row_num}+E{row_num}"])
+            vals.extend([prem_val, meta["full_name"], pno_val, dob_val, meta["label"], due_val])
 
             ws1.row_dimensions[row_num].height = 20
             for col_idx, val in enumerate(vals, 1):
@@ -1439,13 +1479,13 @@ def generate_portfolio_excel(
                 c.font = Font(name="Calibri", size=10, color="0F172A", bold=(col_idx == 2))
                 c.fill = fill
                 c.border = cell_border
-                if col_idx in (3, 7):
+                if col_idx in (3, policy_col):
                     c.number_format = "@"
                     c.alignment = Alignment(horizontal="center", vertical="center")
                 elif col_idx in currency_cols1:
                     c.number_format = INDIAN_RUPEE_FMT
                     c.alignment = Alignment(horizontal="right", vertical="center")
-                elif col_idx in (1, 4, due_col1):
+                elif col_idx in (1, policy_col + 1, due_col1):
                     c.alignment = Alignment(horizontal="center", vertical="center")
                 else:
                     c.alignment = Alignment(horizontal="left", vertical="center")
@@ -1459,14 +1499,14 @@ def generate_portfolio_excel(
         c.border = total_border
         c.font = Font(name="Calibri", size=10, bold=True, color="0F172A")
     ws1.cell(row=row_num, column=2, value=f"Total ({s_no} {'Policy' if s_no == 1 else 'Policies'})")
-    sum_c = ws1.cell(row=row_num, column=8, value=f"=SUM(H6:H{last_data})" if last_data >= 6 else 0)
+    sum_c = ws1.cell(row=row_num, column=4, value=f"=SUM(D6:D{last_data})" if last_data >= 6 else 0)
     sum_c.number_format = INDIAN_RUPEE_FMT
     sum_c.alignment = Alignment(horizontal="right", vertical="center")
     if has_bonus:
-        bon_c = ws1.cell(row=row_num, column=9, value=f"=SUM(I6:I{last_data})" if last_data >= 6 else 0)
+        bon_c = ws1.cell(row=row_num, column=5, value=f"=SUM(E6:E{last_data})" if last_data >= 6 else 0)
         bon_c.number_format = INDIAN_RUPEE_FMT
         bon_c.alignment = Alignment(horizontal="right", vertical="center")
-        eff_c = ws1.cell(row=row_num, column=10, value=f"=SUM(J6:J{last_data})" if last_data >= 6 else 0)
+        eff_c = ws1.cell(row=row_num, column=6, value=f"=SUM(F6:F{last_data})" if last_data >= 6 else 0)
         eff_c.number_format = INDIAN_RUPEE_FMT
         eff_c.alignment = Alignment(horizontal="right", vertical="center")
     prem_col_letter = get_column_letter(prem_col1)
@@ -1478,7 +1518,7 @@ def generate_portfolio_excel(
     last_letter1 = get_column_letter(max_col1)
     ws1.auto_filter.ref = f"A5:{last_letter1}{last_data}" if last_data >= 6 else f"A5:{last_letter1}5"
 
-    widths1 = [6, 26, 15, 13, 32, 22, 22, 19, 21, 21, 20, 16] if has_bonus else [6, 26, 15, 13, 32, 22, 22, 19, 20, 16]
+    widths1 = [7, 30, 16, 21] + ([25, 23] if has_bonus else []) + [23, 38, 24, 15, 24, 21]
     for idx, w in enumerate(widths1, 1):
         ws1.column_dimensions[get_column_letter(idx)].width = w
 
@@ -1491,7 +1531,7 @@ def generate_portfolio_excel(
     headers2 = ["S.No", "Insured Member", "Mobile", "Policies", "Base Sum Assured (₹)" if has_bonus else "Total Sum Assured (₹)"]
     if has_bonus:
         headers2.extend(["Cumulative Bonus (₹)", "Total Coverage (₹)"])
-    headers2.append("Total Annual Premium (₹)")
+    headers2.append("Total Premium Paid (₹)" if is_renewed else "Total Annual Premium (₹)")
 
     currency_cols2 = (5, 6, 7, 8) if has_bonus else (5, 6)
     prem_col2 = 8 if has_bonus else 6
@@ -1504,10 +1544,10 @@ def generate_portfolio_excel(
         c.border = cell_border
 
     r2 = 6
-    sheet1_cached = {f"H{row_num}": total_cover, f"{prem_col_letter}{row_num}": total_premium}
+    sheet1_cached = {f"D{row_num}": total_cover, f"{prem_col_letter}{row_num}": total_premium}
     if has_bonus:
-        sheet1_cached[f"I{row_num}"] = total_bonus
-        sheet1_cached[f"J{row_num}"] = total_effective
+        sheet1_cached[f"E{row_num}"] = total_bonus
+        sheet1_cached[f"F{row_num}"] = total_effective
     sheet2_cached = {}
 
     for idx, (member_name, member_rows) in enumerate(grouped_members, 1):
@@ -1567,14 +1607,14 @@ def generate_portfolio_excel(
     c_prm.alignment = Alignment(horizontal="right", vertical="center")
 
     ws2.freeze_panes = "A6"
-    widths2 = [6, 28, 15, 11, 22, 22, 22, 24] if has_bonus else [6, 28, 15, 11, 24, 24]
+    widths2 = [7, 30, 16, 12, 26, 25, 23, 29] if has_bonus else [6, 28, 15, 11, 24, 24]
     for idx, w in enumerate(widths2, 1):
         ws2.column_dimensions[get_column_letter(idx)].width = w
 
     # Rebuild sheet1 per-row cached values cleanly:
     for row_off, r_dict in enumerate([r for _, mrows in grouped_members for r in mrows], start=6):
         if has_bonus:
-            sheet1_cached[f"J{row_off}"] = _parse_sum(r_dict.get("sum_insured", 0)) + _parse_sum(r_dict.get("cumulative_bonus", 0))
+            sheet1_cached[f"F{row_off}"] = _parse_sum(r_dict.get("sum_insured", 0)) + _parse_sum(r_dict.get("cumulative_bonus", 0))
 
     sheet2_cached[f"D{r2}"] = s_no
     sheet2_cached[f"E{r2}"] = total_cover

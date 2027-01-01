@@ -64,7 +64,7 @@ class TestPortfolioGenerator(unittest.TestCase):
             {"name": "SURESH", "policy_no": "8851112402023379", "expiry_date": "29-11-2026", "mobile": "5551234567", "premium": "8,113", "sum_insured": "5,00,000", "product_type": "ASSURE INSURANCE", "dob": ""},
         ]
         html = generate_portfolio_html(rows, "workers health and PA NOV 2026")
-        self.assertIn("3 Members", html)
+        self.assertIn("3 Proposers", html)
         self.assertIn("Due 28-Nov – 29-Nov-2026", html)
         self.assertIn("+91 9999999999", html)
         self.assertIn("+91 5551234567", html)
